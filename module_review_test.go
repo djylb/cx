@@ -382,7 +382,7 @@ func TestActiveResumeKeepsReceiptAndRejectsStaleIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := jobClaimInfo{RunID: identity.run, Directory: identity.key, ActiveOnly: true, Baseline: "previous baseline"}
-	args := []string{"resume", "local", "p/restart", "", "", "", ""}
+	args := restartRequest{Op: "resume", Host: "local", Job: "p/restart"}
 	var receipt bytes.Buffer
 	if err := restartNode(t.Context(), args, nil, &receipt, binding); err != nil {
 		t.Fatal(err)

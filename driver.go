@@ -18,19 +18,19 @@ var errMissingEngine = errors.New("job configuration names no engine")
 
 func (commandDriver) capabilities() capabilities { return capabilities{} }
 func (codexDriver) capabilities() capabilities {
-	return capabilities{Steer: true, Fork: true, ForkThrough: true, Resume: true, Approvals: true, StructuredEvents: true,
+	return capabilities{Steer: true, Fork: true, ForkThrough: true, Resume: true, ResumeModel: true, Approvals: true, StructuredEvents: true,
 		JobTools: true, Effort: true, Network: true, WritableRoots: true, ScopedWrites: true, RPC: true, NetworkIsolation: true}
 }
 
 // Claude runs one CLI process per turn; continuity comes from --resume of its session.
 func (claudeDriver) capabilities() capabilities {
-	return capabilities{Resume: true, StructuredEvents: true, JobTools: true, Effort: true, Network: true, WritableRoots: true, ScopedWrites: true}
+	return capabilities{Resume: true, ResumeModel: true, StructuredEvents: true, JobTools: true, Effort: true, Network: true, WritableRoots: true, ScopedWrites: true}
 }
 
 // OpenCode runs one CLI process per turn with --session. It has permission rules but no
 // OS sandbox, so it cannot isolate command networking or confine shell writes.
 func (opencodeDriver) capabilities() capabilities {
-	return capabilities{Fork: true, Resume: true, StructuredEvents: true, JobTools: true, Effort: true, Network: true, WritableRoots: true}
+	return capabilities{Fork: true, Resume: true, ResumeModel: true, StructuredEvents: true, JobTools: true, Effort: true, Network: true, WritableRoots: true}
 }
 func (invalidDriver) capabilities() capabilities { return capabilities{} }
 

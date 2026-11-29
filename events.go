@@ -475,8 +475,10 @@ func (r *runner) finishTurn(t turn, live bool) error {
 	r.s.CompletedRateLimited = t.Error != nil && t.Error.rateLimited()
 	now := timeshim.Or(r.clock).Now()
 	r.s.CompletedResetAt = nil
+	r.limitedAt = time.Time{}
 	if r.s.CompletedRateLimited {
 		_, r.s.CompletedResetAt = r.s.windowResets(now.Unix())
+		r.limitedAt = now
 	}
 	r.s.InputKind = ""
 	line, _, _ := strings.Cut(r.lastText, "\n")
@@ -804,13 +806,6 @@ func (r *runner) connectThread() error {
 	if method == "thread/fork" {
 		err = r.fork(p, &response)
 	} else {
-		if method == "thread/resume" {
-			delete(p, "model")
-			delete(p, "config")
-			if r.c.WebSearch {
-				p["config"] = fields{"web_search": "live"}
-			}
-		}
 		err = r.call(method, p, &response)
 	}
 	if err != nil {
@@ -1010,6 +1005,12 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 	}
 
 	p["approvalPolicy"] = appServerApprovalPolicy
+	if r.c.Model != "" {
+		p["model"] = r.c.Model
+	}
+	if r.c.Effort != "" {
+		p["effort"] = r.c.Effort
+	}
 	var result struct{ Turn turn }
 	r.startingTurn = true
 	err = r.call("turn/start", p, &result)

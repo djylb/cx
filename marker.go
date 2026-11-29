@@ -51,10 +51,13 @@ func (c *closeConfirmation) check(dir string, s status, pos stateCursor) error {
 	return nil
 }
 
-func deliverClose(ctx context.Context, dir string, opt markerOptions, args []string) (*closeConfirmation, error) {
+func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt markerOptions, args []string) (*closeConfirmation, error) {
 	id, s, start, err := captureJobIdentity(dir)
 	if err != nil {
 		return nil, err
+	}
+	if expected != nil && id != *expected {
+		return nil, errJobReplaced
 	}
 	if s.final {
 		return &closeConfirmation{id, s, start}, nil

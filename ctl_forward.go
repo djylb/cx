@@ -140,7 +140,7 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		}
 		action = append(action, name)
 		address := claimAddress{Host: name, Job: id}
-		r, err := withRestartClaim(ctx, hs, h, address, address, override, "", func(info jobClaimInfo) (reply, error) {
+		r, err := withRestartClaim(ctx, hs, h, address, address, override, "", modelOptions{}, func(info jobClaimInfo) (reply, error) {
 			if err := forgetResult(name, id); err != nil {
 				return reply{}, err
 			}
@@ -413,7 +413,7 @@ func say(ctx context.Context, dir, host, id string, opts options, args []string,
 					return engineErr
 				}
 			}
-			if err = restartNode(ctx, []string{"resume", host, id, "", "", "", ""}, &identity, io.Discard, binding...); err != nil {
+			if err = restartNode(ctx, restartRequest{Op: "resume", Host: host, Job: id}, &identity, io.Discard, binding...); err != nil {
 				return err
 			}
 		} else if readyResult(s) {

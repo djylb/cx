@@ -9,13 +9,14 @@ import (
 	"testing"
 )
 
-func TestClaudeDeferredInput(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX fixture")
-	}
-	h := newRuns(t, "")
-	path := filepath.Join(filepath.Dir(h.work), "claude")
-	fixture := `#!/bin/sh
+const claudeConversationFixture = `#!/bin/sh
+if [ "$1" = auth ]; then
+  echo '{"loggedIn":true}'
+  exit 0
+fi
+if [ -n "$FIXTURE_RECORD" ]; then
+  printf '%s\n' "$*" >> "$FIXTURE_RECORD/args"
+fi
 read -r msg
 case "$msg" in
   *task*) while [ ! -f release-first ]; do sleep .02; done ;;
@@ -24,7 +25,14 @@ case "$msg" in
 esac
 echo '{"type":"result","session_id":"fixture-session","result":"answer"}'
 `
-	if err := os.WriteFile(path, []byte(fixture), 0700); err != nil {
+
+func TestClaudeDeferredInput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	h := newRuns(t, "")
+	path := filepath.Join(filepath.Dir(h.work), "claude")
+	if err := os.WriteFile(path, []byte(claudeConversationFixture), 0700); err != nil {
 		t.Fatal(err)
 	}
 	h.withClock("conversation")

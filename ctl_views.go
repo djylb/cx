@@ -132,6 +132,16 @@ func nodeRows(ctx context.Context, root, p, session, chatProject string) error {
 		if e = decodeRows(b, &r); e != nil {
 			return false, e
 		}
+		c, e := readAgentStatusConfig(dir, s)
+		if e != nil {
+			return false, e
+		}
+		if c.Model != "" {
+			r["model"] = c.Model
+		}
+		if c.Effort != "" {
+			r["effort"] = c.Effort
+		}
 		usage(r, s.Usage)
 		r["turn_context_percent"] = s.TurnContext
 		if len(s.Usage) > 0 && string(s.Usage) != "null" {
@@ -157,14 +167,8 @@ func nodeRows(ctx context.Context, root, p, session, chatProject string) error {
 				return false, e
 			}
 			// Forks inherit their parent's runner configuration.
-			if s.Engine != "" && s.Engine != "cmd" {
-				var c config
-				if err := readJobConfig(dir, &c); err != nil {
-					return false, err
-				}
-				if c.Work != nil {
-					meta.moduleWork = *c.Work
-				}
+			if c.Work != nil {
+				meta.moduleWork = *c.Work
 			}
 		}
 		if meta.Role == "" {

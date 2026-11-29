@@ -332,14 +332,18 @@ func nodeCLI(ctx context.Context, args []string) error {
 			}
 			return errors.New("invalid job request")
 		case "restart-job":
-			if len(args) != 9 {
+			if len(args) != 3 {
 				return errors.New("invalid restart request")
 			}
-			var info jobClaimInfo
-			if err := json.Unmarshal([]byte(args[8]), &info); err != nil {
+			var req restartRequest
+			if err := json.Unmarshal([]byte(args[1]), &req); err != nil {
 				return err
 			}
-			return restartNode(ctx, args[1:8], nil, os.Stdout, info)
+			var info jobClaimInfo
+			if err := json.Unmarshal([]byte(args[2]), &info); err != nil {
+				return err
+			}
+			return restartNode(ctx, req, nil, os.Stdout, info)
 		case "submit-script":
 			return receiveScript(ctx, args)
 		case "control-action":

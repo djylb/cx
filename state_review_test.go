@@ -85,7 +85,7 @@ func TestWorkerMailboxAndCloseRejectRecreatedJob(t *testing.T) {
 	if err := register(root, dir, c, s); err != nil {
 		t.Fatal(err)
 	}
-	prior, err := deliverClose(t.Context(), dir, markerOptions{}, nil)
+	prior, err := deliverClose(t.Context(), dir, nil, markerOptions{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestTerminalAfterDamagedSegmentRemainsObservable(t *testing.T) {
 	if err := r.stateLog.Final(r.s); err != nil {
 		t.Fatal(err)
 	}
-	confirmation, err := deliverClose(t.Context(), dir, markerOptions{}, nil)
+	confirmation, err := deliverClose(t.Context(), dir, nil, markerOptions{}, nil)
 	if err != nil || confirmation == nil || !confirmation.status.final {
 		t.Fatal(confirmation, err)
 	}

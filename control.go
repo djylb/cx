@@ -506,7 +506,13 @@ func control(ctx context.Context, op, dir string, args []string) error {
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(os.Stdout).Encode(s.view(statusTime(ctx)))
+		c, err := readAgentStatusConfig(dir, s)
+		if err != nil {
+			return err
+		}
+		view := s.view(statusTime(ctx))
+		view.modelOptions = modelOptions{Model: c.Model, Effort: c.Effort}
+		return json.NewEncoder(os.Stdout).Encode(view)
 	case "wait", "tail":
 		waitCtx, cancel, err := monitorContext(ctx, 0)
 		if err != nil {

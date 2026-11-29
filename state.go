@@ -84,6 +84,20 @@ func readJobConfig(dir string, c *config) error {
 	return json.Unmarshal(record.Value, c)
 }
 
+func readAgentStatusConfig(dir string, s status) (config, error) {
+	var c config
+	if s.Engine == "" || s.Engine == "cmd" {
+		return c, nil
+	}
+	if err := readJobConfig(dir, &c); err != nil {
+		return c, err
+	}
+	if c.RunID != s.RunID {
+		return c, errJobReplaced
+	}
+	return c, nil
+}
+
 func projected(ctx context.Context, dir string, s *status) error {
 	id, current, _, err := captureJobIdentity(dir)
 	if err != nil {
@@ -226,7 +240,7 @@ func projectJobStatusWithBarrier(ctx context.Context, dir string, s *status, bar
 	r.s.CommandPID = 0
 	r.s.Approvals = nil
 	r.s.LastEvent = timeshim.Or(r.clock).Now().UTC()
-	if err = r.openState(); err != nil {
+	if err = r.openState(true); err != nil {
 		return false, err
 	}
 	if err = barrier(r.stateLog); err != nil {

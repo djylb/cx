@@ -362,6 +362,10 @@ func TestOpencodeOptionChecks(t *testing.T) {
 // its PID, and wait.
 const opencodeFixture = `#!/bin/sh
 rec="$FIXTURE_RECORD"
+if [ "$1" = auth ]; then
+  echo '{"connections":[{"id":"fixture"}]}'
+  exit 0
+fi
 if [ "$1" = api ]; then
   printf '%s\n' "$*" >> "$rec/api"
   [ -f "$rec/api-fail" ] && exit 1

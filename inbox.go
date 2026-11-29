@@ -876,13 +876,32 @@ func (r *runner) poll() (bool, error) {
 			return false, refreshErr
 		}
 	}
-	if started, continueErr := r.continuePending(); started || continueErr != nil {
-		return false, continueErr
+	// After a usage-limit failure, input queued before it waits for the reset instead of
+	// failing turn after turn. Input sent afterwards is an explicit retry.
+	held := r.rateLimitHold()
+	if held.IsZero() {
+		if started, continueErr := r.continuePending(); started || continueErr != nil {
+			return false, continueErr
+		}
 	}
 	for _, record := range r.inbox.queue {
-		if record.Kind == "msg" {
+		if record.Kind == "msg" && (held.IsZero() || record.Time.After(held)) {
 			return false, r.deliver(record)
 		}
 	}
 	return r.s.State != "waiting_input" && !r.active() && timeshim.Or(r.clock).Now().Sub(r.idleSince) >= r.c.Idle, nil
+}
+
+// rateLimitHold returns when a turn of this runner last failed on a usage limit that has
+// not reset yet, or the zero time when queued input may start turns. A restarted runner
+// (resume, possibly with another model or account) tries queued input again.
+func (r *runner) rateLimitHold() time.Time {
+	if r.active() || r.limitedAt.IsZero() || !r.s.CompletedRateLimited {
+		return time.Time{}
+	}
+	now := timeshim.Or(r.clock).Now()
+	if r.s.CompletedResetAt != nil && now.Unix() >= *r.s.CompletedResetAt {
+		return time.Time{}
+	}
+	return r.limitedAt
 }

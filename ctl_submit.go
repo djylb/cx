@@ -155,7 +155,7 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 			diagnosticf("JOB=%s\n", shown)
 			argv := []string{"continue-job", name, id, prompt, o.profile}
 			address := claimAddress{Host: name, Job: id}
-			r, continueErr := withRestartClaim(ctx, hs, h, address, address, o.moduleOverride, "", func(info jobClaimInfo) (reply, error) {
+			r, continueErr := withRestartClaim(ctx, hs, h, address, address, o.moduleOverride, "", modelOptions{}, func(info jobClaimInfo) (reply, error) {
 				if err := forgetResult(name, id); err != nil {
 					return reply{}, err
 				}

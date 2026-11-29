@@ -20,6 +20,8 @@ const defaultEngine = "codex"
 type capabilities struct {
 	Steer, Fork, Resume, Approvals, StructuredEvents bool
 	JobTools, Effort, Network, WritableRoots         bool
+	// ResumeModel allows changing the model while keeping the existing thread.
+	ResumeModel bool
 	// ForkThrough means a fork can stop at an earlier turn (--through).
 	ForkThrough bool
 	// ScopedWrites means writes can be confined to the paths a job owns (--own).
@@ -317,6 +319,43 @@ func (c *config) checkEngineOptions(e engineSpec, o options, explicitApproval bo
 		}
 	}
 	return nil
+}
+
+type modelOptions struct {
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
+
+func (m modelOptions) empty() bool { return m == modelOptions{} }
+
+// applyResume validates the resulting options using the same checks as a new job.
+func (m modelOptions) applyResume(c *config) error {
+	if m.empty() {
+		return nil
+	}
+	if len(c.Argv) > 0 || c.Engine == "cmd" {
+		return errors.New("command jobs cannot be replayed by resume")
+	}
+	if c.Engine == "" {
+		return errMissingEngine
+	}
+	e, err := lookupEngine(c.Engine)
+	if err != nil {
+		return err
+	}
+	if !e.caps().Resume {
+		return e.unsupported("resume")
+	}
+	if m.Model != "" {
+		if !e.caps().ResumeModel {
+			return e.unsupported("changing --model on resume")
+		}
+		c.Model = m.Model
+	}
+	if m.Effort != "" {
+		c.Effort = m.Effort
+	}
+	return c.checkEngineOptions(e, options{}, false)
 }
 
 // liveAgentEngine returns the engine of a running agent job.

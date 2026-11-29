@@ -246,6 +246,24 @@ func awaitRunner(ctx context.Context, dir, runID, token string, pid int, done <-
 	}
 }
 
+type restartRequest struct {
+	Op        string       `json:"op"`
+	Host      string       `json:"host"`
+	Job       string       `json:"job"`
+	Child     string       `json:"child,omitempty"`
+	Through   string       `json:"through,omitempty"`
+	Profile   string       `json:"profile,omitempty"`
+	Session   string       `json:"session,omitempty"`
+	Overrides modelOptions `json:"overrides,omitzero"`
+}
+
+var errResumeModelActive = errors.New("cannot change model or effort until the job is idle or ended")
+
+func canResumeWithModel(state, turnStatus string) bool {
+	return !activeClaimState(state) ||
+		turnStatus != "inProgress" && (state == "waiting" || state == "waiting_input")
+}
+
 func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 	if len(o.pos) != 1 {
 		return ctlUsage(op, fmt.Errorf("%s needs a job", op))
@@ -282,18 +300,27 @@ func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 		}
 		target.Job = child
 	}
-	argv := []string{"restart-job", op, host, id, o.child, o.through, o.profile, session}
+	req := restartRequest{Op: op, Host: host, Job: id, Child: o.child, Through: o.through,
+		Profile: o.profile, Session: session, Overrides: modelOptions{Model: o.model, Effort: o.effectiveEffort()}}
+	raw, e := json.Marshal(req)
+	if e != nil {
+		return e
+	}
 	profile := o.profile
 	if op == "resume" {
 		profile = "" // Resume keeps the recorded account; the node rejects a requested change.
 	}
-	r, e := withRestartClaim(ctx, hs, h, source, target, o.moduleOverride, profile, func(info jobClaimInfo) (reply, error) {
+	r, e := withRestartClaim(ctx, hs, h, source, target, o.moduleOverride, profile, req.Overrides, func(info jobClaimInfo) (reply, error) {
 		if op == "resume" {
 			if err := forgetResult(host, id); err != nil {
 				return reply{}, err
 			}
 		}
-		return h.invoke(ctx, 20*time.Second, false, append(argv, info.wire())...)
+		idle := 20 * time.Second
+		if !req.Overrides.empty() {
+			idle = controlCallIdle
+		}
+		return h.invoke(ctx, idle, false, "restart-job", string(raw), info.wire())
 	})
 	if e != nil {
 		return e
@@ -307,12 +334,11 @@ func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 	fmt.Println(host + ":" + child)
 	return nil
 }
-func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.Writer, binding ...jobClaimInfo) error {
-	if len(a) != 7 {
-		return errors.New("invalid restart arguments")
+func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity, out io.Writer, binding ...jobClaimInfo) error {
+	op, host, id := req.Op, req.Host, req.Job
+	if op != "resume" && (op != "fork" || !req.Overrides.empty()) {
+		return errors.New("invalid restart request")
 	}
-	op, host, id := a[0], a[1], a[2]
-	profile, session := a[5], a[6]
 	root, e := stateRoot()
 	if e != nil {
 		return e
@@ -323,11 +349,11 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 	}
 	target := id
 	if op == "fork" {
-		if _, e = jobPath("", a[3]); e != nil {
+		if _, e = jobPath("", req.Child); e != nil {
 			return e
 		}
+		target = req.Child
 		p, _, ok := strings.Cut(id, "/")
-		target = a[3]
 		if ok {
 			target = p + "/" + target
 		}
@@ -343,7 +369,7 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 		if _, e = projectJobStatus(ctx, dir, &s, identity); e != nil {
 			return e
 		}
-		if activeClaimState(s.State) {
+		if activeClaimState(s.State) && req.Overrides.empty() {
 			return json.NewEncoder(out).Encode(s.view(statusTime(ctx)))
 		}
 	}
@@ -370,6 +396,29 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 	if e != nil {
 		return e
 	}
+	if !req.Overrides.empty() && activeClaimState(s.State) {
+		if !canResumeWithModel(s.State, s.TurnStatus) {
+			return errResumeModelActive
+		}
+		if len(binding) != 0 {
+			if e = binding[0].check(dir, s); e != nil {
+				return e
+			}
+		}
+		if e = req.checkResumeConfig(root, s.Profile, &saved); e != nil {
+			return e
+		}
+		// An empty turn target withdraws the close if the runner starts a turn.
+		// Wait outside the workspace lock so that a concurrent refresh can finish.
+		idle := ""
+		stopped, err := deliverClose(ctx, dir, &identity, markerOptions{Turn: &idle}, nil)
+		if err != nil {
+			return err
+		}
+		if stopped == nil {
+			return errResumeModelActive
+		}
+	}
 	unlock, e := bound.lock(ctx, root, target, id)
 	if e != nil {
 		return e
@@ -383,6 +432,9 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 	}
 	if len(binding) != 0 {
 		if op == "resume" && activeClaimState(s.State) {
+			if !req.Overrides.empty() {
+				return errJobOwnerBusy
+			}
 			return json.NewEncoder(out).Encode(s.view(statusTime(ctx)))
 		}
 		if e = binding[0].check(dir, s); e != nil {
@@ -397,13 +449,13 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 	if expected != nil && !isTerminal(s.State) {
 		return nil
 	}
-	switch op {
-	case "resume":
-		if e = checkResumeProfile(root, s.Profile, profile); e != nil {
+	// The request was validated as either resume or fork.
+	if op == "resume" {
+		if e = req.checkResumeConfig(root, s.Profile, &saved); e != nil {
 			return e
 		}
-	case "fork":
-		selected := profile
+	} else {
+		selected := req.Profile
 		if selected == "" {
 			selected = s.Profile
 		}
@@ -436,10 +488,7 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 		}
 	}
 	if op == "fork" {
-		child := a[3]
-		if _, e = jobPath("", child); e != nil {
-			return e
-		}
+		child := req.Child
 		if s.Project != "" {
 			child = s.Project + "/" + child
 		}
@@ -452,15 +501,19 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 		} else if !os.IsNotExist(e) {
 			return e
 		}
-		argv = []string{"fork", id, "--job", child, "--job-host", host, "--session", session}
-		if a[4] != "" {
-			argv = append(argv, "--through", a[4])
+		argv = []string{"fork", id, "--job", child, "--job-host", host, "--session", req.Session}
+		if req.Through != "" {
+			argv = append(argv, "--through", req.Through)
 		}
-	} else if op != "resume" {
-		return errors.New("invalid operation")
 	}
-	if profile != "" {
-		argv = append(argv, "--profile", profile)
+	if req.Profile != "" {
+		argv = append(argv, "--profile", req.Profile)
+	}
+	if req.Overrides.Model != "" {
+		argv = append(argv, "--model", req.Overrides.Model)
+	}
+	if req.Overrides.Effort != "" {
+		argv = append(argv, "--effort", req.Overrides.Effort)
 	}
 	if len(binding) != 0 {
 		argv = append([]string{argv[0], "--expect-baseline", binding[0].Baseline}, argv[1:]...)
@@ -469,6 +522,13 @@ func restartNode(ctx context.Context, a []string, expected *jobIdentity, out io.
 		}
 	}
 	return launchRunner(ctx, root, dir, work, argv, env, identity, bound, unlock, out)
+}
+
+func (req restartRequest) checkResumeConfig(root, profile string, c *config) error {
+	if err := checkResumeProfile(root, profile, req.Profile); err != nil {
+		return err
+	}
+	return req.Overrides.applyResume(c)
 }
 
 func continueNode(ctx context.Context, host, id, text, profile string, binding ...jobClaimInfo) error {

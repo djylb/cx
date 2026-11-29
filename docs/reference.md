@@ -142,6 +142,8 @@ Use cx to query and manage state. For direct access on an execution host, use `c
 
 `cx ls` shows job status for the current session. Use `--all` for all sessions or `--session ID` to select one. `cx ls --active --brief` lists running, queued, submitting, and waiting jobs across all configured hosts and sessions. Add `--json` for the same selection in JSON. When a host is unreachable, cx uses its last successful listing from the controller cache and shows the snapshot time. With `--json`, cached job rows include `host`, `stale: true`, and `as_of` in UTC. A one-shot listing exits with code 1 if any host query fails, even when cached rows are available.
 
+`cx ls --json` and `cx status JOB` show the job's configured `model` and `effort` when set.
+
 ### Context and token usage
 
 Use `cx ls --usage` for top token consumers by project, job and role. The default limit is 10 per group. Set `--usage-top N` to change it. The view also lists jobs with at least four completed turns and context at or above 50%. Adjust these with `--usage-turns N` and `--usage-context N`. The same session, project, module and role filters apply. Add `--json` for the ranked groups and `high_context_jobs`.
@@ -168,6 +170,7 @@ The controller records host disconnects and reconnects in `transport/HOST.log` u
 | Capability | Codex (`codex`, default) | Claude Code (`claude`) | OpenCode (`opencode`) |
 | --- | --- | --- | --- |
 | Continue a session, recover with `resume`, set effort, use job messaging tools | Yes | Yes | Yes |
+| Change model and effort on `resume` | Yes | Yes | Yes |
 | Steer a running turn | Yes | Messages queue for the next turn | Messages queue for the next turn |
 | Fork | Yes, including `--through` | — | Whole session |
 | Engine approvals and requests, and engine RPC (for example `review`, `history`) | Yes | — | — |
@@ -185,6 +188,15 @@ The controller records host disconnects and reconnects in `transport/HOST.log` u
 - `--web-search` enables live web search. Claude Code and OpenCode also enable web fetch with this option or with `--network`. `danger-full-access` grants the execution account's access and is recorded as privileged.
 - For jobs submitted through the controller, job messaging tools are enabled by default. Use `--no-tools` to omit them. A direct node start opts in with `--job-tools`.
 - Check `cx COMMAND --help` for the engines supported by engine-specific commands. With Claude Code, keep its session directory writable so the job can continue.
+
+For an idle or ended job, use `cx resume JOB` with one or more of these options. The job keeps its session and working directory.
+
+| Option | Meaning |
+| --- | --- |
+| `--model MODEL` | Save and use the given model for this and subsequent turns. OpenCode takes `PROVIDER/MODEL`. Omit to keep the recorded model. |
+| `--effort LEVEL` | Save and use the given reasoning effort or OpenCode variant. Omit to keep the recorded effort. |
+| `--hard` | Set effort to `high`. Use in place of `--effort`. |
+| `--profile NAME` | Require the job's recorded execution profile. |
 
 ### Model discovery and submission checks
 

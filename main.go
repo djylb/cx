@@ -344,7 +344,7 @@ func publishRegistration(parent, dir string, c config, s status, syncConfig func
 	s.RunID = c.RunID
 	s.Privileged = c.privileged()
 	r := runner{dir: dir, c: c, s: s}
-	if err := r.openState(); err != nil {
+	if err := r.openState(true); err != nil {
 		return err
 	}
 	defer closeBestEffort(r.stateLog)
@@ -403,7 +403,7 @@ func recordLaunchFailure(ctx context.Context, dir string, c config, launchErr er
 	if err != nil || record.Final || r.s.PID != 0 || r.s.RunID != c.RunID {
 		return errors.Join(launchErr, err)
 	}
-	if err := r.openState(); err != nil {
+	if err := r.openState(true); err != nil {
 		return errors.Join(launchErr, err)
 	}
 	return errors.Join(r.failStart(launchErr), r.s.Mux.close(ctx))
@@ -502,6 +502,11 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	var force, command, network, noNetwork bool
 	var requestedProfile, jobHost string
+	var resumedModel modelOptions
+	if op == "resume" {
+		fs.StringVar(&resumedModel.Model, "model", "", "model override")
+		fs.StringVar(&resumedModel.Effort, "effort", "", "reasoning effort override")
+	}
 	if op == "start" || op == "resume" || op == "fork" {
 		fs.StringVar(&requestedProfile, "profile", "", "execution host profile")
 	}
@@ -758,7 +763,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	var closing *closeConfirmation
 	if op == "close" {
-		closing, err = deliverClose(ctx, dir, marker, fs.Args())
+		closing, err = deliverClose(ctx, dir, nil, marker, fs.Args())
 		if err != nil || closing == nil {
 			return err
 		}
@@ -1169,6 +1174,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	if !owned {
 		if op == "resume" && launchID == "" {
+			if !resumedModel.empty() {
+				return errResumeModelActive
+			}
 			return printStatus(ctx, dir)
 		}
 		return errJobOwnerBusy
@@ -1205,6 +1213,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	if c.RunID != s.RunID {
 		return errJobReplaced
+	}
+	if err = resumedModel.applyResume(&c); err != nil {
+		return err
 	}
 	if op == "_command" {
 		if len(c.Argv) == 0 {
@@ -1289,12 +1300,14 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		}
 	}
 	r.s.RunID = r.c.RunID
-	if err = r.openState(); err != nil {
+	if err = r.openState(false); err != nil {
 		return err
 	}
 	defer closeBestEffort(r.stateLog)
-	if damage := r.stateLog.RecoveryError(); damage != nil {
-		return fmt.Errorf("cannot resume with damaged state checkpoints: %w", damage)
+	if !resumedModel.empty() {
+		if err = r.stateLog.sync(); err != nil {
+			return err
+		}
 	}
 	if err = r.save(); err != nil {
 		return err

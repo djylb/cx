@@ -226,6 +226,10 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 			}
 		case "session":
 			o.explicitSession = true
+		case "model", "effort":
+			if op == "resume" && strings.TrimSpace(fl.Value.String()) == "" {
+				e = fmt.Errorf("--%s requires a non-empty value", fl.Name)
+			}
 		case "module-override", "changeset", "accept-timeout", "context-warn", "usage-top", "usage-turns", "usage-context":
 			if strings.TrimSpace(fl.Value.String()) == "" {
 				e = fmt.Errorf("--%s requires a non-empty value", fl.Name)
@@ -236,6 +240,9 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 			}
 		}
 	})
+	if op == "resume" && o.hard && o.effort != "" {
+		return o, errors.New("--effort and --hard are mutually exclusive")
+	}
 	if o.sinceTurn != "" && o.incremental {
 		return o, errors.New("--since-turn and --incremental are mutually exclusive")
 	}

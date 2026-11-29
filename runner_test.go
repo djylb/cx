@@ -176,6 +176,8 @@ func waitFixtureWorkers(ctx context.Context, path string) error {
 	return nil
 }
 
+var fixtureQuotaError = fields{"message": "usage limit exceeded", "codexErrorInfo": "usageLimitExceeded"}
+
 func fixtureServer() error {
 	in := json.NewDecoder(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
@@ -236,6 +238,13 @@ func fixtureServer() error {
 				return fmt.Errorf("%s policy mismatch: %s", m.Method, m.Params)
 			}
 		}
+		modelRecord := os.Getenv("FIXTURE_MODEL_RECORD")
+		if modelRecord != "" && (m.Method == "thread/resume" || m.Method == "turn/start") {
+			path := filepath.Join(modelRecord, strings.ReplaceAll(m.Method, "/", "-"))
+			if err := os.WriteFile(path, m.Params, 0600); err != nil {
+				return err
+			}
+		}
 		result := fields{}
 		switch m.Method {
 		case "initialize":
@@ -252,6 +261,9 @@ func fixtureServer() error {
 				outcome = "completed"
 			}
 			turns := []fields{{"id": "first", "status": outcome}}
+			if os.Getenv("FIXMODE") == "resume-model" {
+				turns[0]["status"], turns[0]["error"] = "failed", fixtureQuotaError
+			}
 			if os.Getenv("FIXMODE") == "revert-empty" {
 				turns = []fields{}
 			}
@@ -372,6 +384,12 @@ func fixtureServer() error {
 			result = fields{"turn": t}
 			notify("turn/started", result)
 			switch os.Getenv("FIXMODE") {
+			case "resume-model":
+				completion := fields{"id": turnID, "status": "completed"}
+				if turnID == "first" {
+					completion["status"], completion["error"] = "failed", fixtureQuotaError
+				}
+				notify("turn/completed", fields{"turn": completion})
 			case "usage-advisory":
 				notify("thread/tokenUsage/updated", fields{"turnId": turnID, "tokenUsage": fields{
 					"modelContextWindow": 100,

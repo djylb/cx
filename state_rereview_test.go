@@ -164,7 +164,7 @@ func TestCloseWaitUsesLatestPastDamageAfterPublication(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		got, closeErr := deliverClose(ctx, dir, markerOptions{ID: "close-with-damage"}, nil)
+		got, closeErr := deliverClose(ctx, dir, nil, markerOptions{ID: "close-with-damage"}, nil)
 		done <- answer{got, closeErr}
 	}()
 	for {

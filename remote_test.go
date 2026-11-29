@@ -31,7 +31,7 @@ func TestWaitAndStatusBeforeRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	unpublished := runner{dir: dir}
-	if err := unpublished.openState(); err != nil {
+	if err := unpublished.openState(true); err != nil {
 		t.Fatal(err)
 	}
 	if err := unpublished.stateLog.Close(); err != nil {

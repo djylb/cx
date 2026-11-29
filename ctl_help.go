@@ -64,7 +64,7 @@ var ctlCommands = map[string]ctlCommand{
 	"reply":        {"JOB [--request ID] (--result JSON|@FILE | --error JSON|@FILE)", "Reply to a pending engine request.", ""},
 	"requests":     {"JOB", "List pending engine requests.", ""},
 	"result":       {"JOB", "Collect a sealed turn and show its report, path, metadata, or log.", "turn full json log reads all path wait timeout refresh max-bytes"},
-	"resume":       {"JOB [--profile NAME]", "Restart a recoverable agent job.", "profile module-override"},
+	"resume":       {"JOB [--profile NAME] [--model MODEL] [--effort LEVEL|--hard]", "Restart a recoverable agent job with its recorded settings or model and effort overrides.", "profile model effort hard module-override"},
 	"review":       {"JOB --target JSON|@FILE", "Start an engine review.", ""},
 	"rpc":          {"JOB METHOD", "Invoke an engine RPC method.", ""},
 	"run":          {"HOST DIR TAG PROMPTFILE [options]\n  cx run HOST DIR TAG --cmd [options] -- ARGV...\n  cx run HOST DIR --batch FILE [options]", "Submit an agent or command job.", runFlags},
@@ -289,6 +289,14 @@ var ctlFlagDescriptions = map[string]string{
 
 func ctlFlagHelp(op, key string) string {
 	switch key {
+	case "model":
+		if op == "resume" {
+			return "persist agent `MODEL` for this and future resumes (defaults to the recorded model)"
+		}
+	case "effort":
+		if op == "resume" {
+			return "persist reasoning `LEVEL` (defaults to the recorded effort)"
+		}
 	case "engine":
 		if op == "models" {
 			return "query one `ENGINE`: " + strings.Join(engineNames(), " or ") + " (defaults to all)"

@@ -282,7 +282,11 @@ func checkSubmissionOptions(ctx context.Context, hs endpoints, host string, args
 	return checkSubmissionEngine(ctx, hs, h, host, o.engine, o.profile, o.model, o.effectiveEffort(), o.sandbox, true)
 }
 
-func checkRestartEngine(ctx context.Context, hs endpoints, h endpoint, host string, info jobClaimInfo, profile string) error {
+func checkRestartEngine(ctx context.Context, hs endpoints, h endpoint, host string, info jobClaimInfo, profile string, model modelOptions) error {
+	c := config{Engine: info.Engine, Model: info.Model, Effort: info.Effort}
+	if err := model.applyResume(&c); err != nil {
+		return err
+	}
 	if info.Engine == "" {
 		diagnosticf("cx: notice: %s job engine unavailable; continuing without engine validation\n", host)
 		return nil
@@ -290,7 +294,7 @@ func checkRestartEngine(ctx context.Context, hs endpoints, h endpoint, host stri
 	if profile == "" {
 		profile = info.Profile
 	}
-	return checkSubmissionEngine(ctx, hs, h, host, info.Engine, profile, info.Model, info.Effort, info.Sandbox, false)
+	return checkSubmissionEngine(ctx, hs, h, host, info.Engine, profile, c.Model, c.Effort, info.Sandbox, false)
 }
 
 // Snapshot preparation and the independent node observation overlap. The caller

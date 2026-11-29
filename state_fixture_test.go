@@ -47,7 +47,7 @@ func writeFixtureStatus(dir string, s status, report ...string) error {
 	}
 	c.Engine, c.RunID = s.Engine, s.RunID
 	r := runner{dir: dir, s: s, c: c}
-	if err := r.openState(); err != nil {
+	if err := r.openState(true); err != nil {
 		return err
 	}
 	defer closeBestEffort(r.stateLog)
@@ -64,7 +64,7 @@ func writeFixtureStatus(dir string, s status, report ...string) error {
 
 func startFixtureWriter(t *testing.T, r *runner) {
 	t.Helper()
-	if err := r.openState(); err != nil {
+	if err := r.openState(true); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeBestEffort(r.stateLog) })

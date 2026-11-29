@@ -424,6 +424,8 @@ type runner struct {
 	idleSince, turnSince, closing time.Time
 	lastAction                    time.Time
 	lastStateWrite                time.Time
+	// limitedAt is when this runner's last turn failed on a usage limit (zero otherwise).
+	limitedAt time.Time
 
 	ctx                       context.Context
 	clock                     timeshim.Clock
@@ -467,13 +469,16 @@ const (
 )
 
 // The caller holds owner.lock until the writer is closed.
-func (r *runner) openState() error {
+func (r *runner) openState(allowRecovery bool) error {
 	w, err := openStateLog(r.dir)
 	if err != nil {
 		return err
 	}
 	if err = w.RecoveryError(); err != nil {
 		appendProgress(r.dir, "state/recovery", err.Error())
+		if !allowRecovery {
+			return errors.Join(fmt.Errorf("cannot resume with damaged state checkpoints: %w", err), w.Close())
+		}
 	}
 	if err = w.Append("config", r.c); err != nil {
 		return errors.Join(err, w.Close())
@@ -595,6 +600,7 @@ func statusTime(ctx context.Context) int64 {
 type statusView struct {
 	rateLimitProjection
 	status
+	modelOptions
 }
 
 func (s status) view(now int64) statusView {
