@@ -16,6 +16,7 @@ import (
 
 func waitFixture(t *testing.T, root, id string, s status) *runner {
 	t.Helper()
+	initFixtureState(t, root)
 	dir, err := jobDir(root, id)
 	if err != nil {
 		t.Fatal(err)

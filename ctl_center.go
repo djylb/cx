@@ -298,15 +298,18 @@ func deployFromCenter(ctx context.Context, h endpoint, plat string) (handled boo
 		}
 		return true, e
 	}
+	node, e := center.call(ctx, 10*time.Second, "version")
+	if e != nil {
+		return true, e
+	}
+	if node.code != 0 && node.code != missingNodeBinary {
+		return true, node.output()
+	}
 	sid, m, e := freezeCompilerSource(ctx)
 	if e != nil {
 		return true, e
 	}
-	capability, e := center.call(ctx, 10*time.Second, "compiler-protocol")
-	if e != nil {
-		return true, e
-	}
-	if capability.code != 0 || strings.TrimSpace(string(capability.data)) != "1" {
+	if node.code == missingNodeBinary {
 		if e = bootstrapCompiler(ctx, center, m); e != nil {
 			return true, e
 		}

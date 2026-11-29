@@ -172,6 +172,7 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 	if !r.c.driver().capabilities().RPC {
 		return nil, fmt.Errorf("engine RPC not supported by engine %s", r.c.Engine)
 	}
+	// An installed node can publish to a runner that survived an upgrade.
 	if e.Version != 1 {
 		return nil, errors.New("unsupported envelope version")
 	}

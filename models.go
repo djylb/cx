@@ -316,7 +316,7 @@ func startModelServer(c config, cmd *exec.Cmd) (*server, func(error) error, erro
 type modelQuery func(context.Context, string, any, any) error
 
 func readCodexModels(ctx context.Context, query modelQuery) ([]modelInfo, error) {
-	models := []modelInfo{}
+	models := make([]modelInfo, 0)
 	var cursor *string
 	seen := map[string]bool{}
 	for {
@@ -409,7 +409,7 @@ func opencodeModels(ctx context.Context, c config) (models []modelInfo, err erro
 	if err != nil {
 		return nil, err
 	}
-	models = []modelInfo{}
+	models = make([]modelInfo, 0)
 	ids := map[string]bool{}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		id := strings.TrimSpace(line)

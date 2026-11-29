@@ -30,6 +30,10 @@ cx doctor "$target" --json
 cx host "$target"
 ```
 
+Run `cx setup TARGET` when you want to upgrade an installed node. Submission can install a missing node and uses an existing node at its installed build. Setup verifies the artifact's SHA-256 and preserves an existing `host.json`. A Linux center with Go can compile the artifact. Setup bootstraps the center if its node binary is missing and reports errors from an installed compiler.
+
+If doctor reports `state_format_error`, set `hosts.TARGET.state` to a separate root on a local volume before submitting jobs. A new root can hold host settings, configured credential files, and cx's snapshot, cache, and chat stores before the first job marks it.
+
 Check Git for Git jobs, free space, a writable local state volume, and the selected engine's CLI and login. For Windows, enable OpenSSH Server with SFTP and PowerShell, and keep the execution account signed into the desktop. Start psmux from that session if needed.
 
 ```sh

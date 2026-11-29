@@ -46,7 +46,7 @@ func TestOpencodeEventDecoding(t *testing.T) {
 			t.Fatal("session", e)
 		}
 		if e.Type == "step_finish" {
-			if err := turns.event(nil, e); err != nil {
+			if err := turns.event(&runner{}, e); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -68,7 +68,7 @@ func TestOpencodeEventDecoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := readUsage(raw)
-	if summary.Total.Cost == nil || !summary.Total.Partial || !summary.Turn.Partial {
+	if summary == nil || summary.Total.Cost == nil || !summary.Total.Partial || !summary.Turn.Partial {
 		t.Fatal(string(raw))
 	}
 	row := fields{}
@@ -78,7 +78,7 @@ func TestOpencodeEventDecoding(t *testing.T) {
 
 	failed := decodeOpencode(t, `{"type":"error","timestamp":1,"sessionID":"ses_b","error":{"type":"provider.no-route","message":"Model unavailable: anthropic/no-such-model"}}`)
 	turns.reset()
-	if err = turns.event(nil, failed[0]); err != nil {
+	if err = turns.event(&runner{}, failed[0]); err != nil {
 		t.Fatal(err)
 	}
 	if o = turns.outcome(&runner{}, nil); !o.failed || o.text != "Model unavailable: anthropic/no-such-model" || o.usage != nil || o.rateLimited {
@@ -86,7 +86,7 @@ func TestOpencodeEventDecoding(t *testing.T) {
 	}
 	limited := decodeOpencode(t, `{"type":"error","error":{"type":"provider.rate-limit","message":"slow down"}}`)
 	turns.reset()
-	_ = turns.event(nil, limited[0])
+	_ = turns.event(&runner{}, limited[0])
 	if o = turns.outcome(&runner{}, nil); !o.failed || !o.rateLimited {
 		t.Fatalf("%+v", o)
 	}
@@ -117,8 +117,11 @@ func TestEngineUsageTotals(t *testing.T) {
 	}
 	// A later authoritative total replaces the partial one.
 	restored, err := setUsage(partial, tokenCounts{TotalTokens: 50, CostUSD: cost(3)})
-	if err != nil || readUsage(partial).Total.Partial != true || readUsage(restored).Total.Partial || *readUsage(restored).Turn.Total != 4 {
-		t.Fatalf("%s %s %v", partial, restored, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before, after := readUsage(partial), readUsage(restored); before == nil || after == nil || !before.Total.Partial || after.Total.Partial || after.Turn.Total == nil || *after.Turn.Total != 4 {
+		t.Fatalf("%s %s", partial, restored)
 	}
 }
 
@@ -449,8 +452,11 @@ func TestOpencodeConversation(t *testing.T) {
 		t.Fatalf("report %q: %v", report, err)
 	}
 	meta, err := readTurnMetadata(filepath.Join(h.root, "conversation"), s.LastCompleted)
-	if err != nil || len(meta.Reads) != 1 || meta.Reads[0].Path != "input.txt" || meta.Reads[0].Source != "structured" {
-		t.Fatalf("reads %+v: %v", meta.Reads, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Reads) != 1 || meta.Reads[0].Path != "input.txt" || meta.Reads[0].Source != "structured" {
+		t.Fatalf("reads %+v", meta.Reads)
 	}
 
 	// The fork exists as soon as the child starts, before its first message.

@@ -14,37 +14,31 @@ import (
 // Node facts retain paths for diagnostics. The controller keeps only the
 // installation fact, never paths or credential/environment diagnostics.
 type submissionEngineFact struct {
-	Installed     *bool   `json:"installed"`
-	LoginStatus   *string `json:"login_status"`
-	LoginRequired *bool   `json:"login_required,omitempty"`
+	Installed   *bool   `json:"installed"`
+	LoginStatus *string `json:"login_status"`
 }
 
-func (f *submissionEngineFact) UnmarshalJSON(data []byte) error {
-	type fact submissionEngineFact
-	var wire struct {
-		fact
-		Path json.RawMessage `json:"path"`
+type nodeEngineFact struct {
+	Path        json.RawMessage `json:"path"`
+	LoginStatus *string         `json:"login_status"`
+}
+
+func (f nodeEngineFact) normalized() submissionEngineFact {
+	fact := submissionEngineFact{LoginStatus: f.LoginStatus}
+	var path *string
+	if f.Path != nil && json.Unmarshal(f.Path, &path) == nil {
+		installed := path != nil && *path != ""
+		fact.Installed = &installed
 	}
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	*f = submissionEngineFact(wire.fact)
-	if f.Installed == nil && wire.Path != nil {
-		var path *string
-		if err := json.Unmarshal(wire.Path, &path); err == nil {
-			installed := path != nil && *path != ""
-			f.Installed = &installed
-		}
-	}
-	return nil
+	return fact
 }
 
 type submissionHostFacts struct {
-	DefaultProfile *string                         `json:"default_profile"`
-	NodeAvailable  *bool                           `json:"node_available"`
-	Engines        map[string]submissionEngineFact `json:"engines"`
+	DefaultProfile *string                   `json:"default_profile"`
+	NodeAvailable  *bool                     `json:"node_available"`
+	Engines        map[string]nodeEngineFact `json:"engines"`
 	Profiles       map[string]struct {
-		Engines map[string]submissionEngineFact `json:"engines"`
+		Engines map[string]nodeEngineFact `json:"engines"`
 	} `json:"profiles"`
 }
 
@@ -56,9 +50,9 @@ func (f submissionHostFacts) engine(engine, profile string, useDefault bool) (su
 		profile = *f.DefaultProfile
 	}
 	if profile != "" {
-		return f.Profiles[profile].Engines[engine], profile, true
+		return f.Profiles[profile].Engines[engine].normalized(), profile, true
 	}
-	return f.Engines[engine], "", true
+	return f.Engines[engine].normalized(), "", true
 }
 
 func (f submissionEngineFact) state() string {
@@ -130,7 +124,7 @@ func submissionFacts(ctx context.Context, h endpoint, host, engine, profile stri
 	if err == nil {
 		selected.Fact, selected.Profile, selected.AccountKnown = facts.engine(engine, profile, useDefault)
 		selected.Cached = false
-		saveHostFacts(ctx, h, host, response.data, asOf)
+		storeHostFacts(ctx, h, host, facts, asOf)
 	}
 	if err != nil || selected.Fact.state() == "unknown" {
 		cacheErr := updateHostObservation(ctx, h, host, func(o *hostObservation) {
@@ -240,27 +234,30 @@ func checkSubmissionEngine(ctx context.Context, hs endpoints, h endpoint, host, 
 			diagnosticf("cx: notice: %s engine %s provider readiness unknown for %q; engine-wide login does not establish model access\n", host, spec.name, model)
 		}
 	}
-	return checkCachedModel(ctx, h, host, spec.name, selected.Profile, mode, model, effort)
+	if notice := cachedModelNotice(ctx, h, host, spec.name, selected.Profile, mode, model, effort); notice != "" {
+		diagnosticf("cx: notice: %s\n", notice)
+	}
+	return nil
 }
 
-func checkCachedModel(ctx context.Context, h endpoint, host, engine, profile, mode, model, effort string) error {
+func cachedModelNotice(ctx context.Context, h endpoint, host, engine, profile, mode, model, effort string) string {
 	if model == "" {
-		return nil
+		return ""
 	}
 	catalog, ok := cachedModels(ctx, h, host, engine, profile, mode)
 	if !ok {
-		return nil
+		return ""
 	}
 	for _, candidate := range catalog.Models {
 		if candidate.ID != model {
 			continue
 		}
 		if effort != "" && candidate.Efforts != nil && !slices.Contains(candidate.Efforts, effort) {
-			return fmt.Errorf("%s: engine %s model %q does not support effort %q (cached models for profile %q, %s configuration)", host, engine, model, effort, profile, mode)
+			return fmt.Sprintf("%s: engine %s model %q does not support effort %q (cached models for profile %q, %s configuration)", host, engine, model, effort, profile, mode)
 		}
-		return nil
+		return ""
 	}
-	return fmt.Errorf("%s: engine %s model %q is not in the cached model list for profile %q (%s configuration); refresh with cx models %s --engine %s", host, engine, model, profile, mode, host, engine)
+	return fmt.Sprintf("%s: engine %s model %q is not in the cached model list for profile %q (%s configuration); refresh with cx models %s --engine %s", host, engine, model, profile, mode, host, engine)
 }
 
 func (o ctlOptions) effectiveEffort() string {

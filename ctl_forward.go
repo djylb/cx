@@ -294,11 +294,6 @@ func nodeAction(ctx context.Context, a []string, binding ...jobClaimInfo) error 
 	if e != nil {
 		return e
 	}
-	if op == "say" {
-		if _, e = checkNodeStateFormat(root); e != nil {
-			return e
-		}
-	}
 	dir, e := jobDir(root, id)
 	if e != nil {
 		return e

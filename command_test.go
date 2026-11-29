@@ -139,6 +139,7 @@ func commands(t *testing.T) *commandHarness {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
+	initFixtureState(t, root)
 	t.Setenv("CXRUN_STATE", root)
 	setTestHost(t, root, map[string]int{"agent": 1, "test": 1}, "")
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
@@ -160,7 +161,7 @@ func (h *commandHarness) running(job string) {
 
 func (h *commandHarness) cli(rc int, args ...string) string {
 	h.t.Helper()
-	cmd := exec.CommandContext(h.ctx, h.exe, append([]string{"fixture-cli"}, args...)...)
+	cmd := exec.CommandContext(h.ctx, h.exe, append([]string{"node"}, args...)...)
 	b, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != rc {
 		h.t.Fatalf("%v: %s: %v", args, b, err)

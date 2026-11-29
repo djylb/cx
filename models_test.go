@@ -329,7 +329,7 @@ func modelRecordDump(record string) string {
 		if len(data) > 2000 {
 			data = data[len(data)-2000:]
 		}
-		fmt.Fprintf(&b, "== %s\n%s\n", e.Name(), data)
+		_, _ = fmt.Fprintf(&b, "== %s\n%s\n", e.Name(), data)
 	}
 	return b.String()
 }

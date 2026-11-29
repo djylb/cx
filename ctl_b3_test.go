@@ -21,38 +21,21 @@ import (
 
 func TestB3ControllerContract(t *testing.T) {
 	f := newControllerFixture(t)
-	programs := []string{f.cx}
-	if f.python == "" {
-		t.Log("cx-control.py unavailable: skipping project and controller output comparisons")
-	} else {
-		programs = append(programs, "python3")
-	}
 	repo := filepath.Join(f.home, "repo")
 	cliOutput(t, 0, nil, "git", "init", "--quiet", repo)
-	var previous any
-	for _, program := range programs {
-		t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.home, filepath.Base(program)+"-config"))
-		invoke := func(code int, args ...string) []byte {
-			if program == "python3" {
-				args = append([]string{f.python}, args...)
-			}
-			return cliOutput(t, code, nil, program, args...)
-		}
-		if got := invoke(0, "project", "init", "demo", "--default-host", "local", "--repo", repo, repo); string(got) != "demo\n" {
-			t.Fatal(string(got))
-		}
-		invoke(2, "project", "init", "demo", "--repo", repo)
-		if got := invoke(0, "project", "ls"); string(got) != "demo\n" {
-			t.Fatal(string(got))
-		}
-		var def any
-		if e := json.Unmarshal(invoke(0, "project", "show", "demo"), &def); e != nil {
-			t.Fatal(e)
-		}
-		if previous != nil && !reflect.DeepEqual(previous, def) {
-			t.Fatalf("different definitions: %v / %v", previous, def)
-		}
-		previous = def
+	invoke := func(code int, args ...string) []byte {
+		return cliOutput(t, code, nil, f.cx, args...)
+	}
+	if got := invoke(0, "project", "init", "demo", "--default-host", "local", "--repo", repo, repo); string(got) != "demo\n" {
+		t.Fatal(string(got))
+	}
+	invoke(2, "project", "init", "demo", "--repo", repo)
+	if got := invoke(0, "project", "ls"); string(got) != "demo\n" {
+		t.Fatal(string(got))
+	}
+	var def fields
+	if err := json.Unmarshal(invoke(0, "project", "show", "demo"), &def); err != nil || def["default_host"] != "local" {
+		t.Fatalf("project definition: %v (%v)", def, err)
 	}
 	script := filepath.Join(f.home, "long script")
 	if e := os.WriteFile(script, append(append([]byte("#"), bytes.Repeat([]byte("x"), 12000)...), []byte("\nprintf '%s\\n' 'literal $HOME'\nexit 17\n")...), 0600); e != nil {
@@ -231,7 +214,7 @@ func TestB3CenterBuildAndTaskResume(t *testing.T) {
 	if e := os.Mkdir(module, 0700); e != nil {
 		t.Fatal(e)
 	}
-	for n, s := range map[string]string{"go.mod": "module cx\n\ngo 1.23\n", "go.sum": "", "ctl_deploy.go": "package main\nimport _ \"embed\"\n//go:embed message.txt\nvar message string\nfunc main(){print(message)}\n", "message.txt": "fixture"} {
+	for n, s := range map[string]string{"go.mod": "module " + modulePath + "\n\ngo 1.23\n", "go.sum": "", "ctl_deploy.go": "package main\nimport _ \"embed\"\n//go:embed message.txt\nvar message string\nfunc main(){print(message)}\n", "message.txt": "fixture"} {
 		if e := os.WriteFile(filepath.Join(module, n), []byte(s), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -474,74 +457,40 @@ func TestB3InteractiveContinuation(t *testing.T) {
 		t.Fatal(string(past))
 	}
 }
-func TestB3ChatInteroperability(t *testing.T) {
+func TestB3ChatContract(t *testing.T) {
 	f := newControllerFixture(t)
-	if f.python == "" {
-		t.Log("cx-control.py unavailable: skipping chat interoperability comparisons")
-	}
 	t.Setenv("CX_CHAT_LOCAL_ROOT", filepath.Join(f.home, "chat"))
 	row := cliOutput(t, 0, nil, f.cx, "chat", "post", "reports", "say @member")
-	checkRead := func(exe string, args ...string) {
-		t.Helper()
-		data := cliOutput(t, 0, nil, exe, args...)
-		var posted, read fields
-		if json.Unmarshal(row, &posted) != nil || json.Unmarshal(data, &read) != nil || posted["text"] != "say @member" || !reflect.DeepEqual(posted, read) {
-			t.Fatalf("chat post %s / read %s", row, data)
-		}
-	}
-	checkRead(f.cx, "chat", "read", "reports")
-	if f.python != "" {
-		checkRead("python3", f.python, "chat", "read", "reports")
+	data := cliOutput(t, 0, nil, f.cx, "chat", "read", "reports")
+	var posted, read fields
+	if json.Unmarshal(row, &posted) != nil || json.Unmarshal(data, &read) != nil || posted["text"] != "say @member" || !reflect.DeepEqual(posted, read) {
+		t.Fatalf("chat post %s / read %s", row, data)
 	}
 	cliOutput(t, 0, nil, f.cx, "chat", "wait", "reports", "--mention", "member", "--timeout", "2m")
 	if data := cliOutput(t, 0, nil, f.cx, "chat", "read", "reports", "--cursor", "default"); len(data) > 0 {
 		t.Fatal(string(data))
 	}
-	if f.python != "" {
-		checkRead("python3", f.python, "chat", "read", "reports", "--cursor", "default")
-	}
-	waitBoth := func(want int, limit string) {
+	checkWait := func(want int, limit, event string) {
 		t.Helper()
-		args := []string{"wait", "--any", "--chat", "reports", "--timeout", limit}
-		goOut := cliOutput(t, want, nil, f.cx, append(args, "--all", "--from-start")...)
+		out := cliOutput(t, want, nil, f.cx, "wait", "--any", "--chat", "reports", "--timeout", limit, "--all", "--from-start")
 		if want == 124 {
-			if len(goOut) != 0 {
-				t.Fatalf("unexpected Go wait output: %s", goOut)
-			}
-			if f.python != "" {
-				if pyOut := cliOutput(t, want, nil, "python3", append([]string{f.python}, args...)...); len(pyOut) != 0 {
-					t.Fatalf("unexpected Python wait output: %s", pyOut)
-				}
+			if len(out) != 0 {
+				t.Fatalf("unexpected wait output: %s", out)
 			}
 			return
 		}
-		var goRow, pyRow fields
-		if err := json.Unmarshal(goOut, &goRow); err != nil {
-			t.Fatalf("Go wait output %q: %v", goOut, err)
+		var result fields
+		if err := json.Unmarshal(out, &result); err != nil {
+			t.Fatalf("wait output %q: %v", out, err)
 		}
-		event := "terminal"
-		if goRow["channel"] != nil {
-			event = "chat"
-		}
-		if id, ok := goRow["event_id"].(string); !ok || id == "" || goRow["event"] != event {
-			t.Fatalf("wait event identity missing: %s", goOut)
-		}
-		if event == "chat" {
-			delete(goRow, "event")
-			delete(goRow, "event_id")
-		}
-		if f.python == "" {
-			return
-		}
-		pyOut := cliOutput(t, want, nil, "python3", append([]string{f.python}, args...)...)
-		if json.Unmarshal(pyOut, &pyRow) != nil || !reflect.DeepEqual(goRow, pyRow) {
-			t.Fatalf("wait: Go %s, Python %s", goOut, pyOut)
+		if id, ok := result["event_id"].(string); !ok || id == "" || result["event"] != event {
+			t.Fatalf("expected %s event with identity: %s", event, out)
 		}
 	}
-	waitBoth(0, "2m")
+	checkWait(0, "2m", "chat")
 	cliOutput(t, 17, nil, f.cx, "exec", "local", "--tag", "failed", "--wait", "--", "sh", "-c", "exit 17")
-	waitBoth(1, "2m")
-	waitBoth(124, "300ms")
+	checkWait(1, "2m", "terminal")
+	checkWait(124, "300ms", "")
 	cliOutput(t, 0, nil, f.cx, "chat", "post", "reports", "--type", "decision", "ship")
 	if runtime.GOOS == "darwin" {
 		d, e := os.ReadFile(filepath.Join(f.home, "out", "p", "decisions.jsonl"))
@@ -575,7 +524,7 @@ func TestB3LinuxCenterSetup(t *testing.T) {
 	if e := os.Mkdir(module, 0700); e != nil {
 		t.Fatal(e)
 	}
-	for n, s := range map[string]string{"go.mod": "module cx\n\ngo 1.23\n", "go.sum": "", "ctl_deploy.go": "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"built on center\")}\n"} {
+	for n, s := range map[string]string{"go.mod": "module " + modulePath + "\n\ngo 1.23\n", "go.sum": "", "ctl_deploy.go": "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"built on center\")}\n"} {
 		if e := os.WriteFile(filepath.Join(module, n), []byte(s), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -657,14 +606,15 @@ func TestB3ReuseCleanAndGate(t *testing.T) {
 	if _, e := os.Stat(dir); e != nil {
 		t.Fatal(e)
 	}
-	if e := os.WriteFile(filepath.Join(dir, "scripts", "gate.sh"), []byte("#!/bin/sh\nprintf '%s\\n' \"$LAN_SNAPSHOT_ID\" \"$1\"\n"), 0700); e != nil {
+	gate := filepath.Join(dir, "scripts", "gate.sh")
+	if e := os.WriteFile(gate, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\"\nexit 17\n"), 0700); e != nil {
 		t.Fatal(e)
 	}
-	t.Setenv("CX_DEFAULT_HOST", "local")
-	out := cliOutput(t, 0, nil, f.cx, "gate", dir, "literal arg")
-	parts := strings.Fields(string(out))
-	if len(parts) != 3 || !snapHex(parts[0], 64) {
-		t.Fatal(string(out))
+	t.Setenv("CX_TEST_COMMAND", gate)
+	for _, args := range [][]string{{"gate", dir, "literal arg"}, {"test", "literal arg"}} {
+		if out := cliOutput(t, 17, nil, f.cx, args...); string(out) != "literal arg\n" {
+			t.Fatalf("%v: %q", args, out)
+		}
 	}
 }
 
@@ -760,30 +710,6 @@ func TestB3ResumeResultStream(t *testing.T) {
 	}
 }
 
-func TestControllerIgnoresLegacyRouteAndCleanMetadata(t *testing.T) {
-	f := newControllerFixture(t)
-	root := os.Getenv("CXRUN_STATE")
-	work := filepath.Join(f.home, ".locks", "cx-executor", "cx-v2", "jobs", "p", "old")
-	legacy := fields{"host": "unconfigured-host", "state": root, "work": work, "project": "p", "tag": "old",
-		"request": snapSum([]byte("fixture registration")), "submit_status": "submit_failed", "submit_rc": 8}
-	route := filepath.Join(os.Getenv("CX_HOME"), ".locks", "cx-jobs", "p", "old.env")
-	for _, path := range []string{route, filepath.Join(work, "request.json")} {
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := writeJSON(path, legacy); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cliOutput(t, 11, nil, f.cx, "show", "p/old")
-	cliOutput(t, 0, nil, f.cx, "clean", "p/old")
-	for _, path := range []string{route, filepath.Join(work, "request.json")} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatal(path, err)
-		}
-	}
-}
-
 func TestB3MirrorRef(t *testing.T) {
 	f := newControllerFixture(t)
 	dir := filepath.Join(f.home, "input")
@@ -876,9 +802,6 @@ esac
 func TestB3SessionScope(t *testing.T) {
 	f := newControllerFixture(t)
 	t.Setenv("CX_SESSION", "")
-	if f.python == "" {
-		t.Log("cx-control.py unavailable: skipping session listing comparisons")
-	}
 	t.Setenv("CODEX_THREAD_ID", "one")
 	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "one", "--wait", "--", "true")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested")
@@ -908,12 +831,6 @@ func TestB3SessionScope(t *testing.T) {
 		got := parse(goOut)
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("%v: Go %v, want %v", args, got, tc.want)
-		}
-		if f.python != "" {
-			pyOut := cliOutput(t, 0, nil, "python3", append([]string{f.python}, args...)...)
-			if py := parse(pyOut); !reflect.DeepEqual(got, py) {
-				t.Fatalf("%v: Go %v, Python %v", args, got, py)
-			}
 		}
 	}
 }

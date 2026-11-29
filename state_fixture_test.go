@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+func initFixtureState(t *testing.T, root string) {
+	t.Helper()
+	if err := ensureNodeStateFormat(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func register(parent, dir string, c config, s status) error {
 	return registerFixtureJob(context.Background(), parent, dir, c, s, (*stateWriter).sync)
 }

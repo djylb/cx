@@ -366,6 +366,23 @@ func deployOnce(ctx context.Context, hs endpoints, name string, setup bool) (res
 	}
 	platformChanged := hs[name].Platform != plat
 	hs[name] = h
+	var got reply
+	if h.SSH != "" {
+		var e error
+		got, e = h.call(ctx, 10*time.Second, "version")
+		if e != nil {
+			return e
+		}
+		if got.code != 0 && got.code != missingNodeBinary {
+			return got.output()
+		}
+		if got.code == 0 && !setup {
+			if platformChanged {
+				_, e = configRelease(ctx, name, plat)
+			}
+			return e
+		}
+	}
 	exe, e := os.Executable()
 	if e != nil {
 		return e
@@ -374,30 +391,19 @@ func deployOnce(ctx context.Context, hs endpoints, name string, setup bool) (res
 	if e != nil {
 		return e
 	}
-	expected, e := expectedVersion(version, plat)
-	if e != nil {
-		return e
-	}
-	var got reply
-	if h.SSH != "" {
-		got, e = h.call(ctx, 10*time.Second, "version")
-		if e != nil {
-			return e
+	if h.SSH != "" && got.code == 0 {
+		expected, hashErr := expectedVersion(version, plat)
+		if hashErr != nil {
+			return hashErr
 		}
 		if expected == "" {
 			expected = version
 		}
-		if got.code != 0 && got.code != missingNodeBinary {
-			return got.output()
-		}
-		if got.code == 0 && strings.TrimSpace(string(got.data)) == expected {
+		if strings.TrimSpace(string(got.data)) == expected {
 			if platformChanged {
 				if _, e = configRelease(ctx, name, plat); e != nil {
 					return e
 				}
-			}
-			if !setup {
-				return nil
 			}
 			invalidate = true
 			r, initErr := h.call(ctx, 10*time.Second, "init-host")
@@ -509,7 +515,7 @@ func moduleDir() (string, error) {
 			continue
 		}
 		lines := strings.Split(string(b), "\n")
-		if m := strings.TrimSpace(lines[0]); m != "module "+modulePath && m != "module cx" {
+		if m := strings.TrimSpace(lines[0]); m != "module "+modulePath {
 			continue
 		}
 		if _, e = os.Stat(filepath.Join(d, "ctl_deploy.go")); e == nil {
@@ -522,35 +528,24 @@ func moduleDir() (string, error) {
 // modulePath is the public import path of this module (go.mod).
 const modulePath = "github.com/djylb/cx"
 
-// A matching cached platform artifact permits hash checking and submission in
-// one node invocation. Setup handles empty caches, bootstrap and upgrades.
+// Bootstrap only when the remote executable is missing. A failure returned
+// by an installed node is the result of this submission.
 func submitCommand(ctx context.Context, hs endpoints, name string, args []string) (reply, error) {
 	h := hs[name]
-	if h.SSH != "" {
-		if h.Platform != "" {
-			exe, e := os.Executable()
-			if e != nil {
-				return reply{}, e
+	for hop := &h; hop != nil; hop = hop.relay {
+		if hop.SSH != "" && hop.Platform == "" {
+			if err := deploy(ctx, hs, name); err != nil {
+				return reply{}, err
 			}
-			version, e := fileHash(exe)
-			if e != nil {
-				return reply{}, e
-			}
-			hash, e := expectedVersion(version, h.Platform)
-			if e != nil {
-				return reply{}, e
-			}
-			if hash != "" {
-				r, e := h.call(ctx, 30*time.Second, append([]string{"submit-if-version", hash}, args[1:]...)...)
-				if e != nil || r.code != 78 && r.code != missingNodeBinary && r.code != 1 {
-					return r, e
-				}
-			}
+			return hs[name].invoke(ctx, 30*time.Second, false, args...)
 		}
-		if e := deploy(ctx, hs, name); e != nil {
-			return reply{}, e
-		}
-		h = hs[name]
 	}
-	return h.call(ctx, 30*time.Second, args...)
+	r, err := h.invoke(ctx, 30*time.Second, false, args...)
+	if err != nil || r.code != missingNodeBinary || h.SSH == "" {
+		return r, err
+	}
+	if err = deploy(ctx, hs, name); err != nil {
+		return reply{}, err
+	}
+	return hs[name].invoke(ctx, 30*time.Second, false, args...)
 }

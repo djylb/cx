@@ -416,7 +416,7 @@ func runNode(ctx context.Context, args []string, directSubmit bool) error {
 
 func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bool, register func(context.Context, string, string, config, status, func(*stateWriter) error) (*os.File, error)) error {
 	if len(args) == 0 {
-		return errors.New("usage: cxrun host [--state PATH] or cxrun start|resume|status|say|interrupt|close|wait|tail --job ID [options]")
+		return errors.New("usage: cx node host [--state PATH] or cx node start|resume|status|say|interrupt|close|wait|tail --job ID [options]")
 	}
 	op := args[0]
 	if op == "states" && len(args) == 1 {
@@ -567,7 +567,11 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	if err = fs.Parse(rest); err != nil {
 		return err
 	}
-	if _, formatErr := checkNodeStateFormat(root); formatErr != nil {
+	validateState := inspectNodeStateRoot
+	if op == "start" {
+		validateState = func(root string) error { return ensureNodeStateFormat(ctx, root) }
+	}
+	if formatErr := validateState(root); formatErr != nil {
 		return formatErr
 	}
 	explicitApproval := false
@@ -874,11 +878,6 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			maintainReleasedCaches(ctx, root, limit)
 		}
 	}()
-	if op == "start" || op == "resume" {
-		if formatErr := ensureNodeStateFormat(ctx, root); formatErr != nil {
-			return formatErr
-		}
-	}
 	if *project != "" {
 		if fi, e := os.Stat(filepath.Join(parent, "owner.lock")); (e != nil && !os.IsNotExist(e)) || (e == nil && fi.Mode().IsRegular()) {
 			return fmt.Errorf("project collides with flat job or inaccessible: %s", *project)

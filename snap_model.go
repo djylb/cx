@@ -246,7 +246,11 @@ func publishImmutable(path string, data []byte, durableRoot string) error {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
-	f, e := createJobTemp(dir, ".snap-")
+	return publishImmutableFrom(path, data, durableRoot, dir)
+}
+
+func publishImmutableFrom(path string, data []byte, durableRoot, staging string) error {
+	f, e := createJobTemp(staging, ".snap-")
 	if e != nil {
 		return e
 	}
@@ -273,7 +277,7 @@ func publishImmutable(path string, data []byte, durableRoot string) error {
 		}
 	}
 	if e == nil && durableRoot != "" {
-		e = syncJobTree(dir, durableRoot)
+		e = syncJobTree(filepath.Dir(path), durableRoot)
 	}
 	return e
 }

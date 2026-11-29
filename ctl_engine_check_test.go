@@ -106,6 +106,23 @@ func observationCalls(t *testing.T, f controllerFixture) [][]string {
 	return calls
 }
 
+func TestNodeEngineFactsNormalizeOnlyPath(t *testing.T) {
+	for _, tc := range []struct{ wire, want string }{
+		{`{"installed":true,"login_required":true,"login_status":"logged_in"}`, "unknown"},
+		{`{"path":null,"installed":true}`, "not_installed"},
+		{`{"path":"/fixture/codex","installed":false,"login_status":"logged_out"}`, "logged_out"},
+	} {
+		var wire nodeEngineFact
+		if err := json.Unmarshal([]byte(tc.wire), &wire); err != nil {
+			t.Fatal(err)
+		}
+		fact := wire.normalized()
+		if got := fact.state(); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.wire, got, tc.want)
+		}
+	}
+}
+
 func TestSubmissionEnginePreflightCLI(t *testing.T) {
 	f, hs, _ := engineObservationFixture(t, `{"default_profile":"","engines":{"opencode":{"path":null,"login_status":null}}}`)
 	now := observationTime(t.Context())
@@ -175,16 +192,18 @@ func TestSubmissionModelPreflightCLI(t *testing.T) {
 		[]modelInfo{{ID: "fixture-model", Efforts: []string{"fixture-effort"}}, {ID: "unknown-efforts"}}, now)
 	prompt := filepath.Join(f.home, "prompt")
 	writeCredentialFixture(t, prompt, "fixture", 0600)
-	for _, tc := range []struct{ model, effort, want string }{
+	for _, tc := range []struct{ model, effort, notice string }{
 		{"missing", "", "not in the cached model list"},
 		{"fixture-model", "bad-effort", "does not support effort"},
-		{"fixture-model", "fixture-effort", "no such file"},
-		{"unknown-efforts", "any-effort", "no such file"},
-		{"", "any-effort", "no such file"},
+		{"fixture-model", "fixture-effort", ""},
+		{"unknown-efforts", "any-effort", ""},
+		{"", "any-effort", ""},
 	} {
 		args := []string{"run", "local", f.home, "blocked", prompt, "--snapshot", missingPreflightSnapshot, "--model", tc.model, "--effort", tc.effort}
 		_, diag := cliStreams(t, 2, nil, f.cx, args...)
-		if !strings.Contains(diag, tc.want) {
+		if !strings.Contains(diag, "no such file") ||
+			strings.Contains(diag, "cx: notice:") != (tc.notice != "") ||
+			tc.notice != "" && !strings.Contains(diag, tc.notice) {
 			t.Fatalf("%v: %s", tc, diag)
 		}
 	}
@@ -230,21 +249,25 @@ func TestHostObservationsProfilesAndExpiry(t *testing.T) {
 	seedModelCatalogue(t, hs, "target", "", "isolated", "codex", []modelInfo{{ID: "base"}}, now)
 	seedModelCatalogue(t, hs, "target", "selected", "isolated", "codex", []modelInfo{{ID: "profile"}}, now)
 	seedModelCatalogue(t, hs, "target", "selected", "global", "codex", []modelInfo{{ID: "global"}}, now)
+	selected, err := submissionFacts(ctx, h, "target", "codex", "", true, false)
+	if err != nil || !selected.Cached || !selected.AccountKnown || selected.Profile != "selected" || selected.Fact.state() != "logged_in" {
+		t.Fatalf("default profile fact: %+v (%v)", selected, err)
+	}
 	for _, tc := range []struct {
 		model, sandbox string
-		denied         bool
+		notice         bool
 	}{
 		{"profile", defaultSandbox, false}, {"base", defaultSandbox, true},
 		{"global", dangerFullAccess, false}, {"profile", dangerFullAccess, true},
 	} {
-		err := checkSubmissionEngine(ctx, hs, h, "target", "codex", "", tc.model, "", tc.sandbox, true)
-		if (err != nil) != tc.denied {
-			t.Fatalf("%+v: %v", tc, err)
+		mode := modelConfigMode(tc.sandbox)
+		if notice := cachedModelNotice(ctx, h, "target", "codex", "selected", mode, tc.model, ""); (notice != "") != tc.notice {
+			t.Fatalf("%+v: %s", tc, notice)
 		}
 	}
 	clock.Advance(modelsTTL + time.Second)
-	if err := checkCachedModel(ctx, h, "target", "codex", "selected", "isolated", "unknown", ""); err != nil {
-		t.Fatalf("expired models rejected a model: %v", err)
+	if notice := cachedModelNotice(ctx, h, "target", "codex", "selected", "isolated", "unknown", ""); notice != "" {
+		t.Fatalf("expired catalogue produced a notice: %s", notice)
 	}
 	path, _ := hostObservationPath("target")
 	data, err := os.ReadFile(path)
@@ -267,19 +290,22 @@ func TestOpencodeReadinessIsModelScoped(t *testing.T) {
 	seedModelCatalogue(t, hs, "target", "", "isolated", "opencode", []modelInfo{{ID: "anonymous/free", Efforts: []string{"small"}}}, now)
 	for _, tc := range []struct {
 		model, effort string
-		denied        bool
+		notice        bool
 	}{
 		{"anonymous/free", "small", false}, {"anonymous/free", "invalid", true}, {"disconnected/model", "", true},
 	} {
-		err := checkSubmissionEngine(t.Context(), hs, h, "target", "opencode", "", tc.model, tc.effort, defaultSandbox, true)
-		if (err != nil) != tc.denied {
+		if err := checkSubmissionEngine(t.Context(), hs, h, "target", "opencode", "", tc.model, tc.effort, defaultSandbox, true); err != nil {
 			t.Fatalf("%+v: %v", tc, err)
+		}
+		notice := cachedModelNotice(t.Context(), h, "target", "opencode", "", "isolated", tc.model, tc.effort)
+		if (notice != "") != tc.notice {
+			t.Fatalf("%+v: %s", tc, notice)
 		}
 	}
 	// An arbitrary integration's login cannot establish another provider's access.
 	seedEngineFacts(t, hs, "target", "opencode", "/fixture/opencode", "logged_in", now.Add(time.Millisecond))
-	if err := checkCachedModel(t.Context(), h, "target", "opencode", "", "isolated", "disconnected/model", ""); err == nil {
-		t.Fatal("unrelated integration bypassed model access validation")
+	if notice := cachedModelNotice(t.Context(), h, "target", "opencode", "", "isolated", "disconnected/model", ""); notice == "" {
+		t.Fatal("unrelated integration suppressed the model notice")
 	}
 }
 
@@ -372,7 +398,7 @@ func TestEngineCheckJoinsCancellation(t *testing.T) {
 	})
 	<-started
 	stop()
-	if err := wait(); err != context.Canceled {
+	if err := wait(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("check not joined: %v", err)
 	}
 }

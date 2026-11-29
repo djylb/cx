@@ -64,6 +64,40 @@ func snapWorkspaceFixture(t *testing.T, ctx context.Context) string {
 	return app
 }
 
+func TestSnapUnbornRepository(t *testing.T) {
+	ctx := snapTestCtx(t)
+	repo := t.TempDir()
+	git := snapGit{ctx: ctx, dir: repo}
+	if _, err := git.get("init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	snapWriteTest(t, filepath.Join(repo, "source.txt"), "uncommitted source\n")
+	id, manifest, err := Freeze(ctx, repo, FreezeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := manifest.Repositories[0]
+	if row.Head != nil || row.Base != "" {
+		t.Fatalf("unborn repository has a source commit: %+v", row)
+	}
+	if repeat, _, freezeErr := Freeze(ctx, repo, FreezeOptions{}); freezeErr != nil || repeat != id {
+		t.Fatalf("unstable snapshot ID: %s / %s (%v)", id, repeat, freezeErr)
+	}
+	prep, err := Materialize(ctx, t.TempDir(), manifest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := snapGit{ctx: ctx, dir: prep.Source}
+	history, err := checkout.get("rev-list", "HEAD")
+	if err != nil || history != row.OID || prep.ReviewDiff != nil {
+		t.Fatalf("expected a single synthetic commit: %q, %v, %v", history, prep.ReviewDiff, err)
+	}
+	got, err := os.ReadFile(filepath.Join(prep.Source, "source.txt"))
+	if err != nil || string(got) != "uncommitted source\n" {
+		t.Fatalf("checkout source: %q (%v)", got, err)
+	}
+}
+
 func TestSnapWorkspace(t *testing.T) {
 	ctx := snapTestCtx(t)
 	app := snapWorkspaceFixture(t, ctx)

@@ -86,9 +86,6 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		if len(o.pos) != 1 {
 			return errors.New("snapshot requires DIR")
 		}
-		if o.history == "" {
-			o.snapshot = os.Getenv("LAN_SNAPSHOT_ID")
-		}
 		_, def, e := resolveProject(ctx, o.pos[0], o.project)
 		if e != nil {
 			return e
@@ -725,64 +722,28 @@ func readContextLayer(dir string, into map[string][]byte) error {
 	})
 }
 
-func legacyGate(ctx context.Context, args []string) error {
+func runLocalCheck(ctx context.Context, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, submitLimit)
 	defer cancel()
-	mode := os.Getenv("LAN_SOURCE_MODE")
-	if mode == "" {
-		mode = "snapshot"
+	tool := os.Getenv("CX_TEST_COMMAND")
+	operands := args[1:]
+	if args[0] == "gate" {
+		var err error
+		tool, err = filepath.Abs(filepath.Join(operands[0], "scripts", "gate.sh"))
+		if err != nil {
+			return err
+		}
+		operands = operands[1:]
+	} else if tool == "" {
+		return errors.New("set CX_TEST_COMMAND to the test executable")
 	}
-	env := append(os.Environ(), "LAN_SOURCE_MODE="+mode)
-	var cmd *exec.Cmd
-	if args[0] == "test" {
-		tool := os.Getenv("CX_TEST_COMMAND")
-		if tool == "" {
-			return errors.New("set CX_TEST_COMMAND to the test executable")
-		}
-		cmd = exec.CommandContext(ctx, tool, args[1:]...)
-	} else {
-		if len(args) < 2 {
-			return errors.New("gate requires DIR")
-		}
-		src, e := filepath.Abs(args[1])
-		if e != nil {
-			return e
-		}
-		if mode == "snapshot" {
-			hs, e := loadEndpoints()
-			if e != nil {
-				return e
-			}
-			h, e := hs.get(defaultSubmitHost())
-			if e != nil {
-				return e
-			}
-			_, def, e := resolveProject(ctx, src, "")
-			if e != nil {
-				return e
-			}
-			sid, e := submitSnapshot(ctx, src, ctlOptions{snapshot: os.Getenv("LAN_SNAPSHOT_ID")}, def)
-			if e != nil {
-				return e
-			}
-			if e = Publish(ctx, h, sid, nil); e != nil {
-				return e
-			}
-			env = append(env, "LAN_SNAPSHOT_ID="+string(sid))
-		}
-		cmd = exec.CommandContext(ctx, filepath.Join(src, "scripts", "gate.sh"), args[2:]...)
+	cmd := exec.CommandContext(ctx, tool, operands...)
+	cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
+	err := cmd.Run()
+	if ex, ok := errors.AsType[*exec.ExitError](err); ok {
+		return ctlExit(ex.ExitCode())
 	}
-	cmd.Env = env
-	var e error
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-	if e = cmd.Run(); e != nil {
-		if ex, ok := errors.AsType[*exec.ExitError](e); ok {
-			return ctlExit(ex.ExitCode())
-		}
-	}
-	return e
+	return err
 }
 
 func verifySourceBase(ctx context.Context, src string, req *jobSubmission, o ctlOptions) error {

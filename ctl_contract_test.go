@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-func TestControllerCompatibilityOptions(t *testing.T) {
-	opts, err := parseCtl("ls", []string{"--watch", "--interval", "2.5", "--role", "reviewer", "--all-hosts"})
+func TestControllerOptions(t *testing.T) {
+	opts, err := parseCtl("ls", []string{"--watch", "--interval", "2.5", "--role", "reviewer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestControllerCompatibilityOptions(t *testing.T) {
 	}
 }
 
-func TestControllerCompatibilityViews(t *testing.T) {
+func TestControllerViews(t *testing.T) {
 	f := newControllerFixture(t)
 	for _, prog := range []string{"codex", "claude"} {
 		if err := os.WriteFile(filepath.Join(f.home, prog), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
@@ -81,7 +81,7 @@ func TestControllerCompatibilityViews(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	listing := cliOutput(t, 0, nil, f.cx, "ls", "--all", "--all-hosts", "--role", "reviewer")
+	listing := cliOutput(t, 0, nil, f.cx, "ls", "--all", "--role", "reviewer")
 	if !bytes.Contains(listing, []byte("p/review")) || bytes.Contains(listing, []byte("p/work")) {
 		t.Fatalf("role-filtered listing: %s", listing)
 	}

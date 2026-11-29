@@ -24,7 +24,7 @@ import (
 	"github.com/djylb/timeshim"
 )
 
-type controllerFixture struct{ home, cx, python string }
+type controllerFixture struct{ home, cx string }
 
 func TestCommandInputCancelsWindowsStdin(t *testing.T) {
 	if runtime.GOOS != "windows" {
@@ -91,15 +91,13 @@ func newControllerFixture(t *testing.T) controllerFixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, name := range []string{"cx", "cxrun"} {
-		if e = os.Symlink(exe, filepath.Join(dir, name)); e != nil {
-			t.Fatal(e)
-		}
+	if e = os.Symlink(exe, filepath.Join(dir, "cx")); e != nil {
+		t.Fatal(e)
 	}
-	py, _ := pythonReference(t, "cx-control.py")
 	state := filepath.Join(dir, "state")
 	setTestHost(t, state, nil, "")
-	for k, v := range map[string]string{"HOME": dir, "CXRUN_STATE": state, "CX_HOME": dir, "CX_PROJECT": "p", "CX_HOSTS": "local", "CXRUN_BIN": filepath.Join(dir, "cxrun"), "PYTHONDONTWRITEBYTECODE": "1", "GORACE": "atexit_sleep_ms=1", "CX_CHAT_LOCAL_ROOT": ""} {
+	initFixtureState(t, state)
+	for k, v := range map[string]string{"HOME": dir, "CXRUN_STATE": state, "CX_HOME": dir, "CX_PROJECT": "p", "CX_HOSTS": "local", "GORACE": "atexit_sleep_ms=1", "CX_CHAT_LOCAL_ROOT": ""} {
 		t.Setenv(k, v)
 	}
 	for _, engine := range engines {
@@ -107,7 +105,7 @@ func newControllerFixture(t *testing.T) controllerFixture {
 	}
 	installFixtureEngines(t, dir)
 	joinFixtureWorkers(t, dir)
-	return controllerFixture{dir, filepath.Join(dir, "cx"), py}
+	return controllerFixture{dir, filepath.Join(dir, "cx")}
 }
 
 // installFixtureEngines puts logged-in stand-ins for every engine CLI first on PATH, so
@@ -164,9 +162,6 @@ func cliStreams(t *testing.T, code int, stdin []byte, exe string, args ...string
 }
 func TestB1CommandContract(t *testing.T) {
 	f := newControllerFixture(t)
-	if f.python == "" {
-		t.Log("cx-control.py unavailable: skipping controller output and exit-code comparisons")
-	}
 	a := []string{"exec", "local", "--tag", "sample", "--wait", "--", "/bin/echo", "a ; $x"}
 	out := cliOutput(t, 0, nil, f.cx, a...)
 	if string(out) != "a ; $x\n" {
@@ -187,21 +182,6 @@ func TestB1CommandContract(t *testing.T) {
 				if err := json.Unmarshal(got, &a); err != nil {
 					t.Fatalf("Go output %q: %v", got, err)
 				}
-			}
-			// The Python controller uses a separate node storage format.
-			if f.python == "" || tc.args[0] != "host" {
-				return
-			}
-			want := cliOutput(t, 0, nil, "python3", append([]string{f.python}, tc.args...)...)
-			if !tc.obj {
-				if !bytes.Equal(got, want) {
-					t.Fatalf("%q != %q", got, want)
-				}
-				return
-			}
-			var b any
-			if json.Unmarshal(want, &b) != nil || !reflect.DeepEqual(a, b) {
-				t.Fatalf("Go %s\nPython %s", got, want)
 			}
 		})
 	}
@@ -233,10 +213,6 @@ func TestB1CommandContract(t *testing.T) {
 	cliOutput(t, 17, nil, f.cx, "exec", "local", "--wait", "--tag", "bad", "--", "/bin/sh", "-c", "exit 17")
 	cliOutput(t, 17, nil, f.cx, "wait", "local:p/bad")
 	cliOutput(t, 124, nil, f.cx, "wait", "--any", "--all", "--project", "missing", "--timeout", "30ms")
-	if f.python != "" {
-		cliOutput(t, 2, nil, "python3", f.python, "exec", "local", "--tag", "empty")
-		cliOutput(t, 124, nil, "python3", f.python, "wait", "--any", "--project", "missing", "--timeout", "30ms")
-	}
 }
 func TestB1ReceiveInterruptedMember(t *testing.T) {
 	f := newControllerFixture(t)
@@ -322,6 +298,9 @@ for line in sys.stdin:
 	}
 	if _, e := os.Stat(dest); !os.IsNotExist(e) {
 		t.Fatal("doctor installed cx")
+	}
+	if out := cliOutput(t, 0, nil, f.cx, "exec", "second", "--wait", "--timeout", "5s", "--", "/bin/echo", "cold relay"); string(out) != "cold relay\n" {
+		t.Fatalf("first command through relay: %q", out)
 	}
 	cliOutput(t, 0, nil, f.cx, "setup", "second")
 	cfgBytes, e := os.ReadFile(filepath.Join(dir, "hosts.toml"))

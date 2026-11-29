@@ -155,7 +155,13 @@ func invalidateHostObservation(ctx context.Context, h endpoint, host string) {
 
 func saveHostFacts(ctx context.Context, h endpoint, host string, data []byte, asOf time.Time) {
 	var facts submissionHostFacts
-	if json.Unmarshal(data, &facts) != nil || facts.NodeAvailable != nil && !*facts.NodeAvailable {
+	if json.Unmarshal(data, &facts) == nil {
+		storeHostFacts(ctx, h, host, facts, asOf)
+	}
+}
+
+func storeHostFacts(ctx context.Context, h endpoint, host string, facts submissionHostFacts, asOf time.Time) {
+	if facts.NodeAvailable != nil && !*facts.NodeAvailable {
 		return // Preinstall shell diagnostics are not node engine facts.
 	}
 	err := updateHostObservation(ctx, h, host, func(o *hostObservation) {
@@ -165,11 +171,11 @@ func saveHostFacts(ctx context.Context, h endpoint, host string, data []byte, as
 		if o.Facts == nil {
 			o.Facts = map[string]factsObservation{}
 		}
-		save := func(profile string, engines map[string]submissionEngineFact) {
+		save := func(profile string, engines map[string]nodeEngineFact) {
 			for engine, fact := range engines {
 				key := observationKey(profile, engine)
 				if asOf.After(o.Facts[key].AsOf) {
-					o.Facts[key] = factsObservation{AsOf: asOf, Data: fact}
+					o.Facts[key] = factsObservation{AsOf: asOf, Data: fact.normalized()}
 				}
 			}
 		}

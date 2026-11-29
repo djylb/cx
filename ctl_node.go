@@ -148,6 +148,9 @@ func doctorNode(ctx context.Context, root string) error {
 		f["ssh_multiplexing"] = "unsupported; using ordinary connections"
 	}
 	f["state_root"] = root
+	if err := inspectNodeStateRoot(root); err != nil {
+		f["state_format_error"] = err.Error()
+	}
 	f["state_writable"] = writeProbe(root)
 	local, diskErr := stateDiskLocal(diskPath(root))
 	f["state_local"] = local
@@ -193,12 +196,30 @@ func jobDir(root, id string) (string, error) {
 	}
 	return jobPath(parent, j)
 }
+func checkNodeJobOperation(ctx context.Context, op string) error {
+	switch op {
+	case "task-receive", "start-job", "submit-script", "submit-command":
+		root, err := stateRoot()
+		if err != nil {
+			return err
+		}
+		return ensureNodeStateFormat(ctx, root)
+	case "start-installed-task", "continue-job", "find-reuse", "clean-job",
+		"claim-info", "refresh-job", "reads-history", "result-acceptance", "result-download",
+		"observe-result", "restart-job", "control-action", "outbox-all", "forward-message",
+		"adopt-job", "follow", "observe-one", "wait-ack", "show", "overview", "rows", "wait-poll":
+		root, err := stateRoot()
+		if err != nil {
+			return err
+		}
+		return inspectNodeStateRoot(root)
+	}
+	return nil
+}
+
 func nodeControl(ctx context.Context, a []string) error {
 	root, e := stateRoot()
 	if e != nil {
-		return e
-	}
-	if _, e := checkNodeStateFormat(root); e != nil {
 		return e
 	}
 	switch a[0] {
@@ -255,21 +276,6 @@ func nodeControl(ctx context.Context, a []string) error {
 				return err
 			}
 			return confirmWaitNotice(ctx, dir, jobIdentity{run: a[2], key: a[3]}, a[4])
-		}
-	case "submit-if-version":
-		if len(a) > 4 {
-			exe, e := os.Executable()
-			if e != nil {
-				return e
-			}
-			hash, e := fileHash(exe)
-			if e != nil {
-				return e
-			}
-			if hash != a[1] {
-				return ctlExit(78)
-			}
-			return nodeControl(ctx, append([]string{"submit-command"}, a[2:]...))
 		}
 	case "install":
 		if len(a) == 4 {

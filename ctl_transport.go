@@ -148,8 +148,7 @@ func dispatch(ctx context.Context, args []string) error {
 		}
 		return nodeCLI(ctx, args[1:])
 	}
-	name := strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe")
-	if name == "cxrun" || name == "cxrun.bin" || strings.HasPrefix(name, "cxrun-") || len(args) > 0 && args[0] == "_command" {
+	if len(args) > 0 && args[0] == "_command" {
 		return nodeCLI(ctx, args)
 	}
 	err := controller(ctx, args)
@@ -235,6 +234,9 @@ func nodeCLI(ctx context.Context, args []string) error {
 		}
 	}
 	if len(args) > 0 {
+		if err := checkNodeJobOperation(ctx, args[0]); err != nil {
+			return err
+		}
 		switch args[0] {
 		case "channel":
 			if len(args) == 2 {
@@ -256,9 +258,6 @@ func nodeCLI(ctx context.Context, args []string) error {
 				return seedRelayCache(args[1], args[2])
 			}
 			return errors.New("invalid cache seed request")
-		case "compiler-protocol":
-			fmt.Println("1")
-			return nil
 		case "compiler-install":
 			if len(args) == 4 {
 				return centerInstall(ctx, args[1], args[2], args[3])
@@ -368,7 +367,7 @@ func nodeCLI(ctx context.Context, args []string) error {
 			return cacheNode(ctx, args)
 		case "recv":
 			return receive(ctx, args[1:])
-		case "adopt-job", "follow", "observe-one", "wait-ack", "submit-if-version", "install", "host-config", "check-profile", "doctor", "show", "overview", "rows", "wait-poll", "submit-command":
+		case "adopt-job", "follow", "observe-one", "wait-ack", "install", "host-config", "check-profile", "doctor", "show", "overview", "rows", "wait-poll", "submit-command":
 			return nodeControl(ctx, args)
 		}
 	}
@@ -473,7 +472,7 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 		cmd.Cmd = exec.CommandContext(ctx, exe, argv...)
 	} else {
 		line := shellQuote(h.CX) + " " + strings.Join(argv, " ")
-		probe := len(args) > 0 && (args[0] == "version" || args[0] == "submit-if-version" || args[0] == "doctor" || args[0] == "compiler-protocol")
+		probe := len(args) > 0 && (args[0] == "version" || args[0] == "submit-command" || args[0] == "doctor" || args[0] == "forward" || args[0] == "forward-stream")
 		if strings.HasPrefix(h.Platform, "windows") {
 			line = windowsNodeCommand(h.CX, argv, probe)
 		} else if probe {

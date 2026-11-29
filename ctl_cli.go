@@ -106,8 +106,6 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		switch k {
 		case "max-bytes":
 			f.IntVar(&o.max, k, defaultPreviewBytes, "preview budget in bytes")
-		case "all-hosts":
-			f.Bool(k, false, ctlFlagHelp(op, k))
 		case "interval":
 			o.interval = time.Second
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error {
@@ -336,7 +334,7 @@ func controller(ctx context.Context, a []string) error {
 		if op == "gate" && len(a) > 2 && isHelp(a[2]) {
 			return ctlUsage(op, flag.ErrHelp)
 		}
-		return legacyGate(ctx, a)
+		return runLocalCheck(ctx, a)
 	}
 	if op == "project" {
 		return ctlProject(ctx, a[1:])
@@ -535,7 +533,7 @@ func controller(ctx context.Context, a []string) error {
 		}
 		var r reply
 		if o.script != "" {
-			if h.SSH != "" && h.Platform == "" {
+			if h.SSH != "" {
 				if e = deploy(ctx, hs, name); e != nil {
 					return e
 				}

@@ -45,7 +45,7 @@ func TestControllerHelp(t *testing.T) {
 		{"fork", "missing", "--unknown"}, {"resume", "missing", "--unknown"},
 		{"hosts", "--unknown"}, {"outbox", "--unknown"}, {"version", "--unknown"},
 		{"chat", "read", "#room", "--unknown"}, {"project", "init", "p", "--unknown"},
-		{"node", "--unknown"},
+		{"node", "--unknown"}, {"ls", "--all-hosts"},
 	} {
 		ctx, cancel := fixtureContext(t)
 		out, err := exec.CommandContext(ctx, f.cx, args...).CombinedOutput()

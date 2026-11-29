@@ -76,6 +76,7 @@ func TestFinalDirectoryBarrierCanBeRetriedOnSameTail(t *testing.T) {
 
 func TestRecoveryRejectsCrossSegmentSequenceReuse(t *testing.T) {
 	root := t.TempDir()
+	initFixtureState(t, root)
 	dir := filepath.Join(root, "agent")
 	c := config{RunID: "r", Engine: "codex", Dir: root}
 	s := status{Job: "agent", RunID: c.RunID, Engine: c.Engine, State: "waiting"}
@@ -718,6 +719,7 @@ func TestWaitSelectsCorrectedTurnFromRetainedCheckpoint(t *testing.T) {
 
 func TestWorkerWaitsForOwnerProbeGate(t *testing.T) {
 	root := t.TempDir()
+	initFixtureState(t, root)
 	dir := filepath.Join(root, "worker")
 	exe, err := os.Executable()
 	if err != nil {
@@ -971,6 +973,7 @@ func TestCleanupRetriesDetachedDirectoryAfterReapFailure(t *testing.T) {
 		t.Skip("requires permissions to block recursive deletion")
 	}
 	root := t.TempDir()
+	initFixtureState(t, root)
 	dir := filepath.Join(root, "job")
 	if err := register(root, dir, config{RunID: "first", Engine: "codex"}, status{Job: "job", Engine: "codex", State: "done"}); err != nil {
 		t.Fatal(err)
@@ -1113,6 +1116,10 @@ func TestArchiveFailureLeavesOriginalJobRegistered(t *testing.T) {
 	dir := filepath.Join(root, "job")
 	c := config{RunID: "archived-run", DedupKey: "archive-key", Engine: "codex"}
 	s := status{Job: "job", RunID: c.RunID, Engine: "codex", State: "done", CompletedStatus: "completed"}
+	// Node entry points mark the state root before claiming a key.
+	if err := ensureNodeStateFormat(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
 	if err := claimKey(root, c, s); err != nil {
 		t.Fatal(err)
 	}

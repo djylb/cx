@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -33,41 +34,113 @@ func checkNodeStateFormat(root string) (bool, error) {
 	return true, nil
 }
 
-// The first registration or restart checks unmarked roots from the
-// state-log rollout. The caller holds the registry lock.
-func ensureNodeStateFormat(ctx context.Context, root string) error {
-	if known, err := checkNodeStateFormat(root); err != nil || known {
-		return err
+// An unmarked root may already hold host settings and non-job data. Inspect
+// only immediate entries. Job names and old job records cannot identify a format.
+func checkUnmarkedStateRoot(root string) error {
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil
 	}
-	err := walkJobDirs(ctx, root, nil, func(dir, project, name string) (bool, bool, error) {
-		if project == "" && strings.EqualFold(name, "cache") {
-			return true, false, nil
-		}
-		for _, old := range []string{"status.json", "config.json"} {
-			if _, err := os.Lstat(filepath.Join(dir, old)); err == nil {
-				return false, false, fmt.Errorf("%w: %s contains %s", errStateFormat, dir, old)
-			} else if !os.IsNotExist(err) {
-				return false, false, err
-			}
-		}
-		current, _, err := latestState(dir)
-		if err != nil || current.Seq == 0 {
-			return false, false, err
-		}
-		record, _, err := latestStateKind(dir, outboxSeenKind)
-		if err == nil && record.Seq != 0 {
-			var at stateCursor
-			if decodeErr := json.Unmarshal(record.Value, &at); decodeErr != nil || at.Seg == 0 || at.Seq == 0 || at.Off == 0 {
-				return true, false, fmt.Errorf("%w: %s has an incompatible outbox checkpoint", errStateFormat, dir)
-			}
-		}
-		return true, false, err
-	})
 	if err != nil {
 		return err
 	}
+	var configured map[string]bool
+	for _, entry := range entries {
+		name := stateEntryName(entry.Name())
+		switch name {
+		case nodeStateFormatFile:
+			_, err := checkNodeStateFormat(root)
+			return err
+		case hostConfigName, ".host-config.lock", ".admit", "cache", "snapshot", "repos", "tmp":
+			continue
+		}
+		// These private temporaries can be visible during host configuration
+		// publication and doctor write probes.
+		if entry.Type().IsRegular() && (strings.HasPrefix(name, ".write-") || strings.HasPrefix(name, ".cx-probe-")) {
+			continue
+		}
+		if configured == nil {
+			configured = configuredStateEntries(root)
+		}
+		if configured[name] {
+			continue
+		}
+		// A concurrent first submission may have published the marker and
+		// started staging after our first marker read.
+		if known, err := checkNodeStateFormat(root); known || err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: unmarked root %s contains %q", errStateFormat, root, entry.Name())
+	}
+	return nil
+}
+
+func stateEntryName(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
+func configuredStateEntries(root string) map[string]bool {
+	entries := map[string]bool{}
+	host, err := readHostConfig(root)
+	if err != nil {
+		return entries
+	}
+	add := func(path string) {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return
+		}
+		top, _, _ := strings.Cut(relative, string(filepath.Separator))
+		entries[stateEntryName(top)] = true
+	}
+	if store := os.Getenv("CX_SNAPSHOT_STORE"); store != "" {
+		if path, absErr := filepath.Abs(store); absErr == nil {
+			add(path)
+		}
+	}
+	add(host.EnvFile)
+	for _, profile := range host.Profiles {
+		add(profile.EnvFile)
+		for _, home := range profile.EngineHomes {
+			add(home)
+		}
+	}
+	return entries
+}
+
+func inspectNodeStateRoot(root string) error {
+	if known, err := checkNodeStateFormat(root); known || err != nil {
+		return err
+	}
+	return checkUnmarkedStateRoot(root)
+}
+
+func ensureNodeStateFormat(ctx context.Context, root string) error {
+	if known, err := checkNodeStateFormat(root); known || err != nil {
+		return err
+	}
+	if err := checkUnmarkedStateRoot(root); err != nil {
+		return err
+	}
+	guard, err := registryLock(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer closeBestEffort(guard)
+	if known, err := checkNodeStateFormat(root); known || err != nil {
+		return err
+	}
+	if err := checkUnmarkedStateRoot(root); err != nil {
+		return err
+	}
 	data := fmt.Appendf(nil, "%d\n", nodeStateFormat)
-	return publishImmutable(filepath.Join(root, nodeStateFormatFile), data, root)
+	return publishImmutableFrom(filepath.Join(root, nodeStateFormatFile), data, root, filepath.Dir(guard.Name()))
 }
 
 type receipt struct {

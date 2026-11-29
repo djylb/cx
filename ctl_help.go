@@ -46,7 +46,7 @@ var ctlCommands = map[string]ctlCommand{
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
 	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue and the load check.", ""},
 	"limits":       {"JOB", "Read the engine account's rate limits.", ""},
-	"ls":           {"[JOB]", "List jobs.", "active brief json watch interval project session role module changeset usage usage-top usage-turns usage-context all all-hosts max-bytes"},
+	"ls":           {"[JOB]", "List jobs.", "active brief json watch interval project session role module changeset usage usage-top usage-turns usage-context all max-bytes"},
 	"mcp":          {"JOB list|reload|login|resource|call", "Call an engine MCP operation.", ""},
 	"mirror":       {"[DIR | --project PROJECT]", "Publish a source baseline.", "project"},
 	"models":       {"HOST [--engine ENGINE] [--profile NAME] [--sandbox MODE] [--json]", "List models and reasoning efforts reported by an execution host's engines.", "engine profile sandbox json"},
@@ -148,7 +148,7 @@ func printCtlHelp(w io.Writer, op string) {
 	case "node":
 		_, _ = fmt.Fprintln(w, "\nCOMMAND and ARGS use the cxrun execution-node interface and wire protocol.")
 	case "test", "gate":
-		_, _ = fmt.Fprintln(w, "\nArguments are forwarded to the executable. LAN_SOURCE_MODE defaults to snapshot.")
+		_, _ = fmt.Fprintln(w, "\nArguments are forwarded to the local executable.")
 	}
 	if strings.Contains(cmd.usage, "JOB") {
 		_, _ = fmt.Fprintln(w, "\nJOB accepts [HOST:]PROJECT/TAG or TAG in the current project.")
@@ -252,7 +252,7 @@ var ctlFlagDescriptions = map[string]string{
 	"since-turn":      "start at turn `N` (1 for cumulative)",
 	"incremental":     "show changes since the preceding sealed turn",
 	"allow-conflicts": "write merge results with conflicts and exit nonzero",
-	"all":             "include every session", "all-hosts": "include all configured hosts (default)", "any": "select multiple jobs",
+	"all":             "include every session", "any": "select multiple jobs",
 	"batch": "read tagged prompt paths from `FILE`", "chat": "watch `CHANNEL` (repeatable)",
 	"clean-base": "require a clean Git baseline", "cmd": "run command arguments after --",
 	"continue": "continue an existing `JOB`", "cwd": "remote working `DIR` (node default when unset)",

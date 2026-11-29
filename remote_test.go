@@ -14,6 +14,7 @@ import (
 
 func TestWaitAndStatusBeforeRegistration(t *testing.T) {
 	root := t.TempDir()
+	initFixtureState(t, root)
 	dir := filepath.Join(root, "j")
 	statusArgs := []string{"status", "--state", root, "--job", "j"}
 	waitArgs := []string{"wait", "--state", root, "--job", "j", "--timeout"}

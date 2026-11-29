@@ -12,6 +12,7 @@ import (
 func TestWaitAnyConsumers(t *testing.T) {
 	tmp := t.TempDir()
 	root := filepath.Join(tmp, "state")
+	initFixtureState(t, root)
 	t.Setenv("CXRUN_STATE", root)
 	a := filepath.Join(tmp, "a.json")
 	b := filepath.Join(tmp, "b.json")

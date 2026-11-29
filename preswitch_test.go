@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -381,56 +383,55 @@ func TestPreswitchCloseKeepsResult(t *testing.T) {
 	}
 }
 
-func TestPreswitchDeployWithoutModule(t *testing.T) {
+func TestPreswitchSubmitWithoutModule(t *testing.T) {
 	f := newControllerFixture(t)
 	t.Setenv("CX_MODULE", filepath.Join(f.home, "missing"))
 	t.Setenv("CX_SETUP_BINARY", "")
-	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte("#!/bin/sh\nwhile test \"$1\" != --; do shift; done\nshift 2\nexec sh -c \"$1\"\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("CX_FIXTURE_CALLS", filepath.Join(f.home, "calls"))
+	probe := `#!/bin/sh
+set -eu
+while test "$1" != --; do shift; done
+shift 2
+request=$(cat)
+printf '%s\n' "$request" >> "$CX_FIXTURE_CALLS"
+printf '%s' "$request" | exec sh -c "$1"
+`
+	writeCredentialFixture(t, filepath.Join(f.home, "ssh"), probe, 0700)
 	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
-	ctx, cancel := fixtureContext(t)
-	defer cancel()
-	h := endpoint{SSH: "fixture", CX: f.cx, Platform: runtime.GOOS + "/" + runtime.GOARCH}
-	hs := endpoints{"fixture": h}
-	if err := deploy(ctx, hs, "fixture"); err != nil {
-		t.Fatal(err)
-	}
-	exe, err := os.Executable()
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+	cfg := fmt.Sprintf("[hosts.fixture]\nssh='fixture'\nplatform='%s'\ncx='%s'\n", plat, f.cx)
+	writeCredentialFixture(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), cfg, 0600)
+
+	// A different cached artifact must not force a replacement or prevent submission.
+	digest, err := fileHash(f.cx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, err := fileHash(exe)
+	cached, err := cachePath(digest, plat)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Platform = "linux/amd64"
-	hs["fixture"] = h
-	path, err := cachePath(digest, h.Platform)
+	writeCredentialFixture(t, cached, "a different platform build", 0700)
+	base := []string{"exec", "fixture", "--tag", "no-module", "--cwd", f.home, "--"}
+	cliOutput(t, 0, nil, f.cx, append(slices.Clone(base), "/bin/echo", "ok")...)
+	_, diag := cliStreams(t, 1, nil, f.cx, append(slices.Clone(base), "/bin/echo", "changed")...)
+	if !strings.Contains(diag, "already registered with different input") {
+		t.Fatalf("node failure was lost: %s", diag)
+	}
+	raw, err := os.ReadFile(filepath.Join(f.home, "calls"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
+	var calls [][]string
+	for line := range bytes.SplitSeq(bytes.TrimSpace(raw), []byte("\n")) {
+		var req invocation
+		if err := json.Unmarshal(line, &req); err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, req.Args)
 	}
-	if err = os.Link(exe, path); err != nil {
-		t.Fatal(err)
-	}
-	if err = deploy(ctx, hs, "fixture"); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if cacheErr := rememberPlatformVersion(digest, h.Platform, digest); cacheErr != nil {
-		t.Fatal(cacheErr)
-	}
-	if deployErr := deploy(ctx, hs, "fixture"); deployErr != nil {
-		t.Fatal(deployErr)
-	}
-	r, err := submitCommand(ctx, hs, "fixture", []string{"submit-command", "p/no-module", f.home, "--", "echo", "ok"})
-	if err != nil || r.code != 0 || !json.Valid(r.data) {
-		t.Fatalf("submit = %+v, %v", r, err)
+	if len(calls) != 2 || calls[0][0] != "submit-command" || calls[1][0] != "submit-command" {
+		t.Fatalf("unexpected deployment or resubmission: %v", calls)
 	}
 	cliOutput(t, 0, nil, f.cx, "wait", "local:p/no-module", "--timeout", "2m")
 }

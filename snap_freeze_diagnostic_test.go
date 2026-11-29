@@ -44,7 +44,6 @@ func TestFreezeIndexDiagnostics(t *testing.T) {
 
 func TestSnapshotCLINestedGitDiagnostics(t *testing.T) {
 	f := newControllerFixture(t)
-	t.Setenv("LAN_SNAPSHOT_ID", "")
 	t.Setenv("CX_PROJECT", "")
 	root := filepath.Join(f.home, "source")
 	first := filepath.Join(root, "a")

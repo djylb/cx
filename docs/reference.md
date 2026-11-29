@@ -14,7 +14,7 @@ The controller reads `~/.config/cx/hosts.toml`. The built-in target `local` runs
 | `hosts.<target>.via` | Configured relay target. Its SSH configuration resolves the next hop. |
 | `hosts.<target>.platform` | Target OS and architecture as `GOOS/GOARCH`, detected and recorded by setup. |
 
-`cx setup HOST` installs or reuses the node binary and initializes the state root, preserving an existing `host.json`. Local setup uses the same default install path under the controller account's home. Keep the checkout and Go available for a cross-build, or provide a matching binary with `CX_SETUP_BINARY`. A Linux target or relay with Go can compile the node. Linux upgrade paths can use rsync for binary deltas.
+`cx setup HOST` installs or reuses the node binary and initializes the state root, preserving an existing `host.json`. Local setup uses the same default install path under the controller account's home. Keep the checkout and Go available for a cross-build, or provide a matching binary with `CX_SETUP_BINARY`. A Linux target or relay with Go can compile the node. Setup uses the installed center when available and bootstraps it if its binary is missing. Linux upgrades can use rsync for binary deltas. Submissions can bootstrap a missing node and use an installed node as-is. Run `cx setup HOST` to upgrade it.
 
 Review the execution host's `host.json` with `cx host HOST`. Update an individual setting with `--set`. For example, `cx host local --set slots.agent=2` changes agent concurrency. Edit named profiles in the JSON file on the execution host.
 
@@ -118,7 +118,7 @@ Read paths are best-effort. Completed structured engine events take priority. Su
 
 ## Node state
 
-The default state root is `~/.local/share/cx/state` on Unix and `%LOCALAPPDATA%\cx\state` on Windows. Set `CXRUN_STATE` to override it. Direct node operations that accept `--state PATH` can select it per call.
+The default state root is `~/.local/share/cx/state` on Unix and `%LOCALAPPDATA%\cx\state` on Windows. Set `CXRUN_STATE` to override it. Direct node operations that accept `--state PATH` can select it per call. The first job submission marks a new root with `.state-format` containing `1`. If the root has an unknown marker or unrecognized entries without a marker, `cx doctor HOST --json` reports `state_format_error`. Select a separate root for jobs. Node installation and host configuration remain available.
 
 | Location under the state root | Contents |
 | --- | --- |
@@ -188,7 +188,7 @@ The controller records host disconnects and reconnects in `transport/HOST.log` u
 
 ### Model discovery and submission checks
 
-`cx models HOST [--engine E] [--profile P] [--sandbox S] [--json]` forwards to `cx node models` using the same transport as `cx hosts`. It does not create a job. The selected execution profile defaults to the host's default; sandbox defaults to `workspace-write`. Codex uses a bounded, short-lived app-server and requests hidden models too. OpenCode uses one password-protected, private `serve --stdio` process. Queries close stdin, allow a bounded graceful shutdown, then reap the process tree if needed. Filtered stderr tails accompany failures. There is no job-based `models` alias, including in the legacy Python controller.
+`cx models HOST [--engine E] [--profile P] [--sandbox S] [--json]` forwards to `cx node models` using the same transport as `cx hosts`. It does not create a job. The selected execution profile defaults to the host's default; sandbox defaults to `workspace-write`. Codex uses a bounded, short-lived app-server and requests hidden models too. OpenCode uses one password-protected, private `serve --stdio` process. Queries close stdin, allow a bounded graceful shutdown, then reap the process tree if needed. Filtered stderr tails accompany failures. Cached model and effort mismatches generate submission notices.
 
 OpenCode's `models --server URL` performs the engine's own readiness wait. An API call to that same server supplies IDs and variants in one response, checked against the CLI ID set. If the sets disagree or metadata fails, CLI IDs are retained with null efforts and an explicit diagnostic. Starting a separate standalone server for the API would always observe its initial empty snapshot and is not used. Passwords stay in child environments and are filtered from diagnostics. Queries use a stable private directory under the state root rather than creating a new OpenCode location each time.
 

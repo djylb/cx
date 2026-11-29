@@ -20,7 +20,7 @@ import (
 )
 
 // The subprocess fixture exercises real pipes, files and locks. It needs no model account.
-// pythonExe is the real python3 interpreter for reference comparisons, or
+// pythonExe is the real interpreter for synthetic tool fixtures, or
 // "python3" when none could be resolved.
 var pythonExe = "python3"
 
@@ -52,7 +52,7 @@ func TestMain(m *testing.M) {
 	// Tests that exercise the disk watermark set min_free_bytes explicitly.
 	defaultMinFreeBytes, defaultMinFreeDivisor = 0, 0
 	trackFixtureWorkerStarts()
-	if base := filepath.Base(os.Args[0]); base == "cx" || base == "cxrun" {
+	if base := filepath.Base(os.Args[0]); base == "cx" {
 		main()
 		return
 	}
@@ -73,11 +73,6 @@ func TestMain(m *testing.M) {
 			commandFixtureMain()
 			return
 		case "node":
-			main()
-			return
-		case "fixture-cli":
-			os.Args = os.Args[1:]
-			os.Args[0] = "cxrun"
 			main()
 			return
 		case "app-server":
@@ -606,6 +601,7 @@ func runnerFixture(t *testing.T) (root, work, prompt string) {
 	}
 	root = filepath.Join(tmp, "state")
 	setTestHost(t, root, nil, "")
+	initFixtureState(t, root)
 	t.Setenv("CXRUN_STATE", root)
 	t.Setenv("CXRUN_PREAMBLE_FILE", "")
 	return
@@ -1130,6 +1126,7 @@ func TestCleanKeepsSuccessfulReceipt(t *testing.T) {
 
 func TestLockedRegisteredJob(t *testing.T) {
 	root := t.TempDir()
+	initFixtureState(t, root)
 	t.Setenv("CXRUN_STATE", root)
 	dir := filepath.Join(root, "legacy")
 	if err := register(root, dir, config{Prompt: "saved"}, status{Job: "legacy", State: "running"}); err != nil {
@@ -1174,6 +1171,7 @@ func TestLockedRegisteredJob(t *testing.T) {
 
 func TestListAndWaitCLI(t *testing.T) {
 	root := t.TempDir()
+	initFixtureState(t, root)
 	t.Setenv("CXRUN_STATE", root)
 	for _, s := range []status{
 		{Job: "legacy", State: "failed"},
@@ -1211,7 +1209,7 @@ func fixtureCLI(t *testing.T, expected int, args ...string) string {
 	}
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, append([]string{"fixture-cli"}, args...)...)
+	cmd := exec.CommandContext(ctx, exe, append([]string{"node"}, args...)...)
 	b, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != expected {
 		t.Fatalf("%v: %v: %s", args, err, b)
@@ -1229,7 +1227,7 @@ func TestLoadGateAndAbandonedTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := h.args("p/abandoned")
-	cmd := exec.CommandContext(h.ctx, exe, append([]string{"fixture-cli"}, args...)...)
+	cmd := exec.CommandContext(h.ctx, exe, append([]string{"node"}, args...)...)
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

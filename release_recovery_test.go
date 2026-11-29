@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -387,28 +389,60 @@ func TestDetachedCleanupChecksLiveWorkspaceUserBeforeRetry(t *testing.T) {
 	}
 }
 
-func TestNodeRejectsAnOlderUnmarkedStateRootBeforeRegistering(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "old")
-	s := status{Job: "old", RunID: "old-run", State: "running"}
-	if err := writeFixtureStatus(dir, s); err != nil {
-		t.Fatal(err)
-	}
-	w, err := openStateLog(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if logErr := errors.Join(w.Append(outboxSeenKind, 3), w.Close()); logErr != nil {
-		t.Fatal(logErr)
-	}
-	t.Setenv("CXRUN_STATE", root)
-	err = run(t.Context(), []string{"start", "--job", "new", "--dir", root, "--cmd", "--", "not-started"})
-	if !errors.Is(err, errStateFormat) {
-		t.Fatalf("registered against a legacy checkpoint format: %v", err)
-	}
-	for _, path := range []string{filepath.Join(root, "new"), filepath.Join(root, nodeStateFormatFile)} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("legacy root was mutated before validation: %s: %v", path, err)
-		}
+func TestNodeStateFormatBoundaries(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	for _, tc := range []struct{ name, path, data string }{
+		{"unmarked", filepath.Join("old", "status.json"), `{"status":"done"}`},
+		{"unknown", nodeStateFormatFile, "999\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := filepath.Join(root, tc.name)
+			setTestHost(t, state, nil, "")
+			t.Setenv("CXRUN_STATE", state)
+			before := filepath.Join(state, tc.path)
+			snapWriteTest(t, before, tc.data)
+			out := cliOutput(t, 0, nil, f.cx, "node", "doctor")
+			var facts fields
+			if err := json.Unmarshal(out, &facts); err != nil || facts["state_format_error"] == nil {
+				t.Fatalf("doctor did not report the state format: %s (%v)", out, err)
+			}
+			cliOutput(t, 0, nil, f.cx, "node", "host-config", "slots.test=2")
+			cliOutput(t, 0, nil, f.cx, "node", "check-profile", "")
+			digest, err := fileHash(f.cx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cliOutput(t, 0, nil, f.cx, "node", "install", f.cx, filepath.Join(f.home, "installed"), digest)
+			host, err := readHostConfig(state)
+			if err != nil || host.Slots["test"] != 2 {
+				t.Fatalf("install changed host settings: %+v (%v)", host, err)
+			}
+			for _, args := range [][]string{
+				{"node", "start", "--job", "new", "--cmd", "--", "not-started"},
+				{"node", "submit-command", "p/new", "", "--", "not-started"},
+				{"node", "submit-script", "sh", "p/new", ""},
+				{"node", "list"},
+				{"node", "control-action", "say", "p/new", "local"},
+			} {
+				_, diag := cliStreams(t, 1, nil, f.cx, args...)
+				if !strings.Contains(diag, errStateFormat.Error()) {
+					t.Fatalf("%v: %s", args, diag)
+				}
+			}
+			for _, path := range []string{"new", "p", ".admit", ".work", ".job-locks", ".scripts"} {
+				if _, err := os.Stat(filepath.Join(state, path)); !os.IsNotExist(err) {
+					t.Fatalf("unsupported root was modified: %s: %v", path, err)
+				}
+			}
+			if got, err := os.ReadFile(before); err != nil || string(got) != tc.data {
+				t.Fatalf("original state changed: %q (%v)", got, err)
+			}
+			if tc.name == "unmarked" {
+				if _, err := os.Stat(filepath.Join(state, nodeStateFormatFile)); !os.IsNotExist(err) {
+					t.Fatalf("unknown root was marked: %v", err)
+				}
+			}
+		})
 	}
 }

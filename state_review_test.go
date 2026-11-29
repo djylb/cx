@@ -78,6 +78,7 @@ func TestRotationKeepsOldCheckpointOnFlushFailure(t *testing.T) {
 
 func TestWorkerMailboxAndCloseRejectRecreatedJob(t *testing.T) {
 	root := t.TempDir()
+	initFixtureState(t, root)
 	dir := filepath.Join(root, "job")
 	c := config{RunID: "same-id", Engine: "cmd", Argv: []string{"unexpected"}}
 	s := status{Job: "job", Engine: "cmd", State: "done"}
@@ -237,6 +238,7 @@ func TestReportRejectsExtraBytes(t *testing.T) {
 
 func TestResumeRefusesOlderDamagedConsumptionCheckpoint(t *testing.T) {
 	root := t.TempDir()
+	initFixtureState(t, root)
 	dir := filepath.Join(root, "agent")
 	c := config{RunID: "r", Engine: "codex", Dir: root}
 	s := status{Job: "agent", RunID: c.RunID, Engine: c.Engine, State: "waiting"}
@@ -275,6 +277,7 @@ func TestFollowResetsAllPositionsOnDirectoryReplacement(t *testing.T) {
 	pos.DirectoryID = key
 	// Preserve RunID deliberately so the directory check has to detect it.
 	root := t.TempDir()
+	initFixtureState(t, root)
 	next := filepath.Join(root, "next")
 	c := config{RunID: "test", Engine: "codex"}
 	if registerErr := register(root, next, c, status{Job: "next", Engine: c.Engine, State: "running"}); registerErr != nil {
