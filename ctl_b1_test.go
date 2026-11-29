@@ -105,9 +105,29 @@ func newControllerFixture(t *testing.T) controllerFixture {
 	for _, engine := range engines {
 		t.Setenv(engine.homeEnv, filepath.Join(dir, engine.name+"-account"))
 	}
+	installFixtureEngines(t, dir)
 	joinFixtureWorkers(t, dir)
 	return controllerFixture{dir, filepath.Join(dir, "cx"), py}
 }
+
+// installFixtureEngines puts logged-in stand-ins for every engine CLI first on PATH, so
+// controller fixtures pass the submission engine check without depending on the host's
+// installed engines. Tests that need an engine to run install their own fixture binary.
+func installFixtureEngines(t *testing.T, dir string) {
+	t.Helper()
+	bin := filepath.Join(dir, "fixture-engines")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range engines {
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo fixture; else printf '%%s\\n' %s; fi\n", shellQuote(e.loggedIn))
+		if err := os.WriteFile(filepath.Join(bin, e.binary), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func cliOutput(t *testing.T, code int, stdin []byte, exe string, args ...string) []byte {
 	t.Helper()
 	stdout, _ := cliStreams(t, code, stdin, exe, args...)
