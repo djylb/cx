@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -312,6 +313,21 @@ for i in range(80):
 open(os.path.join(record, "codex-graceful"), "w").close()
 `
 
+// modelRecordDump lists what the metadata fixtures recorded, so a failure shows how far
+// each fixture process got.
+func modelRecordDump(record string) string {
+	var b strings.Builder
+	entries, _ := os.ReadDir(record)
+	for _, e := range entries {
+		data, _ := os.ReadFile(filepath.Join(record, e.Name()))
+		if len(data) > 2000 {
+			data = data[len(data)-2000:]
+		}
+		fmt.Fprintf(&b, "== %s\n%s\n", e.Name(), data)
+	}
+	return b.String()
+}
+
 func modelFixtures(t *testing.T) (controllerFixture, string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -452,7 +468,7 @@ func TestModelsCLIHostRouting(t *testing.T) {
 	opencode := got.Engines["opencode"]
 	if opencode.Status != "available" || len(opencode.Models) != 1 || opencode.Models[0].ID != "fixture/custom" ||
 		!slices.Equal(opencode.Models[0].Efforts, []string{"new-effort"}) {
-		t.Fatalf("OpenCode API not used: %s", out)
+		t.Fatalf("OpenCode API not used: %s\n%s", out, modelRecordDump(record))
 	}
 	for _, engine := range []string{"codex", "opencode", "opencode-models", "opencode-api"} {
 		assertModelProcessesReaped(t, record, engine)
@@ -501,7 +517,7 @@ func TestModelsControllerCancellationReapsNodeChildren(t *testing.T) {
 	}
 	err = ctlModels(ctx, hs, ctlOptions{pos: []string{"local"}, engine: "opencode", json: true})
 	if readyErr := <-canceled; readyErr != nil {
-		t.Fatalf("node never reached the query: %v", readyErr)
+		t.Fatalf("node never reached the query: %v\n%s", readyErr, modelRecordDump(record))
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("controller cancellation lost: %v", err)
@@ -663,7 +679,7 @@ func TestModelsCLIProfileIsolationAndStableLocation(t *testing.T) {
 		var result hostModels
 		if err = json.Unmarshal(out, &result); err != nil || result.Profile != tc.wantProfile ||
 			result.ConfigMode != tc.wantMode || len(result.Engines) != 1 || result.Engines["opencode"].Status != "available" {
-			t.Fatalf("actual profile/mode missing: %s %v", out, err)
+			t.Fatalf("actual profile/mode missing: %s %v\n%s", out, err, modelRecordDump(record))
 		}
 		observation := loadHostObservation(hs["local"], "local")
 		if observation.DefaultProfile == nil || observation.DefaultProfile.Name != "first" {
