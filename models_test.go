@@ -150,7 +150,7 @@ func TestModelsStatusAndJSON(t *testing.T) {
 // request fails the fixture, and each query leaves a detached scoped child for
 // the production process owner to reclaim.
 const modelsFixture = `
-import http.server, json, os, subprocess, sys, threading, time, urllib.request
+import http.server, json, os, socketserver, subprocess, sys, threading, time, urllib.request
 engine, args = sys.argv[1], sys.argv[2:]
 record = os.environ["CX_MODELS_RECORD"]
 mode = os.environ.get("CX_MODELS_MODE", "")
@@ -221,7 +221,13 @@ if engine == "opencode":
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps({"data": data}).encode())
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(http.server.ThreadingHTTPServer):
+            # HTTPServer.server_bind resolves the host name with getfqdn, which can
+            # stall on reverse DNS (seen on macOS CI); the fixture only needs the port.
+            def server_bind(self):
+                socketserver.TCPServer.server_bind(self)
+                self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
+        server = Server(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         emit({"url": "http://127.0.0.1:" + str(server.server_port)})
         sys.stdin.read()
