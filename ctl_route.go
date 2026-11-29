@@ -58,10 +58,8 @@ func discoverRoute(ctx context.Context, id string) (string, error) {
 	}
 	var found []string
 	for _, name := range slices.Sorted(maps.Keys(hs)) {
-		if path, cacheErr := lsCachePath(name); cacheErr == nil {
-			if snapshot, loadErr := loadLSSnapshot(path); loadErr == nil && match(snapshot.Jobs) {
-				found = append(found, name)
-			}
+		if snapshot, loadErr := loadLSSnapshot(hs[name], name); loadErr == nil && match(snapshot.Jobs) {
+			found = append(found, name)
 		}
 	}
 	if len(found) == 0 {

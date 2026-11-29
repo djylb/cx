@@ -428,6 +428,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		return err
 	}
 	fs.StringVar(&root, "state", root, "state root")
+	if op == "models" {
+		return modelsCLI(ctx, fs, &root, args[1:])
+	}
 	if op == "facts" || op == "notes" {
 		return hostInfoCLI(ctx, op, fs, &root, args[1:])
 	}

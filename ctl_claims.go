@@ -131,6 +131,11 @@ func checkModuleClaims(ctx context.Context, hs endpoints, target claimAddress, s
 
 type jobClaimInfo struct {
 	RunID      string      `json:"run_id"`
+	Engine     string      `json:"engine,omitempty"`
+	Model      string      `json:"model,omitempty"`
+	Effort     string      `json:"effort,omitempty"`
+	Profile    string      `json:"profile,omitempty"`
+	Sandbox    string      `json:"sandbox,omitempty"`
 	Directory  string      `json:"directory"`
 	Baseline   string      `json:"baseline"`
 	ActiveOnly bool        `json:"active_only,omitempty"`
@@ -174,7 +179,10 @@ func nodeClaimInfo(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(jobClaimInfo{RunID: s.RunID, Directory: identity.key, Baseline: digest, State: s.State, Work: c.Work})
+	return json.NewEncoder(os.Stdout).Encode(jobClaimInfo{
+		RunID: s.RunID, Directory: identity.key, Baseline: digest, State: s.State, Work: c.Work,
+		Engine: s.Engine, Model: c.Model, Effort: c.Effort, Profile: s.Profile, Sandbox: c.Sandbox,
+	})
 }
 
 func getJobClaimInfo(ctx context.Context, h endpoint, id string) (jobClaimInfo, error) {
@@ -222,13 +230,18 @@ func (info jobClaimInfo) wire() string {
 	return string(data)
 }
 
-func withRestartClaim(ctx context.Context, hs endpoints, h endpoint, source, target claimAddress, override string, dispatch func(jobClaimInfo) (reply, error)) (reply, error) {
+func withRestartClaim(ctx context.Context, hs endpoints, h endpoint, source, target claimAddress, override, profile string, dispatch func(jobClaimInfo) (reply, error)) (reply, error) {
 	info, err := getJobClaimInfo(ctx, h, source.Job)
 	if err != nil {
 		return reply{}, err
 	}
 	source.RunID = info.RunID
 	info.ActiveOnly = source.key() == target.key() && activeClaimState(info.State)
+	if !info.ActiveOnly {
+		if err = checkRestartEngine(ctx, hs, h, source.Host, info, profile); err != nil {
+			return reply{}, err
+		}
+	}
 	info.Override = override
 	if info.Work != nil && !info.ActiveOnly {
 		work := *info.Work

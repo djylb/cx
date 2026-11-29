@@ -21,19 +21,20 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_center.go":  {"freezeCompilerSource": 2, "compileSnapshot": 1},
 		"ctl_chat.go":    {"ctlChat": 1},
 		// Controller configuration mirrors, outside every job directory.
-		"ctl_context.go":         {"writeConfigFile": 1, "pushContext": 1},
-		"ctl_deploy.go":          {"configRelease": 1, "rememberPlatformVersion": 1, "cacheArtifact": 1, "cacheNode": 1},
-		"ctl_follow.go":          {"follow": 1},
-		"ctl_incremental.go":     {"incrementalResult": 1},
-		"ctl_install_unix.go":    {"publishBinary": 1},
-		"ctl_install_windows.go": {"replaceBinary": 1},
-		"ctl_journal.go":         {"journalDecision": 1},
-		"ctl_node.go":            {"hostSettings": 1},
-		"ctl_observe.go":         {"ctlWaitAny": 1, "saveLSSnapshot": 1}, // Controller-local ls cache, replaced whole.
-		"ctl_project.go":         {"ctlProject": 1},
-		"ctl_queue.go":           {"deployJob": 1, "submissionWorker": 3, "queueJob": 2},                            // Controller request, queued progress, and confirmed local launch failure under the schedule lock.
-		"ctl_rebase.go":          {"ctlRebase": 3, "recordRebaseFailure": 1, "dispatchRebase": 1, "claimRebase": 1}, // Controller-local pending rebase requests, replaced whole.
-		"ctl_result.go":          {"sealTurn": 1, "unpackTurn": 1, "publishResultMarker": 1, "forgetResult": 1, "Write": 1},
+		"ctl_context.go":          {"writeConfigFile": 1, "pushContext": 1},
+		"ctl_deploy.go":           {"configRelease": 1, "rememberPlatformVersion": 1, "cacheArtifact": 1, "cacheNode": 1},
+		"ctl_follow.go":           {"follow": 1},
+		"ctl_incremental.go":      {"incrementalResult": 1},
+		"ctl_install_unix.go":     {"publishBinary": 1},
+		"ctl_install_windows.go":  {"replaceBinary": 1},
+		"ctl_journal.go":          {"journalDecision": 1},
+		"ctl_node.go":             {"hostSettings": 1},
+		"ctl_observe.go":          {"ctlWaitAny": 1},
+		"ctl_host_observation.go": {"updateHostObservation": 1}, // Controller-private observations, atomically replaced under one host lock.
+		"ctl_project.go":          {"ctlProject": 1},
+		"ctl_queue.go":            {"deployJob": 1, "submissionWorker": 3, "queueJob": 2},                            // Controller request, queued progress, and confirmed local launch failure under the schedule lock.
+		"ctl_rebase.go":           {"ctlRebase": 3, "recordRebaseFailure": 1, "dispatchRebase": 1, "claimRebase": 1}, // Controller-local pending rebase requests, replaced whole.
+		"ctl_result.go":           {"sealTurn": 1, "unpackTurn": 1, "publishResultMarker": 1, "forgetResult": 1, "Write": 1},
 		// Context output is published as one immutable directory per baseline.
 		"runner_modules.go": {"prepareModuleContexts": 1},
 		// Controller transport history rotates complete private log files.

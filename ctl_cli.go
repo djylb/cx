@@ -390,6 +390,8 @@ func controller(ctx context.Context, a []string) error {
 		return e
 	}
 	switch {
+	case op == "models":
+		return ctlModels(ctx, hs, o)
 	case op == "mirror":
 		return mirror(ctx, hs, o)
 	case op == "run" || op == "submit" || op == "agent" || op == "snapshot":

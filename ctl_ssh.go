@@ -220,7 +220,9 @@ func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFu
 	var active, final atomic.Bool
 	cmd.Stdout = &progressWriter{dst: out, activity: activity, active: &active, final: &final}
 	cmd.Stderr = &progressWriter{dst: diag, activity: activity, active: &active, final: &final, stderr: true}
-	cmd.WaitDelay = time.Second
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = time.Second
+	}
 	if e := cmd.Start(); e != nil {
 		return false, e
 	}

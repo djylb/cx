@@ -17,6 +17,7 @@ type usageSamples struct {
 	Fresh   int `json:"fresh_input_tokens"`
 	Output  int `json:"output_tokens"`
 	Context int `json:"context_percent"`
+	Cost    int `json:"cost_usd"`
 }
 
 type usageRank struct {
@@ -103,7 +104,7 @@ func (b *usageBoard) add(host, project, id, role string, row fields) {
 	entry := usageRank{
 		Name: host + ":" + id,
 		usageCounters: usageCounters{Total: rowUsageCount(row["tokens"]), Cached: rowUsageCount(row["cached_tokens"]),
-			Fresh: rowUsageCount(row["fresh_input_tokens"]), Output: rowUsageCount(row["output_tokens"])},
+			Fresh: rowUsageCount(row["fresh_input_tokens"]), Output: rowUsageCount(row["output_tokens"]), Cost: rowUsagePercent(row["cost_usd"])},
 		ContextPercent: rowUsagePercent(row["context_percent"]), TurnContext: rowUsagePercent(row["turn_context_percent"]), Stale: row["stale"] == true,
 	}
 	if turns := rowUsageCount(row["completed_turns"]); turns != nil {
@@ -118,7 +119,7 @@ func (b *usageBoard) add(host, project, id, role string, row fields) {
 	}{
 		{entry.Total != nil, &entry.Known.Total}, {entry.Cached != nil, &entry.Known.Cached},
 		{entry.Fresh != nil, &entry.Known.Fresh}, {entry.Output != nil, &entry.Known.Output},
-		{entry.ContextPercent != nil, &entry.Known.Context},
+		{entry.ContextPercent != nil, &entry.Known.Context}, {entry.Cost != nil, &entry.Known.Cost},
 	} {
 		if metric.known {
 			*metric.count = 1
@@ -151,12 +152,20 @@ func accumulateUsage(groups map[string]usageRank, name string, entry usageRank) 
 		return &value
 	}
 	s.Total, s.Cached, s.Fresh, s.Output = sum(s.Total, entry.Total), sum(s.Cached, entry.Cached), sum(s.Fresh, entry.Fresh), sum(s.Output, entry.Output)
+	if entry.Cost != nil {
+		cost := *entry.Cost
+		if s.Cost != nil {
+			cost += *s.Cost
+		}
+		s.Cost = &cost
+	}
 	s.Samples += entry.Samples
 	s.Known.Total += entry.Known.Total
 	s.Known.Cached += entry.Known.Cached
 	s.Known.Fresh += entry.Known.Fresh
 	s.Known.Output += entry.Known.Output
 	s.Known.Context += entry.Known.Context
+	s.Known.Cost += entry.Known.Cost
 	s.Stale = s.Stale || entry.Stale
 	groups[name] = s
 }
@@ -222,7 +231,7 @@ func (b *usageBoard) write(out io.Writer, jsonMode bool) error {
 			if row.Stale {
 				label += " [cached]"
 			}
-			label += fmt.Sprintf(" [known of %d: cached %d, fresh %d, output %d, total %d, context %d]", row.Samples, row.Known.Cached, row.Known.Fresh, row.Known.Output, row.Known.Total, row.Known.Context)
+			label += fmt.Sprintf(" [known of %d: cached %d, fresh %d, output %d, total %d, context %d, cost %d]", row.Samples, row.Known.Cached, row.Known.Fresh, row.Known.Output, row.Known.Total, row.Known.Context, row.Known.Cost)
 			if err := writeUsageCounters(out, label, &row.usageCounters); err != nil {
 				return err
 			}

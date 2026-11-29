@@ -147,6 +147,9 @@ func submitRebase(ctx context.Context, host, sourceHost, dest, result, id string
 		}
 		queued.ClaimSource = &claimAddress{Host: sourceHost, Job: id, RunID: req.SourceRun}
 		queued.OverrideReason = &req.ModuleOverride
+		if err = checkSubmissionOptions(ctx, hs, host, queued.Request.Options, nil); err != nil {
+			return err
+		}
 		return queueJob(ctx, hs, queued, true, true, nil)
 	}
 	if !os.IsNotExist(err) {

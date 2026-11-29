@@ -454,7 +454,9 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 	for len(watch) > 2 && watch[0] == "forward" {
 		watch = watch[2:]
 	}
-	live := len(watch) > 0 && (watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "follow")
+	models := len(watch) > 0 && watch[0] == "models"
+	engineFacts := len(watch) > 0 && (watch[0] == "facts" || watch[0] == "doctor")
+	live := models || engineFacts || len(watch) > 0 && (watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "follow")
 	if live {
 		argv[1] = "watch-wire"
 	}
@@ -493,6 +495,11 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 		// EOF cancels watch-wire on the node. Start and Wait own the child end.
 		cmd.Cancel = wr.Close
 		cmd.WaitDelay = time.Second
+		if models || engineFacts {
+			// Let the node reap its private engine/server before the transport
+			// kills it, including when cancellation arrives during startup.
+			cmd.WaitDelay = modelsCleanupTimeout
+		}
 		go func() { _, _ = wr.Write(append(b, '\n')) }()
 	} else if !stream {
 		cmd.Stdin = bytes.NewReader(b)

@@ -219,3 +219,6 @@ func signalMember(p process, _ bool, id string) error {
 	}
 	return err
 }
+
+// Windows ends a turn's processes through its job object.
+func signalIdentity(int, uint64, bool) error { return nil }

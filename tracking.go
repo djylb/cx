@@ -124,6 +124,67 @@ func (r *runner) reclaim() error {
 	return errors.Join(logErr, r.reapMarked(false, note))
 }
 
+// descendants lists the job's processes below pid. Call it while pid runs: a process
+// started outside pid's group keeps its parent link only until pid exits. Processes are
+// identified by PID and start time, so a later signal cannot reach a reused PID.
+func (r *runner) descendants(pid int) []process {
+	children := map[int][]process{}
+	for _, p := range r.inventory().Processes {
+		children[p.PPID] = append(children[p.PPID], p)
+	}
+	var found []process
+	seen := map[int]bool{pid: true}
+	for queue := []int{pid}; len(queue) > 0; queue = queue[1:] {
+		for _, child := range children[queue[0]] {
+			if !seen[child.PID] {
+				seen[child.PID] = true
+				found = append(found, child)
+				queue = append(queue, child.PID)
+			}
+		}
+	}
+	return found
+}
+
+// reapOwned terminates the listed processes that are still the same processes. Immediate
+// sends SIGKILL; otherwise SIGTERM comes first, with the same grace as reclaim. Windows
+// jobs end their trees through job objects instead.
+func (r *runner) reapOwned(owned []process, immediate bool) error {
+	if len(owned) == 0 || runtime.GOOS == "windows" {
+		return nil
+	}
+	const termGrace, giveUp = 10 * time.Second, 20 * time.Second
+	start := time.Now()
+	termed := false
+	for {
+		var alive []process
+		for _, p := range owned {
+			if sameProcess(p.Start, processStart(p.PID)) {
+				alive = append(alive, p)
+			}
+		}
+		if len(alive) == 0 {
+			return nil
+		}
+		elapsed := time.Since(start)
+		if elapsed > giveUp {
+			return fmt.Errorf("pid %d still present during reap; retry", alive[0].PID)
+		}
+		force := immediate || elapsed >= termGrace
+		if force || !termed {
+			var errs error
+			for _, p := range alive {
+				errs = errors.Join(errs, signalIdentity(p.PID, p.Start, force))
+			}
+			if r.log != nil {
+				_ = r.note("process/reap", fmt.Sprintf("pids=%d force=%t result=%v", len(alive), force, errs))
+			}
+			termed = true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func reapManagedProcesses(run string) error {
 	r := runner{c: config{RunID: run}}
 	return r.reapMarked(true, func(string) error { return nil })

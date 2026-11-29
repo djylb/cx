@@ -28,6 +28,38 @@ cx exec local --wait --queue-timeout 10s --timeout 5s --script "$script" --shell
 
 Scripts default to `sh` on Unix and `powershell` on Windows. Choose an installed interpreter with `--shell`.
 
+### Check engines and models
+
+```sh
+cx hosts local
+cx models local
+cx models local --engine opencode --json
+cx models local --profile NAME --sandbox danger-full-access --json
+```
+
+`models` takes a configured **host**, without a job. It uses the node's default execution profile unless `--profile NAME` selects another one. Codex supplies `model/list`, including hidden models. OpenCode supplies model IDs and variants from one private server: its own `models` command waits for discovery, then the API reads the same server's catalogue. Claude Code reports installation/login with `status: unsupported` and `models: null`. Unknown values stay `null`; cx does not maintain its own model or effort list.
+
+`--sandbox` defaults to `workspace-write`, matching new jobs. Read-only and workspace-write queries use the same isolated OpenCode configuration as jobs; danger-full-access queries use account configuration and plugins. JSON identifies the actual `profile`, the `config_mode` (`isolated` or `global`), and `engines`. A catalogue is only used for submissions with the matching account and configuration mode.
+
+After local argument validation, cx checks the destination's engine facts alongside snapshot preparation and joins the check before upload. A missing engine or confirmed required login stops submission and lists ready alternatives from cached observations of configured hosts. A cached denial is rechecked on the target before refusal. Unavailable facts produce a notice and allow submission. Active agents receiving input keep using their running engine; refused restarts preserve collected-result references.
+
+`hosts`, `doctor` and submission probes share a **5-minute** positive facts cache. Unknown or failed probes have a **60-second** backoff. `models` always queries the node and refreshes a **15-minute** catalogue for the selected profile, configuration mode and engine. Explicit `--model`/`--effort` are checked against fresh known catalogues; missing/expired catalogues and unknown efforts skip that check. Submissions never fetch model lists. Run `cx models HOST --engine ENGINE` with the matching profile/sandbox after changing model configuration.
+
+Facts honor `engine_homes`, `env_file` and version-manager paths. `cx hosts` returns base-account `engines`, `default_profile`, and the default profile's facts under `profiles`; `cx doctor` additionally probes all profiles and reports environment-file diagnostics. Submission probes only the selected account and engine. Preinstall doctor diagnostics do not populate the submission cache.
+
+OpenCode's engine-wide login summary only says whether any integration is connected. It cannot establish access to a particular provider or deny access to free models. Matching catalogue membership is used when available; otherwise provider readiness is unknown and a notice is emitted. For a logged-out Codex CLI, cx asks app-server whether OpenAI authentication is required; configurations that do not require it are not blocked by a missing OpenAI login.
+
+### Use the OpenCode engine
+
+`--engine opencode` runs each turn with the host's `opencode run` CLI and continues the job's session on the next turn.
+
+- Name the model as `--model PROVIDER/MODEL`. List names and known variants with `cx models HOST --engine opencode`. Select the model variant with `--effort` instead of `MODEL#VARIANT`; supported variants come from that model's engine catalogue.
+- Credentials: OpenCode uses the provider's active connection in its database, as configured with `opencode auth login` and `opencode auth switch`. cx checks the engine's reported login state before submission; it does not choose a provider credential or verify its quota. `engine_homes.opencode` in a host profile selects another OpenCode database file through `OPENCODE_DB`. Only the job's provider can serve model calls.
+- Sandbox: OpenCode has permission rules but no OS sandbox. In `read-only` and `workspace-write`, the job sees only an allowed set of tools: read, search, skills and subagents; edit and shell in `workspace-write`; web fetch with `--network` or `--web-search`; web search with `--web-search`; and the cx messaging tools unless `--no-tools`. Other tools, including Code Mode, MCP servers and plugins from the account's or the repository's OpenCode configuration, are not available, and the account's global OpenCode configuration is not loaded. `danger-full-access` uses OpenCode's defaults and the account's configuration.
+- `workspace-write` does not confine writes. OpenCode checks paths its edit tools name outside the workspace against the writable roots, but shell commands, and programs they start, can read and write anything the execution account can, and can use the network. `workspace-write` therefore needs `--network`. Use another engine or a separate execution account when writes must be confined.
+- Supported: resume, `cx fork` (the fork copies the source session when it starts, then waits for its first message), effort, job messaging tools, writable roots, `--image` attachments with message text, read records, and cost in `cx ls --usage` and results. Usage covers the job's session and its subagent sessions as OpenCode records them, including compaction; it is marked `(partial)` when only the streamed steps of the main session could be counted. Cost is OpenCode's estimate from model prices, not a billed amount. Not supported: steering a running turn (messages wait for the next turn), engine approvals and requests, engine RPC commands, `fork --through`, `--own`, image URLs, images without text, and `--env` values for the variables cx sets for OpenCode (`OPENCODE_CONFIG*`, the project-config and file-watcher switches, `OPENCODE_DISABLE_AUTOUPDATE`, `PWD`). cx rejects these at submission.
+- Each turn runs a private OpenCode server, so the account's background service is not involved. cx archives the job's sessions so they stay out of OpenCode's session lists. When a turn is interrupted or the runner stops, cx ends the server and the processes it started.
+
 ### Mount several repositories
 
 Put every repository the job needs in the same project:

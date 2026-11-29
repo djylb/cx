@@ -41,6 +41,7 @@ func TestEngineRegistry(t *testing.T) {
 func TestEngineLoginState(t *testing.T) {
 	codex, _ := lookupEngine("codex")
 	claude, _ := lookupEngine("claude")
+	opencode, _ := lookupEngine("opencode")
 	exitErr := &exec.ExitError{}
 	cases := []struct {
 		err    error
@@ -50,10 +51,15 @@ func TestEngineLoginState(t *testing.T) {
 	}{
 		{nil, "logged_in", "Logged in using ChatGPT", codex},
 		{exitErr, "logged_out", "Not logged in", codex},
+		{exitErr, nil, "unknown option --status", codex},
 		{errors.New("timeout"), nil, "", codex},
 		{nil, "logged_in", `{"loggedIn": true, "authMethod": "x"}`, claude},
 		{exitErr, "logged_out", `{"loggedIn": false}`, claude},
+		{exitErr, nil, "temporary network failure", claude},
 		{nil, "logged_out", `{"other": 1}`, claude},
+		{nil, "logged_out", `{"connections":[]}`, opencode},
+		{exitErr, nil, `{"connections":[]}`, opencode},
+		{exitErr, nil, "service crashed", opencode},
 	}
 	for _, c := range cases {
 		if got := c.engine.loginState([]byte(c.out), c.err); got != c.want {

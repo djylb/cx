@@ -34,3 +34,11 @@ func unixSignal(force bool) syscall.Signal {
 	}
 	return syscall.SIGTERM
 }
+
+// signalIdentity signals pid only while it is still the process that started at start.
+func signalIdentity(pid int, start uint64, force bool) error {
+	if !sameProcess(start, processStart(pid)) {
+		return nil
+	}
+	return syscall.Kill(pid, unixSignal(force))
+}

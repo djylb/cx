@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +38,25 @@ type message struct {
 
 var errServerClosed = errors.New("app-server transport closed")
 
+// Query errors need a small stderr tail. Filter before this writer, so trimming
+// a tail can never turn a complete secret into an unrecognizable partial value.
+type queryDiagnosticLog struct {
+	mu sync.Mutex
+	diagnosticTail
+}
+
+func (l *queryDiagnosticLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.diagnosticTail.Write(p)
+}
+
+func (l *queryDiagnosticLog) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.TrimSpace(string(l.tail))
+}
+
 type frame struct {
 	err error
 	raw []byte
@@ -44,8 +64,10 @@ type frame struct {
 type server struct {
 	clock           timeshim.Clock
 	cmd             *exec.Cmd
+	managed         *managedCommand // non-nil for a short-lived, job-independent query
 	finishLog       func() error
 	in              io.WriteCloser
+	out             io.ReadCloser
 	frames          chan frame
 	stop            chan struct{}
 	tree            commandTree
@@ -89,6 +111,21 @@ func openServer(c config, root, dir string) (*server, error) {
 	}()
 	stderr, flush := c.secret.output(cmd, log)
 	cmd.Stderr = stderr
+	c.mark(cmd, dir)
+	s, err := startServer(c, cmd, false)
+	if err != nil {
+		return nil, err
+	}
+	if c.secret != nil {
+		keepLog = true
+		s.finishLog = func() error { return errors.Join(flush(), log.Close()) }
+	}
+	return s, nil
+}
+
+// startServer shares the stdio transport with job-independent app-server queries.
+// Scoped queries use the existing auxiliary-process owner, including detached children.
+func startServer(c config, cmd *exec.Cmd, scoped bool) (*server, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -98,17 +135,16 @@ func openServer(c config, root, dir string) (*server, error) {
 		_ = in.Close()
 		return nil, err
 	}
-	c.mark(cmd, dir)
-	tree, err := c.startCachedCommand(cmd)
+	s := &server{writes: make(chan writeRequest, 16), expired: make(map[string]bool), writeTimeout: 10 * time.Second, cmd: cmd, in: in, out: out, frames: make(chan frame, 32), stop: make(chan struct{})}
+	if scoped {
+		s.managed, err = startManagedCommand(cmd, &c, true)
+	} else {
+		s.tree, err = c.startCachedCommand(cmd)
+	}
 	if err != nil {
 		_ = in.Close()
 		_ = out.Close()
 		return nil, err
-	}
-	s := &server{tree: tree, writes: make(chan writeRequest, 16), expired: make(map[string]bool), writeTimeout: 10 * time.Second, cmd: cmd, in: in, frames: make(chan frame, 32), stop: make(chan struct{})}
-	if c.secret != nil {
-		keepLog = true
-		s.finishLog = func() error { return errors.Join(flush(), log.Close()) }
 	}
 	go s.writer()
 	go func() {
@@ -229,6 +265,10 @@ func (s *server) writer() {
 
 // Only the runner calls send. A timed-out stream may contain a partial frame.
 func (s *server) send(v fields) error {
+	return s.sendContext(context.Background(), v)
+}
+
+func (s *server) sendContext(ctx context.Context, v fields) error {
 	if s.broken {
 		return errServerClosed
 	}
@@ -248,9 +288,13 @@ func (s *server) send(v fields) error {
 			}
 		case <-timer.C:
 			err = errors.New("stdin write deadline")
+		case <-ctx.Done():
+			err = ctx.Err()
 		}
 	case <-timer.C:
 		err = errors.New("stdin queue deadline")
+	case <-ctx.Done():
+		err = ctx.Err()
 	}
 	s.broken = true
 	return errors.Join(errServerClosed, err)
@@ -383,7 +427,7 @@ type runner struct {
 
 	ctx                       context.Context
 	clock                     timeshim.Clock
-	claude                    *claudeSession
+	turns                     turnProcess
 	budget                    *runtimeBudget
 	slot                      *os.File
 	targetLease, packageLease *os.File
@@ -800,10 +844,81 @@ func (r *runner) initializeThread() error {
 }
 
 func (r *runner) initialize() error {
-	if err := r.call("initialize", fields{"clientInfo": fields{"name": "cxrun", "version": "1"}, "capabilities": fields{"experimentalApi": true}}, nil); err != nil {
+	if err := r.call("initialize", initializeParams(), nil); err != nil {
 		return err
 	}
 	return r.srv.send(fields{"method": "initialized"})
+}
+
+func initializeParams() fields {
+	return fields{"clientInfo": fields{"name": "cxrun", "version": "1"}, "capabilities": fields{"experimentalApi": true}}
+}
+
+// query consumes notifications without creating a runner, thread or job. Queries
+// cannot answer interactive requests; reject them rather than implicitly approve.
+func (s *server) query(ctx context.Context, method string, params, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.next++
+	id := s.next
+	if err := s.sendContext(ctx, fields{"id": id, "method": method, "params": params}); err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case f, ok := <-s.frames:
+			if !ok || f.err != nil {
+				return fmt.Errorf("%w: %v", errServerClosed, f.err)
+			}
+			var m message
+			if err := json.Unmarshal(f.raw, &m); err != nil {
+				return fmt.Errorf("invalid app-server JSON: %w", err)
+			}
+			if m.Method != "" {
+				if len(m.ID) != 0 {
+					if err := s.sendContext(ctx, fields{"id": m.ID, "error": rpcError{Code: -32601, Message: "model query does not handle server requests"}}); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if string(m.ID) != strconv.Itoa(id) {
+				return fmt.Errorf("%s: unexpected response id %s", method, m.ID)
+			}
+			if m.Error != nil {
+				return fmt.Errorf("%s: %w", method, m.Error)
+			}
+			if result != nil {
+				return json.Unmarshal(m.Result, result)
+			}
+			return nil
+		}
+	}
+}
+
+func (s *server) closeQuery() error {
+	_ = s.in.Close()
+	// Drain final notifications while the engine flushes its own state after
+	// EOF. Cancellation of the observation must not cancel this short grace.
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		for range s.frames {
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	waitErr, _ := s.managed.wait(ctx, nil, nil)
+	// wait's deadline only bounds graceful exit, not finish's pipe draining.
+	s.managed.drain = nil
+	close(s.stop)
+	_ = s.out.Close()
+	err := errors.Join(waitErr, s.managed.finish())
+	<-drained
+	return err
 }
 
 // baseContext is the runner's lifetime context; runners built without one

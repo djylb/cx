@@ -420,7 +420,7 @@ func TestClaudeExitGraceMeasuresReadsNotBackpressure(t *testing.T) {
 		defer closeBestEffort(writer)
 		const grace = time.Second
 		clock := timeshim.NewFake(time.Now())
-		pipe := &claudeOutput{file: reader, grace: grace, clock: clock}
+		pipe := &turnOutput{file: reader, grace: grace, clock: clock}
 		if _, err := fmt.Fprintln(writer, `{"type":"first"}`); err != nil {
 			t.Fatal(err)
 		}
@@ -430,7 +430,7 @@ func TestClaudeExitGraceMeasuresReadsNotBackpressure(t *testing.T) {
 		ctx, cancel := fixtureContext(t)
 		defer cancel()
 		go func() {
-			done <- decodeClaudeOutput(pipe, func(f claudeFrame) bool {
+			done <- decodeTurnOutput(pipe, func(f turnFrame[claudeEvent]) bool {
 				select {
 				case event <- f.event.Type:
 				case <-ctx.Done():
@@ -495,10 +495,10 @@ func TestClaudeExitGraceMeasuresReadsNotBackpressure(t *testing.T) {
 		ctx, cancel := fixtureContext(t)
 		defer cancel()
 		clock := timeshim.NewFake(time.Now())
-		pipe := &claudeOutput{file: reader, grace: time.Second, clock: clock}
+		pipe := &turnOutput{file: reader, grace: time.Second, clock: clock}
 		pipe.childExited()
 		done := make(chan error, 1)
-		go func() { done <- decodeClaudeOutput(pipe, func(claudeFrame) bool { return true }) }()
+		go func() { done <- decodeTurnOutput(pipe, func(turnFrame[claudeEvent]) bool { return true }) }()
 		advanceFixture(t, ctx, clock)
 		select {
 		case err := <-done:

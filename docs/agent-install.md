@@ -41,7 +41,7 @@ Then set `cx host TARGET --set mux_session=cx-bootstrap` so jobs open as windows
 
 ## Configure execution credentials
 
-Sign in under the account that runs the node. For a command-only host, skip agent login. Prepare Codex with `CODEX_HOME` or Claude Code with `CLAUDE_CONFIG_DIR` set to the intended account directory. [Codex authentication](https://developers.openai.com/codex/cli/reference#codex-login) · [Claude Code authentication](https://code.claude.com/docs/en/authentication)
+Sign in under the account that runs the node. For a command-only host, skip agent login. Prepare Codex with `CODEX_HOME` or Claude Code with `CLAUDE_CONFIG_DIR` set to the intended account directory. For OpenCode, connect each provider with `opencode auth login`; `OPENCODE_DB` selects another OpenCode database. [Codex authentication](https://developers.openai.com/codex/cli/reference#codex-login) · [Claude Code authentication](https://code.claude.com/docs/en/authentication)
 
 To select separate engine accounts or supply credentials from a private environment file, merge a profile into `host.json` on the execution host. The paths below are relative to the state root.
 

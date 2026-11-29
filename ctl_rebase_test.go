@@ -27,6 +27,7 @@ func TestRebaseQueuesActiveTurnAndReplacesPendingRequest(t *testing.T) {
 	t.Setenv("CX_CONTEXT_DIR", t.TempDir())
 	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
 	script := `#!/bin/sh
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 read -r input
 printf '%s\n' '{"type":"result","session_id":"fixture","result":"STATUS: DONE"}'
 `
@@ -197,6 +198,7 @@ exec sh -c "$1"
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 read -r input
 printf '%s\n' '{"type":"result","session_id":"fixture","result":"STATUS: DONE"}'
 `
@@ -316,6 +318,11 @@ func TestRebaseReturnsExistingClaimAtSealBoundary(t *testing.T) {
 	if err = writeJSON(slot, fields{"Text": "original", "Child": child}); err != nil {
 		t.Fatal(err)
 	}
+	hs, err := loadEndpoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedEngineFacts(t, hs, "local", "codex", "", "", time.Now().UTC())
 	if out := cliOutput(t, 0, nil, f.cx, "rebase", "local:"+id, "late request"); strings.TrimSpace(string(out)) != child {
 		t.Fatalf("existing claim: %s", out)
 	}
@@ -339,6 +346,7 @@ func TestRebaseCarriesCachedChangesToAnotherHost(t *testing.T) {
 	writeCredentialFixture(t, filepath.Join(f.home, "claude"), `#!/bin/sh
 set -eu
 test "${CLAUDE_CONFIG_DIR##*/}" = target-home
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 test "$(head -n 1 sample)" = 'source change'
 test "$(tail -n 1 sample)" = 'job change'
 read -r input

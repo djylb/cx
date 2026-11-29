@@ -20,7 +20,7 @@ import (
 
 func isThinControl(op string) bool {
 	switch op {
-	case "requests", "reply", "approve", "deny", "review", "undo", "compact", "settings", "mcp", "events", "plan", "diff", "limits", "usage", "models", "threads", "history", "rpc", "interrupt", "admit", "close", "say":
+	case "requests", "reply", "approve", "deny", "review", "undo", "compact", "settings", "mcp", "events", "plan", "diff", "limits", "usage", "threads", "history", "rpc", "interrupt", "admit", "close", "say":
 		return true
 	}
 	return false
@@ -72,6 +72,7 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		type factsReply struct {
 			err   error
 			data  []byte
+			asOf  time.Time
 			index int
 		}
 		replies := make(chan factsReply, len(names))
@@ -79,11 +80,12 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 			go func() {
 				hostCtx, cancel := context.WithTimeout(hostsCtx, 60*time.Second)
 				defer cancel()
+				asOf := observationTime(ctx)
 				r, err := hs[name].call(hostCtx, 30*time.Second, "facts")
 				if err == nil && r.code != 0 {
 					err = ctlExit(r.code)
 				}
-				replies <- factsReply{index: i, data: r.data, err: err}
+				replies <- factsReply{index: i, data: r.data, err: err, asOf: asOf}
 			}()
 		}
 		enc := json.NewEncoder(os.Stdout)
@@ -105,6 +107,7 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 				}
 				continue
 			}
+			saveHostFacts(ctx, hs[name], name, v.data, v.asOf)
 			row["host"], _ = json.Marshal(name)
 			if err := enc.Encode(row); err != nil {
 				return err
@@ -135,12 +138,12 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		if e != nil {
 			return ctlUsage(op, e)
 		}
-		if e = forgetResult(name, id); e != nil {
-			return e
-		}
 		action = append(action, name)
 		address := claimAddress{Host: name, Job: id}
-		r, err := withRestartClaim(ctx, hs, h, address, address, override, func(info jobClaimInfo) (reply, error) {
+		r, err := withRestartClaim(ctx, hs, h, address, address, override, "", func(info jobClaimInfo) (reply, error) {
+			if err := forgetResult(name, id); err != nil {
+				return reply{}, err
+			}
 			return h.invoke(ctx, controlCallIdle, false, append(append(action, info.wire()), argv...)...)
 		})
 		if err != nil {

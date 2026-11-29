@@ -27,7 +27,7 @@ Review the execution host's `host.json` with `cx host HOST`. Update an individua
 | `cache_max_bytes` | Budget for cx-managed build and package caches. Defaults to the smaller of 50 GB and 10% of the state volume. Set an explicit byte count to override it. |
 | `env_file` | Private UTF-8 environment file for jobs. Use `KEY=VALUE`; blank lines and full-line comments are allowed. `${NAME}` expands to an earlier value in the file or the runner's environment (for example `PATH=C:\tools\bin;${PATH}`); everything else is literal. The last assignment for a key wins, and a job's own `--env` overrides it. |
 | `default_profile`, `profiles` | Default account name for new jobs and the map of named accounts. `run`, `agent`, and `exec` accept `--profile NAME`; continuation and resume keep the recorded profile. Fork inherits it by default. |
-| `profiles.<name>.engine_homes` | Maps `codex` to its `CODEX_HOME` directory and `claude` to its `CLAUDE_CONFIG_DIR` directory. |
+| `profiles.<name>.engine_homes` | Maps `codex` to its `CODEX_HOME` directory, `claude` to its `CLAUDE_CONFIG_DIR` directory and `opencode` to its `OPENCODE_DB` database file. |
 | `profiles.<name>.env_file` | Uses the profile's file in place of the host file. An omitted value inherits the host file. Relative profile and environment-file paths are resolved from the node state root. |
 | `psmux`, `mux_socket` | Windows psmux executable and server namespace. Defaults are `psmux` on PATH and `cx`. |
 | `mux_session` | Existing psmux session started from the signed-in desktop; jobs open as its windows. Unset starts each job in its own session. |
@@ -165,20 +165,46 @@ The controller records host disconnects and reconnects in `transport/HOST.log` u
 
 ## Engine capabilities
 
-| Capability | Codex (`codex`, default) | Claude Code (`claude`) |
-| --- | --- | --- |
-| Continue a session, recover with `resume`, set effort, use job messaging tools | Yes | Yes |
-| Steer a running turn | Yes | Messages queue for the next turn |
-| Fork, engine approvals and requests, and engine RPC (for example `review`, `history`, `models`) | Yes | — |
-| Attach images with `--image` or structured input | Yes | PNG, JPEG, GIF, or WebP. Local and embedded images are limited to 5 MiB and 8,000 pixels per side. Up to 100 images per message. |
-| Add writable roots on `cx node start` | Yes | Yes |
-| Turn off command networking for `workspace-write` | `--no-network` | — |
+| Capability | Codex (`codex`, default) | Claude Code (`claude`) | OpenCode (`opencode`) |
+| --- | --- | --- | --- |
+| Continue a session, recover with `resume`, set effort, use job messaging tools | Yes | Yes | Yes |
+| Steer a running turn | Yes | Messages queue for the next turn | Messages queue for the next turn |
+| Fork | Yes, including `--through` | — | Whole session |
+| Engine approvals and requests, and engine RPC (for example `review`, `history`) | Yes | — | — |
+| Host model discovery (`cx models HOST`) | Models and reasoning efforts | Installation/login; models unknown | Models and known variants |
+| Attach images with `--image` or structured input | Yes | PNG, JPEG, GIF, or WebP. Local and embedded images are limited to 5 MiB and 8,000 pixels per side. Up to 100 images per message. | Local files; no image URLs |
+| Add writable roots on `cx node start` | Yes | Yes | Yes |
+| Limit writes with `--own` | Yes | Yes | — |
+| Confine `workspace-write` shell writes to the workspace | Yes | With `--own` | — |
+| Turn off command networking for `workspace-write` | `--no-network` | — | — |
+| Cost in usage views | — | — | Yes (OpenCode estimate; subagents included) |
 
 - `workspace-write` is the default sandbox mode and enables networking by default. In Codex, `read-only` defaults to network off and can opt in with `--network`. For Claude Code, use `read-only` to give only file-reading tools by default. Its `workspace-write` mode gives edit and shell tools and requires networking enabled. Use an execution account suited to the task's permissions.
 - For a new snapshot-backed agent, repeat `--own PATH` with `cx run` or `cx agent` to limit workspace writes to existing files or directories. Paths are relative to the main repository root. Use `../MEMBER/PATH` for a sibling snapshot repository. Managed caches and job temporary space remain writable. Claude Code requires its native Bash sandbox for scoped jobs.
-- `--web-search` enables live web search. Claude Code also enables WebFetch with this option or with `--network`. `danger-full-access` grants the execution account's access and is recorded as privileged.
+- OpenCode needs `--model PROVIDER/MODEL` and selects the model variant with `--effort`. It uses the provider's active connection in its database. OpenCode has permission rules but no OS sandbox: in `read-only` and `workspace-write` the job sees only an allowed set of tools and none from the account's or repository's OpenCode configuration, but `workspace-write` shell commands keep the execution account's file and network access. Each turn runs a private OpenCode server, and cx archives the job's sessions.
+- `--web-search` enables live web search. Claude Code and OpenCode also enable web fetch with this option or with `--network`. `danger-full-access` grants the execution account's access and is recorded as privileged.
 - For jobs submitted through the controller, job messaging tools are enabled by default. Use `--no-tools` to omit them. A direct node start opts in with `--job-tools`.
 - Check `cx COMMAND --help` for the engines supported by engine-specific commands. With Claude Code, keep its session directory writable so the job can continue.
+
+### Model discovery and submission checks
+
+`cx models HOST [--engine E] [--profile P] [--sandbox S] [--json]` forwards to `cx node models` using the same transport as `cx hosts`. It does not create a job. The selected execution profile defaults to the host's default; sandbox defaults to `workspace-write`. Codex uses a bounded, short-lived app-server and requests hidden models too. OpenCode uses one password-protected, private `serve --stdio` process. Queries close stdin, allow a bounded graceful shutdown, then reap the process tree if needed. Filtered stderr tails accompany failures. There is no job-based `models` alias, including in the legacy Python controller.
+
+OpenCode's `models --server URL` performs the engine's own readiness wait. An API call to that same server supplies IDs and variants in one response, checked against the CLI ID set. If the sets disagree or metadata fails, CLI IDs are retained with null efforts and an explicit diagnostic. Starting a separate standalone server for the API would always observe its initial empty snapshot and is not used. Passwords stay in child environments and are filtered from diagnostics. Queries use a stable private directory under the state root rather than creating a new OpenCode location each time.
+
+The JSON contract includes `host`, actual `profile`, `config_mode` (`isolated` or `global`), and `engines`. Each engine has `status`, `installed`, `login_status`, and `models`; each model has `id`, `efforts`, and `default_effort` (and known optional metadata such as Codex `hidden`). Status describes catalogue discovery: `available`, `not_installed`, `unsupported`, `unknown` or `error`. Claude uses `unsupported` for model discovery, independently of installation/login. Unknown values are null; confirmed empty lists are `[]`.
+
+All controller host observations, including offline job listings, live in `hosts/HOST.json` under `controllerCacheRoot()` (`$CX_HOME`, otherwise the user cache's `cx` directory). One store supplies endpoint binding, locks and atomic publication. A destination/relay/state-root change invalidates every observation; local identity also includes PATH, XDG/account locations and digests of credential environment variables. Facts contain only installation/login facts, not account paths or environment-file diagnostics. Preinstall shell doctor results are excluded. Successful installation invalidates observations.
+
+Facts, model catalogues and listings have independent call-start timestamps from one clock. Positive facts last 5 minutes; cached missing/logged-out facts are re-probed on the target before refusing. Unknown observations and failed probes have a 60-second backoff. Catalogues last 15 minutes and are keyed by profile, configuration mode and engine. Only explicit model queries refresh catalogues. Old derived caches are discarded rather than maintained through a compatibility layer.
+
+`run`/`submit`/new `agent` validate local options first, then overlap the selected account/engine probe with snapshot preparation and join before upload. Rebase checks once at final dispatch, outside its state lock; existing receipts do not need a new check. Fork, resume and continuation check before restarting an ended engine and before invalidating result references. Command claims identify their status engine as `cmd` and skip engine checks. Alternatives use cached observations only. Unknown/offline facts give a notice and allow submission. Explicit model/effort values are checked only with a fresh matching catalogue; an omitted model leaves default selection to the engine.
+
+Login probes reuse the execution account's environment-file loader, engine-home overrides and shim path. Ordinary host facts probe base/default accounts; doctor probes all profiles; `cx node facts --engine E [--profile P]` probes only the selected account/engine. Its `--base` option selects the recorded empty profile on restarts. `default_profile` is available independently of slow probe completion.
+
+OpenCode engine-wide login is advisory: access belongs to the model/provider, and free models need no credential connection. A fresh matching catalogue can establish model availability; absent catalogues leave provider readiness unknown. Codex `logged_out` is confirmed against app-server `account/read.requiresOpenaiAuth`, so non-OpenAI providers that do not require that login are not falsely blocked. Unknown authentication requirements remain unknown. These observations do not guarantee model-service availability or quota.
+
+Read-only/workspace-write model queries use the same isolated OpenCode configuration as sandbox jobs. Danger-full-access queries include account-global providers/plugins. A catalogue from one configuration mode is never used to reject or approve a model in the other.
 
 ## Deadlines
 

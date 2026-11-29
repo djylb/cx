@@ -49,7 +49,7 @@ var ctlCommands = map[string]ctlCommand{
 	"ls":           {"[JOB]", "List jobs.", "active brief json watch interval project session role module changeset usage usage-top usage-turns usage-context all all-hosts max-bytes"},
 	"mcp":          {"JOB list|reload|login|resource|call", "Call an engine MCP operation.", ""},
 	"mirror":       {"[DIR | --project PROJECT]", "Publish a source baseline.", "project"},
-	"models":       {"JOB", "List the engine's available models.", ""},
+	"models":       {"HOST [--engine ENGINE] [--profile NAME] [--sandbox MODE] [--json]", "List models and reasoning efforts reported by an execution host's engines.", "engine profile sandbox json"},
 	"node":         {"COMMAND [ARGS ...]", "Run an execution-node command.", ""},
 	"outbox":       {"JOB [--since N]\n  cx outbox --any [--project PROJECT] [--since N] [--to TARGET] [--latest]", "Read job messages after a sequence.", "any project since to latest"},
 	"overview":     {"", "Summarize jobs and project channels.", "json project session all max-bytes"},
@@ -138,6 +138,8 @@ func printCtlHelp(w io.Writer, op string) {
 	f.PrintDefaults()
 
 	switch op {
+	case "models":
+		_, _ = fmt.Fprintln(w, "\nNo job is needed. Uses the host's default_profile unless --profile is supplied. The default sandbox is workspace-write; read-only/workspace-write use isolated configuration, danger-full-access uses global configuration. Unknown model lists, efforts and defaults are null in JSON (unknown in text). Login is reported separately; unsupported means the engine has no model discovery API.")
 	case "chat", "project":
 		_, _ = fmt.Fprintln(w, "\nActions:")
 		printCtlCommands(w, op+"-")
@@ -287,6 +289,10 @@ var ctlFlagDescriptions = map[string]string{
 
 func ctlFlagHelp(op, key string) string {
 	switch key {
+	case "engine":
+		if op == "models" {
+			return "query one `ENGINE`: " + strings.Join(engineNames(), " or ") + " (defaults to all)"
+		}
 	case "active":
 		return "list running, queued, submitting and waiting jobs across all hosts and sessions"
 	case "from-start":

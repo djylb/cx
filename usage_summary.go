@@ -54,20 +54,26 @@ type usageCounters struct {
 	Cached *int64 `json:"cached_tokens"`
 	Fresh  *int64 `json:"fresh_input_tokens"`
 	Output *int64 `json:"output_tokens"`
+	// Cost is the engine-reported cost in US dollars, absent when the engine reports none.
+	Cost *float64 `json:"cost_usd,omitempty"`
+	// Partial marks counters that are a lower bound of the engine's consumption.
+	Partial bool `json:"partial,omitempty"`
 }
 
 type rawUsageCounters struct {
-	TotalTokens       *int64 `json:"totalTokens,omitempty"`
-	InputTokens       *int64 `json:"inputTokens,omitempty"`
-	CachedInputTokens *int64 `json:"cachedInputTokens,omitempty"`
-	OutputTokens      *int64 `json:"outputTokens,omitempty"`
+	TotalTokens       *int64   `json:"totalTokens,omitempty"`
+	InputTokens       *int64   `json:"inputTokens,omitempty"`
+	CachedInputTokens *int64   `json:"cachedInputTokens,omitempty"`
+	OutputTokens      *int64   `json:"outputTokens,omitempty"`
+	CostUSD           *float64 `json:"costUSD,omitempty"`
+	Partial           bool     `json:"partial,omitempty"`
 }
 
 func (u *rawUsageCounters) counters() *usageCounters {
 	if u == nil {
 		return nil
 	}
-	out := &usageCounters{Total: u.TotalTokens, Cached: u.CachedInputTokens, Output: u.OutputTokens}
+	out := &usageCounters{Total: u.TotalTokens, Cached: u.CachedInputTokens, Output: u.OutputTokens, Cost: u.CostUSD, Partial: u.Partial}
 	if u.InputTokens != nil && u.CachedInputTokens != nil {
 		fresh := max(0, *u.InputTokens-*u.CachedInputTokens)
 		out.Fresh = &fresh
@@ -110,6 +116,10 @@ func retainEngineUsage(current, previous json.RawMessage, sameTurn bool) (json.R
 			fill(&next.Total.InputTokens, prior.Total.InputTokens)
 			fill(&next.Total.CachedInputTokens, prior.Total.CachedInputTokens)
 			fill(&next.Total.OutputTokens, prior.Total.OutputTokens)
+			if next.Total.CostUSD == nil {
+				next.Total.CostUSD = prior.Total.CostUSD
+			}
+			next.Total.Partial = next.Total.Partial || prior.Total.Partial
 		}
 		if sameTurn && next.Last == nil {
 			next.Last = prior.Last
@@ -138,13 +148,13 @@ func readUsage(raw json.RawMessage) *usageSummary {
 
 func usage(row fields, raw json.RawMessage) {
 	row["tokens"], row["context_percent"] = nil, nil
-	row["cached_tokens"], row["fresh_input_tokens"], row["output_tokens"] = nil, nil, nil
+	row["cached_tokens"], row["fresh_input_tokens"], row["output_tokens"], row["cost_usd"] = nil, nil, nil, nil
 	m := readUsage(raw)
 	if m != nil {
 		row["context_percent"] = m.ContextPercent
 		if m.Total != nil {
-			row["tokens"], row["cached_tokens"], row["fresh_input_tokens"], row["output_tokens"] =
-				m.Total.Total, m.Total.Cached, m.Total.Fresh, m.Total.Output
+			row["tokens"], row["cached_tokens"], row["fresh_input_tokens"], row["output_tokens"], row["cost_usd"] =
+				m.Total.Total, m.Total.Cached, m.Total.Fresh, m.Total.Output, m.Total.Cost
 		}
 	}
 }
@@ -196,7 +206,88 @@ func writeUsageCounters(out io.Writer, label string, counters *usageCounters) er
 		}
 		return strconv.FormatInt(*v, 10)
 	}
-	_, err := fmt.Fprintf(out, "%s  cached %s  fresh input %s  output %s  total %s\n",
-		strings.TrimSpace(label), format(counters.Cached), format(counters.Fresh), format(counters.Output), format(counters.Total))
+	cost := ""
+	if counters.Cost != nil {
+		cost = fmt.Sprintf("  cost $%.4f", *counters.Cost)
+	}
+	if counters.Partial {
+		cost += "  (partial)"
+	}
+	_, err := fmt.Fprintf(out, "%s  cached %s  fresh input %s  output %s  total %s%s\n",
+		strings.TrimSpace(label), format(counters.Cached), format(counters.Fresh), format(counters.Output), format(counters.Total), cost)
 	return err
+}
+
+// tokenCounts is the engine-neutral token usage shape stored in status.usage. CostUSD is
+// present when the engine reports what the tokens cost.
+type tokenCounts struct {
+	CostUSD *float64 `json:"costUSD,omitempty"`
+	// Partial marks counts that cover only part of what the engine consumed.
+	Partial           bool  `json:"partial,omitempty"`
+	TotalTokens       int64 `json:"totalTokens"`
+	InputTokens       int64 `json:"inputTokens"`
+	CachedInputTokens int64 `json:"cachedInputTokens"`
+	OutputTokens      int64 `json:"outputTokens"`
+}
+
+func (u claudeUsage) counts() tokenCounts {
+	in := u.Input + u.CacheCreation + u.CacheRead
+	return tokenCounts{TotalTokens: in + u.Output, InputTokens: in, CachedInputTokens: u.CacheRead, OutputTokens: u.Output}
+}
+
+// addUsage records one per-turn engine turn as last and accumulates it into the previous total.
+func addUsage(previous json.RawMessage, turn tokenCounts) (json.RawMessage, error) {
+	var u struct{ Total tokenCounts }
+	if len(previous) > 0 {
+		_ = json.Unmarshal(previous, &u)
+	}
+	t := u.Total
+	t.TotalTokens += turn.TotalTokens
+	t.InputTokens += turn.InputTokens
+	t.CachedInputTokens += turn.CachedInputTokens
+	t.OutputTokens += turn.OutputTokens
+	if turn.CostUSD != nil {
+		cost := *turn.CostUSD
+		if t.CostUSD != nil {
+			cost += *t.CostUSD
+		}
+		t.CostUSD = &cost
+	}
+	t.Partial = t.Partial || turn.Partial
+	return json.Marshal(fields{"total": t, "last": turn})
+}
+
+// setUsage records an engine-reported job total and derives the turn as its growth since
+// the previous total.
+func setUsage(previous json.RawMessage, total tokenCounts) (json.RawMessage, error) {
+	var u struct{ Total tokenCounts }
+	if len(previous) > 0 {
+		_ = json.Unmarshal(previous, &u)
+	}
+	p := u.Total
+	turn := tokenCounts{
+		TotalTokens:       max(0, total.TotalTokens-p.TotalTokens),
+		InputTokens:       max(0, total.InputTokens-p.InputTokens),
+		CachedInputTokens: max(0, total.CachedInputTokens-p.CachedInputTokens),
+		OutputTokens:      max(0, total.OutputTokens-p.OutputTokens),
+	}
+	if total.CostUSD != nil {
+		cost := *total.CostUSD
+		if p.CostUSD != nil {
+			cost = max(0, cost-*p.CostUSD)
+		}
+		turn.CostUSD = &cost
+	}
+	return json.Marshal(fields{"total": total, "last": turn})
+}
+
+// rateLimitMessage recognises usage and rate limit wording in an engine failure message.
+func rateLimitMessage(message string) bool {
+	text := strings.ToLower(message)
+	for _, marker := range []string{"usage limit", "rate limit", "limit reached", "limit will reset", "resets at", "out of extra usage"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }

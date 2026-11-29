@@ -120,7 +120,7 @@ func writeProbe(dir string) bool {
 	return errors.Join(f.Close(), os.Remove(f.Name())) == nil
 }
 func doctorNode(ctx context.Context, root string) error {
-	f := hostFacts(ctx, root)
+	f := hostFacts(ctx, root, true)
 	mux := "tmux"
 	if runtime.GOOS == "windows" {
 		var socket string
@@ -173,7 +173,6 @@ func doctorNode(ctx context.Context, root string) error {
 	f["host_json"] = e == nil && cfgErr == nil
 	if cfgErr == nil {
 		addDiskStatus(f, root, host)
-		credentialDoctor(ctx, root, host, f)
 	}
 	cache := os.Getenv("GOCACHE")
 	if cache == "" {

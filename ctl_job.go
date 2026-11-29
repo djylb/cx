@@ -273,11 +273,6 @@ func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 	if e != nil {
 		return e
 	}
-	if op == "resume" {
-		if e = forgetResult(host, id); e != nil {
-			return e
-		}
-	}
 	source := claimAddress{Host: host, Job: id}
 	target := source
 	child := o.child
@@ -288,7 +283,16 @@ func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 		target.Job = child
 	}
 	argv := []string{"restart-job", op, host, id, o.child, o.through, o.profile, session}
-	r, e := withRestartClaim(ctx, hs, h, source, target, o.moduleOverride, func(info jobClaimInfo) (reply, error) {
+	profile := o.profile
+	if op == "resume" {
+		profile = "" // Resume keeps the recorded account; the node rejects a requested change.
+	}
+	r, e := withRestartClaim(ctx, hs, h, source, target, o.moduleOverride, profile, func(info jobClaimInfo) (reply, error) {
+		if op == "resume" {
+			if err := forgetResult(host, id); err != nil {
+				return reply{}, err
+			}
+		}
 		return h.invoke(ctx, 20*time.Second, false, append(argv, info.wire())...)
 	})
 	if e != nil {

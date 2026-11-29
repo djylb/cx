@@ -331,30 +331,52 @@ const initialForkOp = "initial-fork"
 // Registration holds the source thread. The child owns the call and its receipt,
 // so reconnecting after a lost response cannot create a second fork.
 func (r *runner) fork(params fields, dst any) error {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	return r.forkOnce(dst, func() (receiptRecord, error) {
+		e := envelope{Version: 1, Kind: "call", Method: "thread/fork", Params: raw}
+		receipt, transportErr, err := r.finishRPC(initialForkOp, e, nil)
+		if err != nil {
+			return receiptRecord{}, err
+		}
+		return receipt, transportErr
+	})
+}
+
+// forkOnce performs a job's initial fork at most once. The claim and receipt in the state
+// log keep a restarted runner from forking again; a fork cut short becomes uncertain.
+func (r *runner) forkOnce(dst any, perform func() (receiptRecord, error)) error {
 	if err := r.refreshInbox(); err != nil {
 		return err
 	}
 	receipt, ok := r.inbox.receipts[initialForkOp]
 	if !ok {
-		raw, err := json.Marshal(params)
-		if err != nil {
+		if err := r.claimInbox(stateRecord{ID: initialForkOp}, "deliver"); err != nil {
 			return err
 		}
-		e := envelope{Version: 1, Kind: "call", Method: "thread/fork", Params: raw}
-		if err = r.claimInbox(stateRecord{ID: initialForkOp}, "deliver"); err != nil {
+		var err error
+		if receipt, err = perform(); err != nil {
 			return err
-		}
-		var transportErr error
-		receipt, transportErr, err = r.finishRPC(initialForkOp, e, nil)
-		if err != nil {
-			return err
-		}
-		if transportErr != nil {
-			return transportErr
 		}
 	}
 	if receipt.Error != nil {
 		return receipt.Error
 	}
 	return json.Unmarshal(receipt.Answer, dst)
+}
+
+// localForkReceipt commits the receipt of an initial fork the runner performed itself.
+func (r *runner) localForkReceipt(answer json.RawMessage, forkErr error) (receiptRecord, error) {
+	receipt := receiptRecord{Op: initialForkOp, Generation: r.s.Generation, Status: "completed", Answer: answer}
+	if forkErr != nil {
+		receipt.Answer = nil
+		receipt.Status = "error"
+		receipt.Error = &rpcError{Code: -32000, Message: r.c.secret.text(forkErr.Error())}
+		if r.ctx.Err() != nil {
+			receipt.Status = "uncertain"
+		}
+	}
+	return receipt, r.commitReceipt(receipt)
 }

@@ -13,8 +13,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/djylb/timeshim"
 )
 
 type hostReply struct {
@@ -22,6 +20,7 @@ type hostReply struct {
 	name      string
 	sampledAt time.Time
 	r         reply
+	nodeFacts bool
 }
 
 func listingJobID(row fields) string {
@@ -99,54 +98,32 @@ type lsSnapshot struct {
 	Jobs []fields  `json:"jobs"`
 }
 
-func lsCachePath(host string) (string, error) {
-	home, err := controllerCacheRoot()
-	if err != nil {
-		return "", err
-	}
-	path, err := jobPath(filepath.Join(home, "ls"), host)
-	if err != nil {
-		return "", err
-	}
-	return path + ".json", nil
-}
-
 var errInvalidLSSnapshot = errors.New("invalid listing snapshot")
 
-func loadLSSnapshot(path string) (lsSnapshot, error) {
-	var snapshot lsSnapshot
-	data, err := readSharedFile(path)
-	if err != nil {
-		return snapshot, err
-	}
-	if err := decodeRows(data, &snapshot); err != nil {
-		return snapshot, fmt.Errorf("%w: %w", errInvalidLSSnapshot, err)
-	}
-	if snapshot.AsOf.IsZero() || snapshot.Jobs == nil || slices.ContainsFunc(snapshot.Jobs, func(row fields) bool { return row == nil }) {
-		return snapshot, errInvalidLSSnapshot
-	}
-	return snapshot, nil
+func (s lsSnapshot) valid() bool {
+	return !s.AsOf.IsZero() && s.Jobs != nil && !slices.ContainsFunc(s.Jobs, func(row fields) bool { return row == nil })
 }
 
-func saveLSSnapshot(ctx context.Context, path string, snapshot lsSnapshot) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
+func loadLSSnapshot(h endpoint, host string) (lsSnapshot, error) {
+	snapshot := loadHostObservation(h, host).Listing
+	if snapshot == nil {
+		return lsSnapshot{}, os.ErrNotExist
 	}
-	lock, err := lockUntil(ctx, path+".lock")
-	if err != nil {
-		return err
+	if !snapshot.valid() {
+		return lsSnapshot{}, errInvalidLSSnapshot
 	}
-	defer closeBestEffort(lock)
-	current, err := loadLSSnapshot(path)
-	switch {
-	case err == nil:
-		if !snapshot.AsOf.After(current.AsOf) {
-			return nil
+	return *snapshot, nil
+}
+
+func saveLSSnapshot(ctx context.Context, h endpoint, host string, snapshot lsSnapshot) error {
+	if !snapshot.valid() {
+		return errInvalidLSSnapshot
+	}
+	return updateHostObservation(ctx, h, host, func(observation *hostObservation) {
+		if current := observation.Listing; current == nil || !current.valid() || snapshot.AsOf.After(current.AsOf) {
+			observation.Listing = &snapshot
 		}
-	case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errInvalidLSSnapshot):
-		return err
-	}
-	return writeJSON(path, snapshot)
+	})
 }
 
 func activeListState(state any) bool {
@@ -228,7 +205,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						args = append(args, chatProject)
 					}
 				}
+				asOf := observationTime(ctx)
 				r, e := h.call(ctx, 30*time.Second, args...)
+				nodeFacts := op == "doctor" && e == nil && r.code == 0
 				if op == "doctor" && e == nil && r.code == missingNodeBinary && h.SSH != "" {
 					var f fields
 					f, e = preinstallDoctor(ctx, h)
@@ -237,11 +216,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						r.code = 0
 					}
 				}
-				v := hostReply{name: name, r: r, e: e}
-				if op == "ls" && e == nil && r.code == 0 {
-					v.sampledAt = timeshim.Or(contextClock(ctx)).Now().UTC()
-				}
-				ch <- v
+				ch <- hostReply{name: name, r: r, e: e, sampledAt: asOf, nodeFacts: nodeFacts}
 			}()
 		}
 		results := map[string]hostReply{}
@@ -294,6 +269,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					delete(obj, "channel_tips")
 				}
 				if op == "doctor" {
+					if v.nodeFacts {
+						saveHostFacts(ctx, hs[name], name, v.r.data, v.sampledAt)
+					}
 					addRecentTransport(name, obj)
 				}
 				if op == "doctor" && unsupportedMaster.Load() {
@@ -304,15 +282,13 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 			}
 			var rows []fields
 			var asOf string
-			path, cacheErr := lsCachePath(name)
+			var cacheErr error
 			if nodeFailed {
+				var snapshot lsSnapshot
+				snapshot, cacheErr = loadLSSnapshot(hs[name], name)
 				if cacheErr == nil {
-					var snapshot lsSnapshot
-					snapshot, cacheErr = loadLSSnapshot(path)
-					if cacheErr == nil {
-						rows = snapshot.Jobs
-						asOf = snapshot.AsOf.Format(time.RFC3339Nano)
-					}
+					rows = snapshot.Jobs
+					asOf = snapshot.AsOf.Format(time.RFC3339Nano)
 				}
 				if asOf != "" {
 					diagnosticf("%s: unreachable (last successful observation: %s; %v)\n", name, asOf, reports[name]["error"])
@@ -323,12 +299,10 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				if e := decodeRows(v.r.data, &rows); e != nil {
 					return e
 				}
-				if cacheErr == nil {
-					cacheErr = saveLSSnapshot(ctx, path, lsSnapshot{
-						AsOf: v.sampledAt,
-						Jobs: rows,
-					})
-				}
+				cacheErr = saveLSSnapshot(ctx, hs[name], name, lsSnapshot{
+					AsOf: v.sampledAt,
+					Jobs: rows,
+				})
 			}
 			if cacheErr != nil && (!nodeFailed || !errors.Is(cacheErr, os.ErrNotExist)) {
 				diagnosticf("%s: ls cache: %v\n", name, cacheErr)

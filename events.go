@@ -979,8 +979,8 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 			}
 		}()
 	}
-	if r.claude != nil {
-		return r.startClaude(input, id)
+	if r.turns != nil {
+		return r.turns.start(r, input, id)
 	}
 	p := fields{"threadId": r.s.Thread, "clientUserMessageId": id, "input": input}
 	if steer {

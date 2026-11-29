@@ -247,7 +247,13 @@ func TestCredentialProfilesCommandCLI(t *testing.T) {
 	if !strings.Contains(events, `"method":"env_file/loaded","params":{"keys":["AUTH_VALUE","CODEX_HOME"]}`) {
 		t.Fatal(events)
 	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CX_FIXTURE_CODEX", binary)
 	writeCredentialFixture(t, filepath.Join(f.home, "codex"), `#!/bin/sh
+if [ "$1" = app-server ]; then exec "$CX_FIXTURE_CODEX" "$@"; fi
 case "${CODEX_HOME##*/}" in
 first-account) echo 'Logged in'; exit 0;;
 *) echo 'Not logged in'; exit 1;;
@@ -365,6 +371,7 @@ func TestCredentialProfilesClaudeCLI(t *testing.T) {
 set -eu
 test "${CLAUDE_CONFIG_DIR##*/}" = claude-home
 test "$AUTH_VALUE" = "$CX_FIXTURE_AUTH"
+if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
 read -r input
 printf '%s\n' "$AUTH_VALUE" >&2
 printf '{"type":"result","session_id":"fixture-session","result":"%s"}\n' "$AUTH_VALUE"

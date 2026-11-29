@@ -70,12 +70,14 @@ func emptyFacts() fields {
 	}
 	return f
 }
-func hostFacts(ctx context.Context, root string) fields {
+func hostFacts(ctx context.Context, root string, allProfiles ...bool) fields {
 	ctx, cancel := context.WithTimeout(ctx, hostFactsTimeout)
 	defer cancel()
 	probes := []func() fields{
 		func() fields { return fields{"os_version": stringOrNil(osVersion(ctx))} },
-		func() fields { return fields{"engines": engineFacts(ctx, nil, true)} },
+		func() fields {
+			return hostEngineFacts(ctx, root, factSelection{AllProfiles: len(allProfiles) > 0 && allProfiles[0]}, true)
+		},
 		func() fields { return fields{"version_managers": managerDirs()} },
 		func() fields { return platformFacts(ctx, root) },
 	}
@@ -85,12 +87,8 @@ func hostFacts(ctx context.Context, root string) fields {
 	}
 	f := emptyFacts()
 	for range probes {
-		select {
-		case values := <-results:
-			maps.Copy(f, values)
-		case <-ctx.Done():
-			return f
-		}
+		// Probe contexts bound work; join their managed cleanup before the node exits.
+		maps.Copy(f, <-results)
 	}
 	return f
 }
@@ -293,6 +291,14 @@ func fingerprint(ctx context.Context, dir string) (string, error) {
 
 func hostInfoCLI(ctx context.Context, op string, fs *flag.FlagSet, root *string, args []string) error {
 	dir := ""
+	selection := factSelection{UseDefault: true}
+	var base bool
+	if op == "facts" {
+		fs.StringVar(&selection.Engine, "engine", "", "probe only this engine in the selected account")
+		fs.StringVar(&selection.Profile, "profile", "", "execution profile (defaults to the node default)")
+		fs.BoolVar(&selection.EnginesOnly, "engines-only", false, "probe only execution-account engine facts")
+		fs.BoolVar(&base, "base", false, "select the recorded empty execution profile")
+	}
 	if op == "notes" {
 		if len(args) == 0 || args[0] != "fingerprint" {
 			return errors.New("expected notes fingerprint --dir DIR")
@@ -309,6 +315,18 @@ func hostInfoCLI(ctx context.Context, op string, fs *flag.FlagSet, root *string,
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if op == "facts" {
+		if selection.Engine != "" || selection.Profile != "" || selection.EnginesOnly || base {
+			if selection.Engine != "" {
+				if _, err := lookupEngine(selection.Engine); err != nil {
+					return err
+				}
+			}
+			if base && selection.Profile != "" {
+				return errors.New("--base and --profile are mutually exclusive")
+			}
+			selection.EnginesOnly, selection.UseDefault = true, !base
+			return json.NewEncoder(os.Stdout).Encode(hostEngineFacts(ctx, *root, selection, false))
+		}
 		f := hostFacts(ctx, *root)
 		if host, err := readHostConfig(*root); err == nil {
 			addDiskStatus(f, *root, host)

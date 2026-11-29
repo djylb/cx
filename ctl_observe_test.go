@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -38,45 +39,28 @@ func TestControllerListCachedHost(t *testing.T) {
 	ctx = clockContext(ctx, clock)
 	run := func(want ctlExit, args ...string) string {
 		t.Helper()
-		out, err := os.CreateTemp(t.TempDir(), "stdout")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer closeBestEffort(out)
-		prior := os.Stdout
-		os.Stdout = out
-		defer func() { os.Stdout = prior }()
-		err = controller(ctx, append([]string{"ls"}, args...))
-		if (want == 0 && err != nil) || (want != 0 && !errors.Is(err, want)) {
-			t.Fatalf("ls %v: %v, want exit %d", args, err, want)
-		}
-		b, err := os.ReadFile(out.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
+		return observationCLIOutput(t, ctx, want, append([]string{"ls"}, args...)...)
 	}
 	live := run(0, "--json", "--project", "p")
 	if !strings.Contains(live, "selected") || strings.Contains(live, "other-") || strings.Contains(live, "stale") {
 		t.Fatalf("live: %s", live)
 	}
 
-	cache := filepath.Join(f.home, "ls", "local.json") // CX_HOME is the fixture home
+	cache, err := hostObservationPath("local")
+	if err != nil {
+		t.Fatal(err)
+	}
 	before, err := os.ReadFile(cache)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Point the local node at a file so its rows request fails.
-	config := filepath.Join(f.home, ".config", "cx", "hosts.toml")
-	if err = os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+	// Keep the destination identity, but make its existing state unavailable.
+	offline := stateRoot + "-offline"
+	if err = os.Rename(stateRoot, offline); err != nil {
 		t.Fatal(err)
 	}
-	blocked := filepath.Join(f.home, "blocked-state")
-	if err = os.WriteFile(blocked, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(config, []byte("[hosts.local]\nstate = "+strconv.Quote(blocked)+"\n"), 0600); err != nil {
+	if err = os.WriteFile(stateRoot, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	clock.Advance(time.Hour)
@@ -104,40 +88,289 @@ func TestControllerListCachedHost(t *testing.T) {
 		t.Fatalf("corrupt cache produced rows: %s", got)
 	}
 
-	if err = os.Remove(config); err != nil {
+	if err = os.Remove(stateRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(offline, stateRoot); err != nil {
 		t.Fatal(err)
 	}
 	recovered := run(0, "--json", "--project", "p")
 	if recovered != live {
 		t.Fatalf("recovered: %s; initial: %s", recovered, live)
 	}
-	var refreshed struct {
-		AsOf time.Time `json:"as_of"`
-	}
+	var refreshed hostObservation
 	data, err := os.ReadFile(cache)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := decodeRows(data, &refreshed); err != nil || !refreshed.AsOf.Equal(clock.Now()) {
+	if err := decodeRows(data, &refreshed); err != nil || refreshed.Listing == nil || !refreshed.Listing.AsOf.Equal(clock.Now()) {
 		t.Fatalf("refreshed snapshot: %s (%v)", data, err)
 	}
 }
 
 func TestLSSnapshotKeepsNewerSample(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "host.json")
+	t.Setenv("CX_HOME", t.TempDir())
+	h := endpoint{SSH: "fixture"}
 	newer := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 	for _, snapshot := range []lsSnapshot{
 		{AsOf: newer, Jobs: []fields{{"status": "done"}}},
 		{AsOf: newer.Add(-time.Second), Jobs: []fields{{"status": "running"}}},
+		{AsOf: newer, Jobs: []fields{{"status": "queued"}}},
 	} {
-		if err := saveLSSnapshot(t.Context(), path, snapshot); err != nil {
+		if err := saveLSSnapshot(t.Context(), h, "worker", snapshot); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := loadLSSnapshot(path)
-	if err != nil || !got.AsOf.Equal(newer) || got.Jobs[0]["status"] != "done" {
+	got, err := loadLSSnapshot(h, "worker")
+	if err != nil || !got.AsOf.Equal(newer) || len(got.Jobs) != 1 || got.Jobs[0]["status"] != "done" {
 		t.Fatalf("cached snapshot: %+v (%v)", got, err)
 	}
+}
+
+func TestControllerListRejectsChangedEndpointCache(t *testing.T) {
+	f := newControllerFixture(t)
+	if err := writeFixtureStatus(filepath.Join(f.home, "state", "p", "old-host"), status{
+		Project: "p", Job: "old-host", Session: "fixture", State: "done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out := cliOutput(t, 0, nil, f.cx, "ls", "--json"); !strings.Contains(string(out), "old-host") {
+		t.Fatalf("live listing: %s", out)
+	}
+	blocked := filepath.Join(f.home, "different-state")
+	snapWriteTest(t, blocked, "")
+	snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), "[hosts.local]\nstate = "+strconv.Quote(blocked)+"\n")
+	if out := cliOutput(t, 1, nil, f.cx, "ls", "--json"); len(out) != 0 {
+		t.Fatalf("changed destination reused old rows: %s", out)
+	}
+}
+
+func TestControllerRouteDiscoveryBindsListingEndpoint(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(changed), func(t *testing.T) {
+			f := newControllerFixture(t)
+			config := filepath.Join(f.home, ".config", "cx", "hosts.toml")
+			snapWriteTest(t, config, "[hosts.worker]\nssh = \"original\"\nplatform = \"linux/amd64\"\n")
+			calls := filepath.Join(f.home, "remote-called")
+			writeCredentialFixture(t, filepath.Join(f.home, "ssh"), "#!/bin/sh\n: > "+shellQuote(calls)+"\nexit 1\n", 0700)
+			t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+			hs, err := loadEndpoints()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = saveLSSnapshot(t.Context(), hs["worker"], "worker", lsSnapshot{
+				AsOf: time.Now().UTC(),
+				Jobs: []fields{{"project": "p", "job": "discovered", "session": "fixture", "status": "done"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if changed {
+				snapWriteTest(t, config, "[hosts.worker]\nssh = \"replacement\"\nplatform = \"linux/amd64\"\n")
+			}
+			wantExit := 1
+			if changed {
+				wantExit = 0
+			}
+			out := cliOutput(t, wantExit, nil, f.cx, "ls", "p/discovered", "--json")
+			path, err := routePath("p/discovered")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed {
+				if len(out) != 0 {
+					t.Fatalf("route discovery reused changed destination: %s", out)
+				}
+				if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("changed destination cached a discovered route: %v", err)
+				}
+			} else {
+				var row fields
+				if err = decodeRows(out, &row); err != nil || row["host"] != "worker" || row["stale"] != true {
+					t.Fatalf("same destination lost its offline route: %s (%v)", out, err)
+				}
+				var host string
+				if err = readJSON(path, &host); err != nil || host != "worker" {
+					t.Fatalf("discovered route: %q (%v)", host, err)
+				}
+			}
+			if _, err = os.Stat(calls); err != nil {
+				t.Fatalf("offline node fixture was not queried: %v", err)
+			}
+		})
+	}
+}
+
+func TestLSSnapshotSharesHostObservation(t *testing.T) {
+	t.Setenv("CX_HOME", t.TempDir())
+	h := endpoint{SSH: "fixture"}
+	stamp := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
+	facts := []byte(`{"default_profile":"","engines":{"codex":{"path":"/fixture/codex","login_status":"logged_in"}}}`)
+	saveHostFacts(t.Context(), h, "worker", facts, stamp)
+	if err := saveLSSnapshot(t.Context(), h, "worker", lsSnapshot{
+		AsOf: stamp, Jobs: []fields{{"tokens": json.Number("9007199254740993")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := loadHostObservation(h, "worker")
+	fact, ok := first.Facts[observationKey("", "codex")]
+	if !ok || !fact.AsOf.Equal(stamp) || first.Listing == nil {
+		t.Fatalf("listing replaced facts: %+v", first)
+	}
+	saveHostFacts(t.Context(), h, "worker", facts, stamp.Add(time.Second))
+	got, err := loadLSSnapshot(h, "worker")
+	if err != nil || len(got.Jobs) != 1 || got.Jobs[0]["tokens"] != json.Number("9007199254740993") {
+		t.Fatalf("facts update lost listing precision: %+v (%v)", got, err)
+	}
+}
+
+func TestLSSnapshotRejectsInvalidSamples(t *testing.T) {
+	t.Setenv("CX_HOME", t.TempDir())
+	h := endpoint{SSH: "fixture"}
+	stamp := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
+	for _, invalid := range []lsSnapshot{
+		{Jobs: []fields{}},
+		{AsOf: stamp},
+		{AsOf: stamp, Jobs: []fields{nil}},
+	} {
+		if err := saveLSSnapshot(t.Context(), h, "worker", invalid); !errors.Is(err, errInvalidLSSnapshot) {
+			t.Fatalf("saved invalid listing %+v: %v", invalid, err)
+		}
+		if err := updateHostObservation(t.Context(), h, "worker", func(observation *hostObservation) {
+			observation.Listing = &invalid
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadLSSnapshot(h, "worker"); !errors.Is(err, errInvalidLSSnapshot) {
+			t.Fatalf("loaded invalid listing %+v: %v", invalid, err)
+		}
+		// Even a newer malformed cache must not prevent a valid empty observation.
+		if err := saveLSSnapshot(t.Context(), h, "worker", lsSnapshot{AsOf: stamp.Add(-time.Second), Jobs: []fields{}}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := loadLSSnapshot(h, "worker"); err != nil || len(got.Jobs) != 0 {
+			t.Fatalf("empty listing did not replace invalid cache: %+v (%v)", got, err)
+		}
+	}
+}
+
+func TestDoctorPreinstallDoesNotCacheFacts(t *testing.T) {
+	f := newControllerFixture(t)
+	snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), "[hosts.worker]\nssh = \"fixture\"\nplatform = \"linux/amd64\"\n")
+	writeCredentialFixture(t, filepath.Join(f.home, "ssh"), `#!/bin/sh
+case "$*" in
+  *"sh -s -- "*)
+    printf 'root\t/fixture/state\nengine\tcodex\t\t\n'
+    exit 0
+    ;;
+esac
+exit 127
+`, 0700)
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	hs, err := loadEndpoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := hostObservationPath("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seeded := range []bool{false, true} {
+		var before []byte
+		if seeded {
+			saveHostFacts(t.Context(), hs["worker"], "worker", []byte(`{"default_profile":"","engines":{"codex":{"path":"/fixture/codex","login_status":"logged_in"}}}`), time.Now().Add(-time.Minute))
+			before, err = os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := cliOutput(t, 0, nil, f.cx, "doctor", "worker", "--json")
+		var reports map[string]fields
+		if err = decodeRows(out, &reports); err != nil ||
+			reports["worker"]["node_available"] != false || reports["worker"]["state_root"] != "/fixture/state" ||
+			reports["worker"]["engines"] == nil {
+			t.Fatalf("preinstall diagnostics missing: %s (%v)", out, err)
+		}
+		after, readErr := os.ReadFile(path)
+		if seeded {
+			if readErr != nil || string(after) != string(before) {
+				t.Fatalf("preinstall doctor replaced node facts: %s (%v)", after, readErr)
+			}
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			t.Fatalf("preinstall doctor created facts: %s (%v)", after, readErr)
+		}
+	}
+}
+
+func TestHostObservationSamplesBeforeNodeCall(t *testing.T) {
+	for _, op := range []string{"doctor", "ls"} {
+		t.Run(op, func(t *testing.T) {
+			f := newControllerFixture(t)
+			snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), "[hosts.worker]\nssh = \"fixture\"\nplatform = \"linux/amd64\"\n")
+			started, release := filepath.Join(f.home, "started"), filepath.Join(f.home, "release")
+			response := `{"default_profile":"","engines":{"codex":{"path":"/fixture/codex","login_status":"logged_in"}}}`
+			if op == "ls" {
+				response = `[{"project":"p","job":"sample","session":"fixture","status":"done"}]`
+			}
+			script := "#!/bin/sh\nprintf 'cx-wire: ready\\n' >&2\n: > " + shellQuote(started) + "\n" +
+				"while ! test -e " + shellQuote(release) + "; do sleep 0.01; done\nprintf '%s\\n' " + shellQuote(response) + "\n"
+			writeCredentialFixture(t, filepath.Join(f.home, "ssh"), script, 0700)
+			t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("CX_HOSTS", "worker")
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			stamp := time.Date(2026, 11, 28, 4, 0, 0, 123, time.UTC)
+			clock := timeshim.NewFake(stamp)
+			ctx = clockContext(ctx, clock)
+			advanced := make(chan error, 1)
+			go func() {
+				err := awaitFixtureFile(ctx, started)
+				if err == nil {
+					clock.Advance(5 * time.Second)
+					err = os.WriteFile(release, nil, 0600)
+				}
+				advanced <- err
+			}()
+			observationCLIOutput(t, ctx, 0, op, "--json")
+			if err := <-advanced; err != nil {
+				t.Fatal(err)
+			}
+			hs, err := loadEndpoints()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cached := loadHostObservation(hs["worker"], "worker")
+			var asOf time.Time
+			if op == "doctor" {
+				asOf = cached.Facts[observationKey("", "codex")].AsOf
+			} else if op == "ls" && cached.Listing != nil {
+				asOf = cached.Listing.AsOf
+			}
+			if !asOf.Equal(stamp) || clock.Now().Equal(stamp) {
+				t.Fatalf("%s sampled at %s, want call start %s (returned at %s)", op, asOf, stamp, clock.Now())
+			}
+		})
+	}
+}
+
+func observationCLIOutput(t *testing.T, ctx context.Context, want ctlExit, args ...string) string {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeBestEffort(out)
+	prior := os.Stdout
+	os.Stdout = out
+	defer func() { os.Stdout = prior }()
+	err = controller(ctx, args)
+	if (want == 0 && err != nil) || (want != 0 && !errors.Is(err, want)) {
+		t.Fatalf("%v: %v, want exit %d", args, err, want)
+	}
+	b, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestListIsolatesApplyLogErrors(t *testing.T) {

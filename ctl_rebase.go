@@ -87,11 +87,15 @@ func ctlRebase(ctx context.Context, h endpoint, host, id string, o ctlOptions) e
 		return err
 	}
 	defer closeBestEffort(lease)
+	if req.Child != "" && (req.Submitted || lease == nil) {
+		fmt.Println(req.Child)
+		return nil
+	}
+	next := req
+	if req.Child == "" {
+		next = rebaseRequest{SourceRun: target.RunID, Refresh: req.Refresh, Text: o.dir, Session: o.session, Host: o.host, Profile: o.profile, ModuleOverride: o.moduleOverride}
+	}
 	if req.Child != "" {
-		if req.Submitted || lease == nil {
-			fmt.Println(req.Child)
-			return nil
-		}
 		if o.moduleOverride != "" && req.ModuleOverride != o.moduleOverride {
 			req.ModuleOverride = o.moduleOverride
 			if err = writeJSON(slot, req); err != nil {
@@ -99,7 +103,7 @@ func ctlRebase(ctx context.Context, h endpoint, host, id string, o ctlOptions) e
 			}
 		}
 	} else {
-		req = rebaseRequest{SourceRun: target.RunID, Refresh: req.Refresh, Text: o.dir, Session: o.session, Host: o.host, Profile: o.profile, ModuleOverride: o.moduleOverride}
+		req = next
 		if err = writeJSON(slot, req); err != nil {
 			return err
 		}

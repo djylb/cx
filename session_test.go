@@ -93,7 +93,8 @@ func TestNewSubmissionRequiresSession(t *testing.T) {
 	cliOutput(t, 0, nil, f.cx, withFlags(run, "--no-session")...)
 	cliOutput(t, 0, nil, f.cx, "wait", "local:p/run", "--timeout", "10s")
 
-	claude := "#!/bin/sh\nset -eu\n" + assertJobSession + `read -r input
+	claude := "#!/bin/sh\nset -eu\n" + `if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
+` + assertJobSession + `read -r input
 printf '%s\n' '{"type":"result","session_id":"fixture","result":"STATUS: DONE"}'
 `
 	if err := os.WriteFile(filepath.Join(f.home, "claude"), []byte(claude), 0700); err != nil {

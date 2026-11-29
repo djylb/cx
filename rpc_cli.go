@@ -32,8 +32,8 @@ func (o *options) flags(fs *flag.FlagSet, op string) {
 		name string
 		ops  string
 	}{
-		{&o.opID, "op-id", "rpc review compact undo settings mcp threads history usage limits models reply say"},
-		{&o.params, "params", "rpc mcp threads history limits usage models"},
+		{&o.opID, "op-id", "rpc review compact undo settings mcp threads history usage limits reply say"},
+		{&o.params, "params", "rpc mcp threads history limits usage"},
 		{&o.request, "request", "reply say"}, {&o.result, "result", "reply"}, {&o.rpcErr, "error", "reply"}, {&o.answers, "answers", "say"},
 		{&o.target, "target", "review"}, {&o.delivery, "delivery", "review"}, {&o.before, "before", "undo"}, {&o.scope, "scope", "settings"}, {&o.model, "model", "settings"}, {&o.effort, "effort", "settings"},
 		{&o.method, "method", "events"}, {&o.thread, "thread", "events plan diff history"}, {&o.turn, "turn", "events plan diff history"}, {&o.since, "since", "events plan diff"},
@@ -104,7 +104,6 @@ var aliases = map[string]string{
 	"review":         "review/start",
 	"limits":         "account/rateLimits/read",
 	"usage":          "account/usage/read",
-	"models":         "model/list",
 	"threads":        "thread/list",
 	"history":        "thread/read",
 	"mcp list":       "mcpServerStatus/list",

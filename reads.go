@@ -308,3 +308,27 @@ func readOperands(words []string) []string {
 	}
 	return slices.DeleteFunc(paths, func(name string) bool { return name == "-" || strings.ContainsAny(name, "*?[") })
 }
+
+// opencodeReadPaths maps a completed OpenCode tool call to the paths it read and the
+// directory relative paths resolve from.
+func opencodeReadPaths(tool string, raw json.RawMessage) (toolRead, string) {
+	var input struct {
+		Command string `json:"command"`
+		Path    string `json:"path"`
+		Workdir string `json:"workdir"`
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return toolRead{}, ""
+	}
+	switch tool {
+	case "read", "grep", "glob":
+		return toolRead{[]string{input.Path}, "structured"}, ""
+	case "shell":
+		if runtime.GOOS == "windows" {
+			return toolRead{}, "" // The shell is not identified on Windows.
+		}
+		return toolRead{commandReadPaths(input.Command, false), "parsed"}, input.Workdir
+	default:
+		return toolRead{}, ""
+	}
+}

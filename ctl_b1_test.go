@@ -102,6 +102,9 @@ func newControllerFixture(t *testing.T) controllerFixture {
 	for k, v := range map[string]string{"HOME": dir, "CXRUN_STATE": state, "CX_HOME": dir, "CX_PROJECT": "p", "CX_HOSTS": "local", "CXRUN_BIN": filepath.Join(dir, "cxrun"), "PYTHONDONTWRITEBYTECODE": "1", "GORACE": "atexit_sleep_ms=1", "CX_CHAT_LOCAL_ROOT": ""} {
 		t.Setenv(k, v)
 	}
+	for _, engine := range engines {
+		t.Setenv(engine.homeEnv, filepath.Join(dir, engine.name+"-account"))
+	}
 	joinFixtureWorkers(t, dir)
 	return controllerFixture{dir, filepath.Join(dir, "cx"), py}
 }

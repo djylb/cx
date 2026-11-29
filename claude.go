@@ -6,18 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"time"
-
-	"github.com/djylb/timeshim"
 )
 
 type claudeEvent struct {
@@ -66,45 +60,12 @@ type claudeRateLimit struct {
 	Status      string   `json:"status"`
 }
 
-// tokenCounts is the engine-neutral token usage shape stored in status.usage.
-type tokenCounts struct {
-	TotalTokens       int64 `json:"totalTokens"`
-	InputTokens       int64 `json:"inputTokens"`
-	CachedInputTokens int64 `json:"cachedInputTokens"`
-	OutputTokens      int64 `json:"outputTokens"`
-}
-
-func (u claudeUsage) counts() tokenCounts {
-	in := u.Input + u.CacheCreation + u.CacheRead
-	return tokenCounts{TotalTokens: in + u.Output, InputTokens: in, CachedInputTokens: u.CacheRead, OutputTokens: u.Output}
-}
-
-// addUsage records one Claude turn as last and accumulates it into the previous total.
-func addUsage(previous json.RawMessage, turn tokenCounts) (json.RawMessage, error) {
-	var u struct{ Total tokenCounts }
-	if len(previous) > 0 {
-		_ = json.Unmarshal(previous, &u)
-	}
-	t := u.Total
-	t.TotalTokens += turn.TotalTokens
-	t.InputTokens += turn.InputTokens
-	t.CachedInputTokens += turn.CachedInputTokens
-	t.OutputTokens += turn.OutputTokens
-	return json.Marshal(fields{"total": t, "last": turn})
-}
-
 // claudeRateLimited recognises a usage or rate limit failure in a Claude result.
 func claudeRateLimited(e claudeEvent) bool {
 	if e.APIStatus != nil && *e.APIStatus == 429 {
 		return true
 	}
-	text := strings.ToLower(e.Result)
-	for _, marker := range []string{"usage limit", "rate limit", "limit reached", "limit will reset", "resets at", "out of extra usage"} {
-		if strings.Contains(text, marker) {
-			return true
-		}
-	}
-	return false
+	return rateLimitMessage(e.Result)
 }
 
 func (l claudeRateLimit) snapshot() rateLimitSnapshot {
@@ -120,133 +81,6 @@ func (l claudeRateLimit) snapshot() rateLimitSnapshot {
 		s.Primary = &rateLimitReading{ResetsAt: l.ResetsAt, UsedPercent: int(math.Round(pct))}
 	}
 	return s
-}
-
-type claudeFrame struct {
-	err   error
-	event claudeEvent
-	end   bool
-}
-
-// The exit grace applies only to a blocked pipe read. Decoding can spend
-// arbitrary time waiting for the runner to consume already buffered events.
-type claudeOutput struct {
-	file    *os.File
-	timer   timeshim.Timer
-	clock   timeshim.Clock
-	grace   time.Duration
-	mu      sync.Mutex
-	reading bool
-	exited  bool
-	expired bool
-}
-
-func (p *claudeOutput) arm() {
-	var timer timeshim.Timer
-	timer = timeshim.Or(p.clock).AfterFunc(p.grace, func() {
-		p.mu.Lock()
-		current := p.timer == timer && p.reading
-		if current {
-			p.timer = nil
-			p.expired = true
-		}
-		p.mu.Unlock()
-		if current {
-			closeBestEffort(p.file)
-		}
-	})
-	p.timer = timer
-}
-
-func (p *claudeOutput) childExited() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.exited = true
-	if p.reading {
-		p.arm()
-	}
-}
-
-func (p *claudeOutput) Read(buf []byte) (int, error) {
-	p.mu.Lock()
-	if p.expired {
-		p.mu.Unlock()
-		return 0, io.EOF
-	}
-	p.reading = true
-	if p.exited {
-		p.arm()
-	}
-	p.mu.Unlock()
-	n, err := p.file.Read(buf)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.reading = false
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
-	}
-	if p.expired && errors.Is(err, os.ErrClosed) {
-		err = io.EOF
-	}
-	return n, err
-}
-
-func decodeClaudeOutput(reader io.Reader, send func(claudeFrame) bool) error {
-	dec := json.NewDecoder(reader)
-	for {
-		var ev claudeEvent
-		if err := dec.Decode(&ev); err != nil {
-			return err
-		}
-		if !send(claudeFrame{event: ev}) {
-			return nil
-		}
-	}
-}
-
-type claudeSession struct {
-	readTools   map[string]toolRead
-	cmd         *exec.Cmd
-	stdout      *os.File
-	exited      <-chan struct{}
-	frames      chan claudeFrame
-	stop        chan struct{}
-	done        chan struct{}
-	result      *claudeEvent
-	interrupted bool
-}
-
-func (s *claudeSession) interrupt() {
-	if s.cmd != nil {
-		s.interrupted = true
-		select {
-		case <-s.exited:
-		default:
-			killTree(s.cmd)
-		}
-	}
-}
-
-func (s *claudeSession) join() error {
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-s.done:
-		return nil
-	case <-timer.C:
-		return errReapDeadline
-	}
-}
-
-func (s *claudeSession) shutdown() error {
-	if s.cmd == nil {
-		return nil
-	}
-	s.interrupt()
-	close(s.stop)
-	closeBestEffort(s.stdout)
-	return s.join()
 }
 
 // claudeArgs maps the job's sandbox, network, roots, effort and tools onto Claude CLI flags.
@@ -436,26 +270,33 @@ func claudeURLImage(url string) (fields, error) {
 	return nil, fmt.Errorf("unsupported image URL %q", url)
 }
 
-func (r *runner) startClaude(input any, id string) error {
+// claudeTurns adapts Claude Code's stream-json print mode to the per-turn engine.
+type claudeTurns struct {
+	readTools map[string]toolRead
+	result    *claudeEvent
+}
+
+func (t *claudeTurns) reset() { *t = claudeTurns{} }
+
+func (*claudeTurns) command(r *runner, input any) (*exec.Cmd, []string, error) {
 	data, err := claudeUserMessage(input)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	var roots []string
 	if r.c.Sandbox == "workspace-write" || r.c.Sandbox == dangerFullAccess {
 		roots, err = r.c.writableMemberRoots(r.root)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	var toolConfig string
 	if r.c.JobTools {
 		if toolConfig, err = r.writeClaudeToolConfig(); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	cmd := exec.Command("claude", r.c.claudeArgs(r.s.Thread, toolConfig, roots...)...)
-	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(cmd.Environ(), fmt.Sprintf("MCP_TOOL_TIMEOUT=%d", jobToolTimeout.Milliseconds()))
 	cmd.Dir = r.c.Dir
 	if len(r.c.Own) > 0 {
@@ -463,160 +304,34 @@ func (r *runner) startClaude(input any, id string) error {
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_TMPDIR="+cmd.Dir)
 	}
 	cmd.Stdin = bytes.NewReader(append(data, '\n'))
-	r.c.mark(cmd, r.dir)
-	log, err := openJobFile(filepath.Join(r.dir, "server.stderr.log"), jobFileAppendCreate)
-	if err != nil {
-		return err
-	}
-	stderr, flush := r.c.secret.output(cmd, log)
-	cmd.Stderr = stderr
-	out, outWriter, err := os.Pipe()
-	if err != nil {
-		_ = log.Close()
-		return err
-	}
-	cmd.Stdout = outWriter
-	tree, err := r.c.startCachedCommand(cmd)
-	_ = outWriter.Close()
-	if err != nil {
-		_ = out.Close()
-		_ = log.Close()
-		return err
-	}
-	s := r.claude
-	s.cmd, s.stdout = cmd, out
-	frames := make(chan claudeFrame, 8)
-	stop, done := make(chan struct{}), make(chan struct{})
-	s.frames, s.stop, s.done = frames, stop, done
-	s.interrupted = false
-	s.result = nil
-	output := &claudeOutput{file: out, grace: 2 * time.Second}
-	waited := make(chan error, 1)
-	exited := make(chan struct{})
-	s.exited = exited
-	go func() {
-		waitErr := cmd.Wait()
-		close(exited)
-		output.childExited()
-		waited <- waitErr
-	}()
-	go func() {
-		defer close(done)
-		defer closeBestEffort(out)
-		send := func(f claudeFrame) bool {
-			select {
-			case frames <- f:
-				return true
-			case <-stop:
-				return false
-			}
-		}
-		streamErr := decodeClaudeOutput(output, send)
-		if streamErr != nil && !errors.Is(streamErr, io.EOF) {
-			select {
-			case <-exited:
-			default:
-				killTree(cmd)
-			}
-		}
-		waitErr := <-waited
-		if errors.Is(waitErr, exec.ErrWaitDelay) {
-			waitErr = nil
-		}
-		waitErr = errors.Join(waitErr, tree.cleanup(), flush(), log.Close())
-		if errors.Is(streamErr, io.EOF) {
-			streamErr = nil
-		}
-		send(claudeFrame{end: true, err: errors.Join(streamErr, waitErr)})
-	}()
-	r.s.EnginePID = cmd.Process.Pid
-	turnID := fmt.Sprintf("turn-%d", time.Now().UnixNano())
-	if err = r.localEvent("turn/start", id+" → "+turnID); err != nil {
-		return err
-	}
-	r.liveTurn = turnID
-	return r.begin(turnID)
+	return cmd, nil, nil
 }
-func (r *runner) claudeEvent(method string, params fields) error {
-	params["threadId"] = r.s.Thread
-	params["turnId"] = r.s.Turn
-	raw, err := json.Marshal(fields{"method": method, "params": params})
-	if err != nil {
-		return err
-	}
-	_, err = r.read(frame{raw: raw})
-	return err
+
+func (*claudeTurns) session(e claudeEvent) string { return e.Session }
+
+// Claude has no fork capability, so jobs never ask it to fork.
+func (*claudeTurns) fork(*runner) (string, error) {
+	return "", errors.New("fork not supported by engine claude")
 }
-func (r *runner) consumeClaude(f claudeFrame) error {
-	s := r.claude
-	if f.end {
-		if err := s.join(); err != nil {
-			return err
-		}
-		s.cmd = nil
-		s.frames = nil
-		s.readTools = nil
-		r.s.EnginePID = 0
-		status := "completed"
-		result := ""
-		if s.result != nil {
-			result = s.result.Result
-		}
-		switch {
-		case s.interrupted:
-			status = "interrupted"
-		case f.err != nil || s.result == nil || s.result.Failed:
-			status = "failed"
-			if result == "" {
-				result = fmt.Sprintf("Claude exited without a successful result (%v); see server.stderr.log", f.err)
-			}
-		}
-		t := fields{"id": r.s.Turn, "status": status, "items": []fields{{"type": "agentMessage", "text": result}}}
-		if status == "failed" {
-			failure := fields{"message": result}
-			if s.result != nil && claudeRateLimited(*s.result) {
-				failure["rateLimited"] = true
-			}
-			t["error"] = failure
-		}
-		if s.result != nil && s.result.Usage != nil {
-			usage, err := addUsage(r.s.Usage, s.result.Usage.counts())
-			if err != nil {
-				return err
-			}
-			r.s.Usage = usage
-			r.usageTurn, r.usageGeneration = r.s.Turn, r.s.Generation
-		}
-		return r.claudeEvent("turn/completed", fields{"turn": t})
-	}
-	e := f.event
-	r.s.LastEvent = timeshim.Or(r.clock).Now().UTC()
-	r.s.StallCount = 0
-	r.dirty = true
-	if e.Session != "" && e.Session != r.s.Thread {
-		if r.s.Thread != "" {
-			return errors.New("unexpected session ID from Claude")
-		}
-		r.s.Thread = e.Session
-		if err := r.save(); err != nil {
-			return err
-		}
-	}
+
+func (*claudeTurns) detaches() bool { return false }
+
+func (t *claudeTurns) event(r *runner, e claudeEvent) error {
 	switch e.Type {
 	case "assistant":
 		for _, block := range e.Message.Content {
 			switch block.Type {
 			case "text":
-				if err := r.claudeEvent("item/completed", fields{"item": fields{"type": "agentMessage", "text": block.Text}}); err != nil {
+				if err := r.engineEvent("item/completed", fields{"item": fields{"type": "agentMessage", "text": block.Text}}); err != nil {
 					return err
 				}
 			case "tool_use":
 				read := claudeReadPaths(block.Name, block.Input)
 				if block.ID != "" && len(read.paths) != 0 {
-					if s.readTools == nil {
-						s.readTools = make(map[string]toolRead)
+					if t.readTools == nil {
+						t.readTools = make(map[string]toolRead)
 					}
-					s.readTools[block.ID] = read
+					t.readTools[block.ID] = read
 				}
 				if err := r.localEvent("claude/tool", r.c.secret.text(block.Name)); err != nil {
 					return err
@@ -627,14 +342,14 @@ func (r *runner) consumeClaude(f claudeFrame) error {
 		for _, block := range e.Message.Content {
 			if block.Type == "tool_result" {
 				if !block.IsError {
-					read := s.readTools[block.ToolUseID]
+					read := t.readTools[block.ToolUseID]
 					r.recordReadPaths(r.s.Turn, r.c.Dir, read.paths, read.source)
 				}
-				delete(s.readTools, block.ToolUseID)
+				delete(t.readTools, block.ToolUseID)
 			}
 		}
 	case "result":
-		s.result = &e
+		t.result = &e
 	case "rate_limit_event":
 		if e.RateLimitInfo != nil {
 			r.s.update(e.RateLimitInfo.snapshot())
@@ -642,56 +357,15 @@ func (r *runner) consumeClaude(f claudeFrame) error {
 	}
 	return nil
 }
-func (r *runner) serveClaude() (err error) {
-	s := &claudeSession{}
-	r.claude = s
-	defer func() {
-		err = errors.Join(err, s.shutdown())
-		if runtime.GOOS != "windows" && !r.closing.IsZero() {
-			err = errors.Join(err, r.reclaim())
-		}
-	}()
-	stop := r.startRuntime()
-	defer stop()
-	r.s.Generation++
-	if err := r.recoverRPC(); err != nil {
-		return err
+
+func (t *claudeTurns) outcome(_ *runner, exitErr error) turnOutcome {
+	if t.result == nil {
+		return turnOutcome{failed: true}
 	}
-	if err := r.recoverInbox(turn{}); err != nil {
-		return err
+	o := turnOutcome{text: t.result.Result, failed: exitErr != nil || t.result.Failed, rateLimited: claudeRateLimited(*t.result)}
+	if t.result.Usage != nil {
+		counts := t.result.Usage.counts()
+		o.usage = &counts
 	}
-	if r.active() {
-		if err := r.finish(turn{ID: r.s.Turn, Status: "interrupted"}); err != nil {
-			return err
-		}
-	}
-	if r.s.Finished == 0 {
-		if err := r.input(r.c.Prompt, "initial", false); err != nil {
-			return err
-		}
-	} else {
-		r.releaseSlot()
-		r.deriveState()
-		r.idleSince = timeshim.Or(r.clock).Now()
-		if err := r.save(); err != nil {
-			return err
-		}
-	}
-	tick := time.NewTicker(statePollInterval)
-	defer tick.Stop()
-	for {
-		select {
-		case <-r.ctx.Done():
-			return r.ctx.Err()
-		case f := <-s.frames:
-			if err := r.consumeClaude(f); err != nil {
-				return err
-			}
-		case <-tick.C:
-			done, err := r.pollAgent()
-			if done || err != nil {
-				return err
-			}
-		}
-	}
+	return o
 }

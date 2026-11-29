@@ -75,7 +75,81 @@ func (p hostProfile) accountEnv(root string) []string {
 
 var envRef = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*}`)
 
+// readEnvFile is shared by execution and login probes. Missing files are optional;
+// values and parse errors must never be included in host observations.
+func (p hostProfile) readEnvFile(root string) (map[string]string, error) {
+	if p.EnvFile == "" {
+		return nil, nil
+	}
+	path := stateRelative(root, p.EnvFile)
+	info, err := os.Stat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("env_file is not a regular file")
+	}
+	var data []byte
+	if err == nil {
+		data, err = readSharedFile(path)
+	}
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read env_file: %w", err)
+	}
+	return parseEnvFileWithLookup(string(data), func(name string) string {
+		if name == "PATH" {
+			// Execution expands env_file after installing the shim path. Probes
+			// must use the same base without mutating their controller process.
+			return shimPath(os.Getenv(name))
+		}
+		return os.Getenv(name)
+	})
+}
+
+func (p hostProfile) probeEnv(root string) ([]string, error) {
+	values, err := p.readEnvFile(root)
+	if err != nil {
+		return nil, err
+	}
+	env := make([]string, 0, len(values)+len(p.EngineHomes))
+	for key, value := range values {
+		env = append(env, key+"="+value)
+	}
+	return overrideEnv(env, p.accountEnv(root)), nil
+}
+
+// Engine probes run before loadCredentials has prepared the node process PATH.
+// Reuse its shim ordering for executable lookup as well as child environment:
+// setting cmd.Env alone does not affect exec.Command's lookup.
+func engineExecutable(binary string) (string, error) {
+	current := os.Getenv("PATH")
+	front := strings.TrimSuffix(shimPath(current), current)
+	for _, dir := range filepath.SplitList(front) {
+		if dir == "" {
+			continue
+		}
+		if path, err := exec.LookPath(filepath.Join(dir, binary)); err == nil {
+			return path, nil
+		}
+	}
+	return exec.LookPath(binary)
+}
+
+func engineCommand(binary string, args ...string) *exec.Cmd {
+	path, err := engineExecutable(binary)
+	if err != nil {
+		path = binary // exec.Command retains the normal lookup error on cmd.Err.
+	}
+	cmd := exec.Command(path, args...)
+	cmd.Env = overrideEnv(cmd.Environ(), []string{"PATH=" + shimPath(os.Getenv("PATH"))})
+	return cmd
+}
+
 func parseEnvFile(data string) (map[string]string, error) {
+	return parseEnvFileWithLookup(data, os.Getenv)
+}
+
+func parseEnvFileWithLookup(data string, lookup func(string) string) (map[string]string, error) {
 	env := map[string]string{}
 	for i, line := range strings.Split(data, "\n") {
 		line = strings.TrimSuffix(line, "\r")
@@ -96,7 +170,7 @@ func parseEnvFile(data string) (map[string]string, error) {
 			if v, ok := env[name]; ok {
 				return v
 			}
-			return os.Getenv(name)
+			return lookup(name)
 		})
 	}
 	return env, nil
@@ -120,48 +194,34 @@ func (r *runner) loadCredentials() error {
 		// The runner is a per-job process: program lookup (exec.Command) uses this process's PATH.
 		_ = os.Setenv("PATH", path)
 	}
-	if p.EnvFile != "" {
-		path := stateRelative(root, p.EnvFile)
-		info, err := os.Stat(path)
-		if err == nil && !info.Mode().IsRegular() {
-			return fmt.Errorf("env_file is not a regular file")
+	env, err := p.readEnvFile(root)
+	if err != nil {
+		return err
+	}
+	if env != nil {
+		keys := make([]string, 0, len(env))
+		for key, value := range env {
+			keys = append(keys, key)
+			r.c.localEnv = append(r.c.localEnv, key+"="+value)
 		}
-		var data []byte
-		if err == nil {
-			data, err = readSharedFile(path)
+		slices.Sort(keys)
+		r.c.secret, err = newSecretFilter(env)
+		if err != nil {
+			return err
 		}
-		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("read env_file: %w", err)
+		method, _ := json.Marshal("env_file/loaded")
+		params, _ := json.Marshal(fields{"keys": keys})
+		f, err := openJobFile(filepath.Join(r.dir, "events.jsonl"), jobFileAppend)
+		if err != nil {
+			return err
 		}
-		if err == nil {
-			env, err := parseEnvFile(string(data))
-			if err != nil {
-				return err
-			}
-			keys := make([]string, 0, len(env))
-			for key, value := range env {
-				keys = append(keys, key)
-				r.c.localEnv = append(r.c.localEnv, key+"="+value)
-			}
-			slices.Sort(keys)
-			r.c.secret, err = newSecretFilter(env)
-			if err != nil {
-				return err
-			}
-			method, _ := json.Marshal("env_file/loaded")
-			params, _ := json.Marshal(fields{"keys": keys})
-			f, err := openJobFile(filepath.Join(r.dir, "events.jsonl"), jobFileAppend)
-			if err != nil {
-				return err
-			}
-			err = r.appendEvent(f, map[string]json.RawMessage{"method": method, "params": params})
-			closeErr := f.Close()
-			if err != nil {
-				return err
-			}
-			if closeErr != nil {
-				return closeErr
-			}
+		err = r.appendEvent(f, map[string]json.RawMessage{"method": method, "params": params})
+		closeErr := f.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
 		}
 	}
 	r.c.localEnv = append(r.c.localEnv, p.accountEnv(root)...)

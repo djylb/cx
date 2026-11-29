@@ -58,6 +58,15 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "login":
+			if len(os.Args) == 3 && os.Args[2] == "status" {
+				fmt.Println("Logged in")
+				return
+			}
+			os.Exit(1)
+		case "--version":
+			fmt.Println("fixture-engine")
+			return
 		case "fixture-command":
 			os.Exit(commandFixture(os.Args[2:]))
 		case "_command":
@@ -235,6 +244,8 @@ func fixtureServer() error {
 		result := fields{}
 		switch m.Method {
 		case "initialize":
+		case "account/read":
+			result = fields{"requiresOpenaiAuth": true}
 		case "initialized":
 			continue
 		case "thread/resume":

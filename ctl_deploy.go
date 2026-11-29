@@ -337,9 +337,15 @@ func cacheNode(ctx context.Context, a []string) error {
 func deploy(ctx context.Context, hs endpoints, name string) error {
 	return retryTransfer(ctx, func() error { return deployOnce(ctx, hs, name, false) })
 }
-func deployOnce(ctx context.Context, hs endpoints, name string, setup bool) error {
+func deployOnce(ctx context.Context, hs endpoints, name string, setup bool) (resultErr error) {
 	ctx, stop := context.WithTimeout(ctx, transferLimit)
 	defer stop()
+	invalidate := false
+	defer func() {
+		if resultErr == nil && invalidate {
+			invalidateHostObservation(ctx, hs[name], name)
+		}
+	}()
 	h := hs[name]
 	if h.Via != "" {
 		if err := deployOnce(ctx, hs, h.Via, setup); err != nil {
@@ -393,6 +399,7 @@ func deployOnce(ctx context.Context, hs endpoints, name string, setup bool) erro
 			if !setup {
 				return nil
 			}
+			invalidate = true
 			r, initErr := h.call(ctx, 10*time.Second, "init-host")
 			if initErr != nil {
 				return initErr
@@ -400,6 +407,7 @@ func deployOnce(ctx context.Context, hs endpoints, name string, setup bool) erro
 			return r.output()
 		}
 	}
+	invalidate = true
 	release, e := configRelease(ctx, name, plat)
 	if e != nil {
 		return e

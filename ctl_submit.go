@@ -156,12 +156,12 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 				shown = o.previous
 			}
 			diagnosticf("JOB=%s\n", shown)
-			if continueErr = forgetResult(name, id); continueErr != nil {
-				return continueErr
-			}
 			argv := []string{"continue-job", name, id, prompt, o.profile}
 			address := claimAddress{Host: name, Job: id}
-			r, continueErr := withRestartClaim(ctx, hs, h, address, address, o.moduleOverride, func(info jobClaimInfo) (reply, error) {
+			r, continueErr := withRestartClaim(ctx, hs, h, address, address, o.moduleOverride, "", func(info jobClaimInfo) (reply, error) {
+				if err := forgetResult(name, id); err != nil {
+					return reply{}, err
+				}
 				return h.invoke(ctx, controlCallIdle, false, append(argv, info.wire())...)
 			})
 			if continueErr != nil {
@@ -278,9 +278,7 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 	} else {
 		req.Options = append(req.Options, "--no-network")
 	}
-	if o.hard && o.effort == "" {
-		o.effort = "high"
-	}
+	o.effort = o.effectiveEffort()
 	jobTools := false
 	if !o.command {
 		// Check the engine's capabilities here so an unsupported option fails before any upload.
@@ -300,7 +298,7 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 			}
 		}
 		req.Options = append(req.Options, "--context-warn", fmt.Sprint(settings.ContextWarn))
-		c := config{Effort: o.effort, Network: network, Sandbox: o.sandbox, JobTools: !o.noTools && eng.caps().JobTools}
+		c := config{Effort: o.effort, Model: o.model, Network: network, Sandbox: o.sandbox, Own: o.own, JobTools: !o.noTools && eng.caps().JobTools}
 		if engineErr = c.checkEngineOptions(eng, options{input: o.input, images: o.images}, o.approval != ""); engineErr != nil {
 			return engineErr
 		}
@@ -371,10 +369,23 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 	if o.sandbox != dangerFullAccess && req.Preamble != "" {
 		req.Preamble = strings.TrimRight(req.Preamble, "\n") + "\n" + sandboxNote
 	}
+	var waitEngine func() error
+	if !o.command {
+		var stopEngine func()
+		waitEngine, stopEngine = startEngineCheck(ctx, func(checkCtx context.Context) error {
+			return checkSubmissionEngine(checkCtx, hs, h, host, o.engine, o.profile, o.model, o.effort, o.sandbox, true)
+		})
+		defer stopEngine()
+	}
 	if !o.inplace {
 		req.Snapshot, e = submitSnapshot(ctx, src, o, def)
-		if e != nil {
-			return e
+	}
+	if e != nil {
+		return e // Deferred stopEngine cancels and joins the independent probe.
+	}
+	if waitEngine != nil {
+		if err := waitEngine(); err != nil {
+			return err
 		}
 	}
 	if len(def.Repositories) > 0 {
@@ -500,6 +511,24 @@ func submissionTag(tag, project string) (string, string, error) {
 func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 	if len(o.pos) != 2 || o.command || o.inplace {
 		return errors.New("batch needs HOST DIR and snapshot jobs")
+	}
+	h, err := hs.get(o.pos[0])
+	if err != nil {
+		return err
+	}
+	eng, err := lookupEngine(o.engine)
+	if err != nil {
+		return err
+	}
+	c := config{Model: o.model, Effort: o.effectiveEffort(), Sandbox: o.sandbox, Network: o.network || !o.noNetwork}
+	if c.Sandbox == "" {
+		c.Sandbox = defaultSandbox
+	}
+	if err = c.checkEngineOptions(eng, options{input: o.input, images: o.images}, o.approval != ""); err != nil {
+		return err
+	}
+	if err = checkSubmissionEngine(ctx, hs, h, o.pos[0], eng.name, o.profile, o.model, c.Effort, c.Sandbox, true); err != nil {
+		return err
 	}
 	b, e := os.ReadFile(o.batch)
 	if e != nil {
