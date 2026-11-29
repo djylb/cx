@@ -70,6 +70,8 @@ cx project show demo
 cx run local ./app check prompt.txt --project demo
 ```
 
+Each `--repo` is recorded as given: a linked Git worktree stays a member with its own branch and files, and `--include` can name it by directory name or path. A `--project` name without a definition is only a job namespace; submission notes that it snapshots a single repository.
+
 With no explicit selection, cx can infer the project from the source repository. The job starts in the selected member's repository root with the project layout preserved, so it can access `../library`. With `workspace-write`, one job can update the library and its consumers together. Go workspace discovery adds other referenced repositories to the snapshot.
 
 Submission warns when the job references a repository the project does not mount: a local `replace` target in `go.mod`, a `use` entry in `go.work`, or an absolute path in the prompt that lies in another repository. The job is still submitted; add the repository to the project if the job must change it.

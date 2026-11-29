@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 )
@@ -77,7 +78,11 @@ func readProject(name string) (projectDefinition, error) {
 	return def, e
 }
 
+// undefinedProjects keeps the missing-definition notice to once per project and command.
+var undefinedProjects sync.Map
+
 func resolveProject(ctx context.Context, dir, name string) (string, projectDefinition, error) {
+	explicit := name != ""
 	if name == "" {
 		name = os.Getenv("CX_PROJECT")
 	}
@@ -85,6 +90,9 @@ func resolveProject(ctx context.Context, dir, name string) (string, projectDefin
 		def, e := readProject(name)
 		if os.IsNotExist(e) {
 			e = nil
+			if _, seen := undefinedProjects.LoadOrStore(name, true); explicit && !seen {
+				diagnosticf("cx: notice: project %s has no definition; submitting %s as a single repository (see cx project init)\n", name, dir)
+			}
 		}
 		return name, def, e
 	}
@@ -236,25 +244,20 @@ func ctlProject(ctx context.Context, a []string) error {
 	def := projectDefinition{Host: host}
 	seen := map[string]bool{}
 	for _, repo := range repos {
-		list := probe(ctx, "git", "-C", repo, "worktree", "list", "--porcelain", "-z")
-		row, _, _ := strings.Cut(list, "\x00")
-		primary, ok := strings.CutPrefix(row, "worktree ")
-		if !ok {
+		// A member is the checkout given, so a linked worktree keeps its own branch and files.
+		top, memberErr := projectMemberPath(ctx, repo)
+		if memberErr != nil {
 			return fmt.Errorf("invalid Git checkout: %s", repo)
 		}
-		primary, e = filepath.EvalSymlinks(primary)
-		if e != nil {
-			return e
-		}
-		if seen[primary] {
+		if seen[top] {
 			continue
 		}
-		seen[primary] = true
-		branch := probe(ctx, "git", "-C", primary, "symbolic-ref", "--short", "-q", "HEAD")
+		seen[top] = true
+		branch := probe(ctx, "git", "-C", top, "symbolic-ref", "--short", "-q", "HEAD")
 		if branch == "" {
-			return fmt.Errorf("primary checkout needs an integration branch: %s", primary)
+			return fmt.Errorf("project checkout needs an integration branch (detached HEAD): %s", top)
 		}
-		def.Repositories = append(def.Repositories, projectRepository{Path: primary, Branch: branch, Visibility: "private"})
+		def.Repositories = append(def.Repositories, projectRepository{Path: top, Branch: branch, Visibility: "private"})
 	}
 	for _, include := range includes {
 		if e = addProjectInclude(ctx, def.Repositories, include); e != nil {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -116,6 +117,30 @@ func TestProjectSnapshotCLI(t *testing.T) {
 		if !bytes.Contains(show, []byte(`"`+pattern+`"`)) {
 			t.Fatalf("project show omitted %q: %s", pattern, show)
 		}
+	}
+	// A linked worktree is a member in its own right: its path and branch are kept and
+	// --include can name it.
+	linked := filepath.Join(f.home, "dependency-linked")
+	cliOutput(t, 0, nil, "git", "-C", dep, "worktree", "add", "-q", "-b", "linked", linked)
+	snapWriteTest(t, filepath.Join(linked, "input.local"), "linked\n")
+	cliOutput(t, 0, nil, f.cx, "project", "init", "linked", "--repo", linked, "--include", "dependency-linked:input.local")
+	var linkedDef struct {
+		Repositories []struct {
+			Path    string
+			Branch  string `json:"integration_branch"`
+			Include []string
+		}
+	}
+	if err := json.Unmarshal(cliOutput(t, 0, nil, f.cx, "project", "show", "linked"), &linkedDef); err != nil {
+		t.Fatal(err)
+	}
+	physical, _ := filepath.EvalSymlinks(linked)
+	if len(linkedDef.Repositories) != 1 || linkedDef.Repositories[0].Path != physical ||
+		linkedDef.Repositories[0].Branch != "linked" || !slices.Equal(linkedDef.Repositories[0].Include, []string{"input.local"}) {
+		t.Fatalf("linked worktree member: %+v", linkedDef.Repositories)
+	}
+	if _, diag := cliStreams(t, 0, nil, f.cx, "snapshot", src, "--project", "undefined"); !strings.Contains(diag, "project undefined has no definition") {
+		t.Fatalf("undefined project notice missing: %s", diag)
 	}
 	input := filepath.Join(src, "subdir")
 	freeze := func(args ...string) SnapshotID {
