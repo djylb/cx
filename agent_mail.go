@@ -12,6 +12,11 @@ import (
 )
 
 const agentAsk = "agent_ask"
+
+// agentAskReply reports an answer to a job-tool ask. cx delivers it itself, so it needs no
+// engine RPC.
+func (e envelope) agentAskReply() bool { return e.Kind == "reply" && e.Method == agentAsk }
+
 const outboxSeenKind = "outbox_seen"
 const outboxRequestKind = "outbox_request"
 

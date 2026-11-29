@@ -169,7 +169,7 @@ const detachedReview = "cxrun/reviewDetached"
 var errRPCUncertain = errors.New("RPC outcome uncertain")
 
 func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.RawMessage, error) {
-	if !r.c.driver().capabilities().RPC {
+	if !r.c.driver().capabilities().RPC && !e.agentAskReply() {
 		return nil, fmt.Errorf("engine RPC not supported by engine %s", r.c.Engine)
 	}
 	// An installed node can publish to a runner that survived an upgrade.

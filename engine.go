@@ -41,6 +41,9 @@ type driver interface {
 	checkInput([]json.RawMessage) error
 	// checkConfig validates engine-specific job settings such as --model and --env.
 	checkConfig(*config) error
+	// unstreamedProgress reports the latest engine activity its event stream does not carry,
+	// such as subagent work, or the zero time when there is none to report.
+	unstreamedProgress(*runner) time.Time
 }
 
 // engineSpec is the authoritative description of one agent engine: its adapter, its
@@ -238,7 +241,7 @@ var commandNeeds = map[string]func(capabilities) bool{
 	"compact": rpcCap, "history": rpcCap, "limits": rpcCap, "mcp": rpcCap,
 	"review": rpcCap, "rpc": rpcCap, "settings": rpcCap, "threads": rpcCap, "undo": rpcCap, "usage": rpcCap,
 	"fork":    func(c capabilities) bool { return c.Fork },
-	"approve": approvalCap, "deny": approvalCap, "reply": approvalCap, "requests": approvalCap,
+	"approve": approvalCap, "deny": approvalCap, "reply": answerCap, "requests": answerCap,
 	"resume": func(c capabilities) bool { return c.Resume },
 }
 
@@ -263,6 +266,10 @@ func checkJobCapability(dir, op string, need func(capabilities) bool) error {
 
 func rpcCap(c capabilities) bool      { return c.RPC }
 func approvalCap(c capabilities) bool { return c.Approvals }
+
+// answerCap covers listing and answering pending requests: engine approvals and job-tool
+// asks share these commands.
+func answerCap(c capabilities) bool { return c.Approvals || c.JobTools }
 
 func enginesWith(need func(capabilities) bool) []string {
 	var names []string

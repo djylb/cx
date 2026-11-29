@@ -314,8 +314,11 @@ func (u *tokenCounts) add(v tokenCounts) {
 }
 
 type opencodeSession struct {
-	ID     string
-	Time   struct{ Archived *int64 }
+	ID   string
+	Time struct {
+		Archived *int64
+		Updated  int64
+	}
 	Tokens opencodeTokens
 	Cost   float64
 }

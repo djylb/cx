@@ -348,7 +348,7 @@ func (o *options) publish(ctx context.Context, dir string, identity jobIdentity,
 		if engineErr != nil {
 			return engineErr
 		}
-		if !eng.caps().RPC {
+		if !eng.caps().RPC && !e.agentAskReply() {
 			return eng.unsupported("engine RPC")
 		}
 		return nil

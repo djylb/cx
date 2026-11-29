@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 type commandDriver struct{}
@@ -51,6 +52,31 @@ func (opencodeDriver) restartAction() string {
 	return "stop the CLI turn, continue the session with --session"
 }
 func (invalidDriver) restartAction() string { return "" }
+
+func (commandDriver) unstreamedProgress(*runner) time.Time { return time.Time{} }
+func (codexDriver) unstreamedProgress(*runner) time.Time   { return time.Time{} }
+func (claudeDriver) unstreamedProgress(*runner) time.Time  { return time.Time{} }
+func (invalidDriver) unstreamedProgress(*runner) time.Time { return time.Time{} }
+
+// OpenCode streams only the main session: subagent sessions show progress only through their
+// update times in the session tree.
+func (opencodeDriver) unstreamedProgress(r *runner) time.Time {
+	if r.s.Thread == "" {
+		return time.Time{}
+	}
+	sessions, err := r.opencodeSessions(r.s.Thread)
+	if err != nil {
+		return time.Time{}
+	}
+	var latest int64
+	for _, s := range sessions {
+		latest = max(latest, s.Time.Updated)
+	}
+	if latest == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(latest).UTC()
+}
 
 // restart performs stall-recovery step 3. The queued continuation then starts the next turn.
 func (commandDriver) restart(*runner) error    { return nil }

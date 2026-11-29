@@ -40,8 +40,14 @@ func (r *runner) watchdog() error {
 			ref = t
 		}
 	}
-	if timeshim.Or(r.clock).Now().Sub(ref) < limit {
+	now := timeshim.Or(r.clock).Now()
+	if now.Sub(ref) < limit {
 		return nil
+	}
+	// Activity the event stream cannot show, such as subagent work, is progress too.
+	if seen := r.c.driver().unstreamedProgress(r); now.Sub(seen) < limit {
+		r.s.LastEvent, r.s.StallCount = seen, 0
+		return r.save()
 	}
 	r.s.StallCount++
 	var act string

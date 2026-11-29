@@ -372,7 +372,7 @@ if [ "$1" = api ]; then
       echo "{\"data\":{\"id\":\"$sid\",\"cost\":$(awk "BEGIN{print $n*0.25}"),\"tokens\":{\"input\":$((n*10)),\"output\":$((n*5)),\"reasoning\":$((n*1)),\"cache\":{\"read\":$((n*20)),\"write\":$((n*3))}}}}" ;;
     session.list)
       case "$*" in
-        *parentID=ses_main*) echo '{"data":[{"id":"ses_child","cost":1,"tokens":{"input":100,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}],"cursor":{"next":"page2"}}' ;;
+        *parentID=ses_main*) echo '{"data":[{"id":"ses_child","time":{"updated":'"$(cat "$rec/child-updated" 2>/dev/null || echo 0)"'},"cost":1,"tokens":{"input":100,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}],"cursor":{"next":"page2"}}' ;;
         *) echo '{"data":[],"cursor":{"next":null}}' ;;
       esac ;;
     session.fork) echo '{"data":{"id":"ses_fork"}}' ;;
