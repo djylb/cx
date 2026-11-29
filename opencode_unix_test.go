@@ -98,7 +98,8 @@ func TestOpencodeSubagentActivityIsProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.Advance(2 * time.Second)
-	h.await("busy", func(s status) bool { return s.LastEvent.Equal(seen) && s.StallCount == 0 })
+	// A held step can still be in flight and land after the advance, moving LastEvent later.
+	h.await("busy", func(s status) bool { return !s.LastEvent.Before(seen) && s.StallCount == 0 })
 	clock.Advance(2 * time.Second)
 	h.await("busy", func(s status) bool { return s.StallCount == 1 })
 	// The queued stall nudge starts a follow-up turn; let that one finish.
