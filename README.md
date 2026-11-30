@@ -15,7 +15,9 @@ One Go binary provides both the controller (`cx`) and the execution node (`cx no
 
 Paste this into the AI agent you work with:
 
-> Clone https://github.com/djylb/cx and follow `docs/agent-install.md` to install it. Check the prerequisites, ask me which execution hosts and accounts to use, and get my approval before installing system tools. Then read `docs/agent-guide.md` and use cx to dispatch and manage work for me from now on.
+```text
+Clone https://github.com/djylb/cx and follow docs/agent-install.md to install it. Check the prerequisites, ask me which execution hosts and accounts to use, and get my approval before installing system tools. Then read docs/agent-guide.md and use cx to dispatch and manage work for me from now on.
+```
 
 The agent installs cx, sets up the hosts you choose, and from then on delegates work through it.
 

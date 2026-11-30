@@ -15,7 +15,9 @@ cx 是给管理型 AI 代理用的任务调度工具。负责统筹的代理（C
 
 把下面这段话发给你正在用的 AI 代理：
 
-> Clone https://github.com/djylb/cx and follow `docs/agent-install.md` to install it. Check the prerequisites, ask me which execution hosts and accounts to use, and get my approval before installing system tools. Then read `docs/agent-guide.md` and use cx to dispatch and manage work for me from now on.
+```text
+Clone https://github.com/djylb/cx and follow docs/agent-install.md to install it. Check the prerequisites, ask me which execution hosts and accounts to use, and get my approval before installing system tools. Then read docs/agent-guide.md and use cx to dispatch and manage work for me from now on.
+```
 
 代理会安装 cx、配置你选择的主机，之后就通过它分派和管理工作。
 
