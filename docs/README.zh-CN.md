@@ -2,30 +2,68 @@
 
 [English](../README.md)
 
-cx 是给管理型 AI 代理用的任务调度工具。负责统筹的代理（Claude Code、Codex，或任何能执行 shell 的代理）用 cx 把任务交给本机或 SSH 主机上的工作代理和命令，跟进进度、回答它们的提问，并收回报告、Git 补丁和产物。使用者不需要学它的命令：管理代理会自己读本仓库的文档并操作它。
+**让你常用的 AI 在多台机器上分派和跟进开发任务。**
 
-- 引擎：Codex、Claude Code、OpenCode，或普通命令和脚本。
-- 主机：本机和任意 SSH 主机（Linux、macOS、Windows）。
-- 隔离：作业在仓库快照上工作，改动以补丁形式带回，由你决定是否应用。
-- 协同：后台作业、一个等待覆盖所有作业、追加回合、代理之间的提问、模块认领、用量和费用统计。
+你在原来的 AI 对话里提出需求，例如实现改动、运行测试或审查代码。AI 通过终端工具操作 cx，把作业派到你配置的机器上，并在同一个对话里汇报结果。
 
-同一个 Go 二进制同时提供控制端（`cx`）和执行节点（`cx node`）。
+[快速上手](#快速上手) · [架构](#架构) · [作业流程](#作业流程) · [文档](#文档)
 
-## 使用
+## 快速上手
 
-把下面这段话发给你正在用的 AI 代理：
+**把这段话发给能在你的开发环境中执行 shell 命令的 AI。**
 
 ```text
-Clone https://github.com/djylb/cx and follow docs/agent-install.md to install it. Check the prerequisites, ask me which execution hosts and accounts to use, and get my approval before installing system tools. Then read docs/agent-guide.md and use cx to dispatch and manage work for me from now on.
+请帮我从 https://github.com/djylb/cx 配置 cx。
+阅读 docs/agent-install.md 和 docs/agent-guide.md。
+先问我在哪台主机、用哪个账户执行。安装系统工具前先征得我的同意。
+跑一个测试作业验证配置，然后用 cx 管理我在这个对话里交办的任务。
 ```
 
-代理会安装 cx、配置你选择的主机，之后就通过它分派和管理工作。
+配置完成后，可以先试一次只读审查。
+
+> 请用 cx 派一个工作代理审查我当前未提交的改动。只读审查，把发现的问题汇总到这个对话里。
+
+## 架构
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    user(["你 · 开发需求"])
+    manager["能调用终端工具的 GUI AI<br/>Codex Desktop · Claude Desktop · Cursor"]
+    cx["cx · 分布式作业运行时<br/>任务派发 · 消息通信 · 作业状态 · 源码快照 · 验收检查"]
+    mac["macOS<br/>Claude Code"]
+    linux["Linux<br/>Codex"]
+    win["Windows<br/>OpenCode"]
+
+    user --> manager
+    manager -->|"通过工具调用 cx CLI"| cx
+    cx --> mac
+    cx --> linux
+    cx --> win
+
+    classDef runtime fill:#0f514c,stroke:#21a69a,color:#fff,stroke-width:2px;
+    class cx runtime;
+```
+
+图里的 AI 应用和引擎搭配是示例。在控制端所在机器上执行时，cx 启动节点进程。远端节点通过 SSH 调用。节点可以运行代理、普通命令和脚本。
+
+## 作业流程
+
+1. **派发。** AI 选择执行主机。快照作业在独立工作区运行，可以带上一个或多个仓库的未提交改动。
+2. **跟进。** AI 等待各主机的作业事件、回答提问或追加指令。统筹 AI 关闭后，已启动的作业仍可在节点运行。
+3. **交付。** AI 收取报告、产物、补丁及验收结果（如有），审查补丁后再应用到源工作区。
 
 ## 文档
 
-- [安装](agent-install.md)：前置条件、主机、执行账户。
-- [管理指南](agent-guide.md)：派发、跟进和收取结果。
-- [参考](reference.md)：参数、默认值、引擎能力和退出码。
+| 指南 | 内容 |
+| --- | --- |
+| [安装](agent-install.md) | 控制端、执行账户、SSH 主机和冒烟检查 |
+| [管理指南](agent-guide.md) | 派发、作业事件、后续回合及补丁交付 |
+| [参考](reference.md) | 主机和项目配置、引擎能力及退出码 |
 
 ## 许可证
 
