@@ -216,7 +216,7 @@ Login probes reuse the execution account's environment-file loader, engine-home 
 
 OpenCode engine-wide login is advisory: access belongs to the model/provider, and free models need no credential connection. A fresh matching catalogue can establish model availability; absent catalogues leave provider readiness unknown. Codex `logged_out` is confirmed against app-server `account/read.requiresOpenaiAuth`, so non-OpenAI providers that do not require that login are not falsely blocked. Unknown authentication requirements remain unknown. These observations do not guarantee model-service availability or quota.
 
-Read-only/workspace-write model queries use the same isolated OpenCode configuration as sandbox jobs. Danger-full-access queries include account-global providers/plugins. A catalogue from one configuration mode is never used to reject or approve a model in the other.
+Model queries use the OpenCode configuration of a job with the same sandbox: read-only queries an isolated configuration; workspace-write and danger-full-access include the account's providers and plugins. A catalogue from one configuration mode is never used for the other.
 
 ## Deadlines
 

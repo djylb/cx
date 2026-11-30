@@ -39,7 +39,7 @@ cx models local --profile NAME --sandbox danger-full-access --json
 
 `models` takes a configured **host**, without a job. It uses the node's default execution profile unless `--profile NAME` selects another one. Codex supplies `model/list`, including hidden models. OpenCode supplies model IDs and variants from one private server: its own `models` command waits for discovery, then the API reads the same server's catalogue. Claude Code reports installation/login with `status: unsupported` and `models: null`. Unknown values stay `null`; cx does not maintain its own model or effort list.
 
-`--sandbox` defaults to `workspace-write`, matching new jobs. Read-only and workspace-write queries use the same isolated OpenCode configuration as jobs; danger-full-access queries use account configuration and plugins. JSON identifies the actual `profile`, the `config_mode` (`isolated` or `global`), and `engines`. A catalogue is only used for submissions with the matching account and configuration mode.
+`--sandbox` defaults to `workspace-write`, matching new jobs. Queries use the OpenCode configuration a job of that sandbox uses: read-only queries an isolated configuration, workspace-write and danger-full-access use the account's configuration and plugins. JSON identifies the actual `profile`, the `config_mode` (`isolated` or `global`), and `engines`. A catalogue is only used for submissions with the matching account and configuration mode.
 
 After local argument validation, cx checks the destination's engine facts alongside snapshot preparation and joins the check before upload. A missing engine or confirmed required login stops submission and lists ready alternatives from cached observations of configured hosts. A cached denial is rechecked on the target before refusal. Unavailable facts produce a notice and allow submission. Active agents receiving input keep using their running engine; refused restarts preserve collected-result references.
 
@@ -136,6 +136,7 @@ A new cursor starts from the current state, so jobs that finished before it exis
 
 - `cxrun_send` posts a message to the parent, a `PROJECT/JOB`, or a `#CHANNEL`. Read a job's outgoing messages and ask IDs with `cx outbox JOB`, or follow them with `cx tail JOB --messages --cursor manager`.
 - `cxrun_ask` sends a question to the parent. Use `cx say JOB --request ask-N TEXT` to answer it. A blocking ask returns the answer in the tool call, subject to its timeout. A non-blocking ask returns immediately with its request ID and the answer enters the job inbox. It may arrive later or never. Keep working on what you can and check `cxrun_inbox` when the answer would help.
+- Submit with `--no-tools` to leave these tools out, for example for a self-contained review that should not stop to ask anything. Then tell the agent in the prompt to decide open points itself and list them in its report.
 - `cxrun_inbox` consumes queued messages during a running turn. It returns a mapping from message IDs to text, with `text` and `in_reply_to` fields for answers sent with `--request`. A message consumed by the tool is delivered once. The runner can also deliver pending messages directly, either as steering where supported or as input for the next turn.
 
 ## Share memory and progress
@@ -164,6 +165,22 @@ Use `cx doctor HOST --json` to see the controller’s recent disconnects and rec
 - Collect a batch of similar jobs together once all of them have finished.
 - After cx is updated on a host, a job that was already running keeps its old runner: further turns, including `agent --continue` and `say`, run on that process. `cx ls` marks such jobs with `runner_outdated` ("runner predates installed cx"). Run `cx close JOB` and then `cx resume JOB` to move one to the installed cx; its thread and workspace are kept.
 - A job waits for an admission slot, earlier queued jobs, and the host load check. Submit with `--now` to start at once, or run `cx admit JOB` for a job that is already queued. Both ignore the slot limit, the queue order and the load check; the disk minimum still applies. Use them for urgent or short work, since they add load beyond the configured slots.
+
+## Troubleshoot
+
+| Symptom | Cause and action |
+| --- | --- |
+| Submission or `wait` exits 13, or the job shows `queued` | Admission is blocked; read `queue_reason`. A disk below the node's minimum is the common case: free space on that host (`cx hosts HOST` shows free bytes). For urgent short work use `--now` or `cx admit JOB`; the disk minimum still applies. |
+| Status `running (pinned cache over budget)` | Information only: the shared Go caches this job uses exceed the node's cache budget. The job is unaffected. |
+| `privileged` after the status | The job runs with `--sandbox danger-full-access`. |
+| `runner_outdated` | The job still runs the cx that was installed when it started. `cx close JOB`, then `cx resume JOB`. |
+| No events for a long time | The stall watchdog acts after `--stall` (10 minutes) without engine progress: it queues or steers a nudge, then interrupts and continues, then restarts the engine, then stops with `stalled`. Activity the engine does not stream, such as OpenCode subagents, counts as progress. Check `cx ls JOB --brief` and `cx tail JOB` before intervening. |
+| `turn N not sealed yet` from `cx result` | The turn is still running. Wait for its completion event instead of polling. |
+| `unknown host` inside a job | Jobs cannot dispatch to other hosts; the manager dispatches cross-host steps. |
+| Repeated `waiting_input` with no question you can answer | List requests with `cx requests JOB` and answer with `cx say JOB --request ID TEXT`; for an ask in `cx outbox JOB`, use its `ask-N` ID. |
+| `cx result` exits 44 | Collection failed or the result is unavailable; the message is on stderr. Retry after checking `cx doctor HOST`. |
+
+Project definitions are kept in `~/.config/cx/projects/NAME.toml`. Remove definitions created for one-off work when it is finished, so later submissions do not have to disambiguate between projects that mount the same repository.
 
 ## Work while the manager is away
 
