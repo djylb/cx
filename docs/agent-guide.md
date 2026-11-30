@@ -116,6 +116,16 @@ It watches every job this session dispatched, on every host, and returns one JSO
 1. Handle the event: `cx show JOB` for the report, `cx result JOB` to collect it, `cx say JOB TEXT` to continue. A `say` starts a new turn when the agent is idle and resumes an ended job with a saved thread and an available workspace before delivering the message. The brief phase `completed` identifies a `done` job that `say` cannot resume. Its completion arrives as a new event. Use `cx say JOB @FILE` for long messages that exceed the local command-line limit.
 2. Start the same command again. It resumes from its saved cursor. On exit 124, start it again.
 
+Read both `event` and `status` from the JSON line, even when the wait command exits nonzero.
+
+| What you receive | What to do |
+| --- | --- |
+| `event: question`, `status: waiting_input` (exit 6) | For a question at the end of a turn, use `next` to fetch the report for that turn. Reply with `cx say JOB TEXT` once you have the answer. |
+| `event: completion` | A turn has finished. If its status is still `waiting_input`, leave the question pending. The same turn can emit both a question and a completion with distinct event IDs. |
+| `event: terminal` | Check the status and exit code for the job's final outcome. A successful command job reports `done` with code 0. |
+
+Rearm the same session and cursor after each event. Use `event_id` to recognize retries. The AI host must surface the background command's output to the managing session for it to act on an event.
+
 A new cursor starts from the current state, so jobs that finished before it existed are not reported: when you first start watching (or switch cursors), check `cx ls --brief` once, or add `--from-start` to replay retained events. Narrow the watch with `--project P`, `--host H`, or `--job HOST:PROJECT/JOB`. Each flag is repeatable. A job must match every filter supplied. Changing `--job` values keeps the same session cursor. Cursors are kept per session, so watchers of different sessions never share events. A disconnected host is retried on its own while the others keep being watched. Do not poll `cx status` in a loop, wait on each job separately, or use `cx result --wait` to watch jobs.
 
 **Sessions.** Jobs belong to the session that dispatched them, detected from `CX_SESSION`, then Claude Code, Codex and OpenCode session variables. Where none is set, dispatching and `wait --any` stop with exit 2: set `CX_SESSION`, pass `--session NAME`, or dispatch with `--no-session` on purpose. `cx adopt JOB [--session NAME]` moves an existing job into a session. Agents dispatching their own jobs get `CX_SESSION=HOST:PROJECT/JOB`.
