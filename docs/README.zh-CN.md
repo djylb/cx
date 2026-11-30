@@ -2,56 +2,28 @@
 
 [English](../README.md)
 
-cx 将 Codex、Claude Code、命令和脚本派发到本机或已配置的 SSH 主机。作业在后台运行，管理 AI 或用户可以跟踪进度、补充指令，并回收报告、Git 补丁和交付物。控制端（`cx`）和执行端（`cx node`）使用同一个 Go 二进制。
+cx 是给管理型 AI 代理用的任务调度工具。负责统筹的代理（Claude Code、Codex，或任何能执行 shell 的代理）用 cx 把任务交给本机或 SSH 主机上的工作代理和命令，跟进进度、回答它们的提问，并收回报告、Git 补丁和产物。使用者不需要学它的命令：管理代理会自己读本仓库的文档并操作它。
 
-## 安装
+- 引擎：Codex、Claude Code、OpenCode，或普通命令和脚本。
+- 主机：本机和任意 SSH 主机（Linux、macOS、Windows）。
+- 隔离：作业在仓库快照上工作，改动以补丁形式带回，由你决定是否应用。
+- 协同：后台作业、一个等待覆盖所有作业、追加回合、代理之间的提问、模块认领、用量和费用统计。
 
-源码构建需要 Go 1.26 或更高版本。Git 快照和补丁需要 Git，控制端执行三方合并需要 Git 2.38 或更高版本。远端执行需要支持非交互认证和 SFTP 的 OpenSSH。Windows 执行端需要登录会话内的 psmux。代理作业需要在执行端准备所选引擎的 CLI 和凭据。
+同一个 Go 二进制同时提供控制端（`cx`）和执行节点（`cx node`）。
 
-阅读[安装指南](agent-install.md)，也可以把以下提示词交给管理 AI。
+## 使用
 
-> 克隆 https://github.com/djylb/cx，按 `docs/agent-install.md` 操作。检查依赖，问我使用哪些执行主机和账号，安装系统工具前征得我的同意。完成冒烟检查后，按 `docs/agent-guide.md` 演示如何派发作业。
+把下面这段话发给你正在用的 AI 代理：
 
-## 运行本机作业
+> Clone https://github.com/djylb/cx and follow `docs/agent-install.md` to install it. Check the prerequisites, ask me which execution hosts and accounts to use, and get my approval before installing system tools. Then read `docs/agent-guide.md` and use cx to dispatch and manage work for me from now on.
 
-将 `cx` 加入 PATH 后，在 POSIX shell 中运行以下命令。此示例无需 SSH 或模型凭据。
+代理会安装 cx、配置你选择的主机，之后就通过它分派和管理工作。
 
-```sh
-cx setup local
-job=$(cx exec local --project demo --queue-timeout 10s --timeout 5s -- git --version)
-cx wait "$job" --timeout 20s
-cx result "$job" --log --wait
-cx clean "$job"
-```
+## 文档
 
-代理作业需要已登录的 Codex CLI。以下临时 Git 工作区可用于检查和应用代理生成的补丁。
-
-```sh
-work=$(mktemp -d)
-cd "$work"
-git init -q
-printf 'Demo\n' > README.md
-git add README.md
-git -c user.name='Demo Author' -c user.email=demo@example.invalid commit -qm 'Initialize demo'
-prompt=$(mktemp)
-printf '%s\n' 'Add one sentence to README.md and leave the change uncommitted.' > "$prompt"
-job=$(cx run local . demo/edit "$prompt" --queue-timeout 10s --turn-timeout 15s)
-cx wait "$job" --timeout 20s
-cx show "$job"
-```
-
-等待超时后，可继续等待同一个作业。一轮完成后，先审查补丁，确认接受后再应用，最后关闭并清理作业。
-
-```sh
-cx patch "$job" --full
-cx apply "$job"
-cx close "$job"
-cx clean "$job"
-```
-
-## 查找命令
-
-运行 `cx --help` 和 `cx COMMAND --help`。[管理指南](agent-guide.md)介绍派发、跟进和回收流程，[参考文档](reference.md)列出默认值、主机配置、引擎能力和退出码。
+- [安装](agent-install.md)：前置条件、主机、执行账户。
+- [管理指南](agent-guide.md)：派发、跟进和收取结果。
+- [参考](reference.md)：参数、默认值、引擎能力和退出码。
 
 ## 许可证
 
