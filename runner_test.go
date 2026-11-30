@@ -207,6 +207,10 @@ func fixtureServer() error {
 	if wantPrompt == "" {
 		wantPrompt = "task"
 	}
+	// cx spells out the context directory in the text it writes.
+	if dir := os.Getenv("CX_CONTEXT"); dir != "" {
+		wantPrompt = strings.ReplaceAll(wantPrompt, "$CX_CONTEXT", dir)
+	}
 	wantSandbox := os.Getenv("FIXSANDBOX")
 	if wantSandbox == "" {
 		wantSandbox = "workspace-write"

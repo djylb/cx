@@ -62,11 +62,13 @@ func modelsCLI(ctx context.Context, fs *flag.FlagSet, root *string, args []strin
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
+// modelConfigMode mirrors the job configuration: only read-only jobs isolate OpenCode from
+// the account's configuration.
 func modelConfigMode(sandbox string) string {
-	if sandbox == dangerFullAccess {
-		return "global"
+	if sandbox == "read-only" {
+		return "isolated"
 	}
-	return "isolated"
+	return "global"
 }
 
 func checkModelSandbox(sandbox string) error {

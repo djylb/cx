@@ -908,7 +908,7 @@ func (r *runner) connectThread() error {
 
 func (r *runner) input(text, id string, steer bool) error {
 	if id == "initial" {
-		parts := slices.DeleteFunc([]string{r.c.Preamble, r.moduleNote, text}, func(s string) bool { return s == "" })
+		parts := slices.DeleteFunc([]string{r.contextPaths(r.c.Preamble), r.contextPaths(r.moduleNote), text}, func(s string) bool { return s == "" })
 		text = strings.Join(parts, "\n\n")
 		if r.c.Input != nil {
 			items := r.c.Input
@@ -955,7 +955,7 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 		return errQueuedClose
 	}
 	if !steer && r.refreshModuleNote != "" {
-		part := fields{"type": "text", "text": r.refreshModuleNote}
+		part := fields{"type": "text", "text": r.contextPaths(r.refreshModuleNote)}
 		switch items := input.(type) {
 		case []fields:
 			input = append([]fields{part}, items...)
@@ -1088,4 +1088,17 @@ func appendProgress(dir, kind, detail string) {
 	if fi, err := f.Stat(); err == nil {
 		_, _ = fmt.Fprintf(f, "%d\t%s\t%s\t%s\n", fi.Size()+1, time.Now().UTC().Format(time.RFC3339Nano), kind, brief(detail))
 	}
+}
+
+// contextPaths spells out $CX_CONTEXT in text cx wrote, since some engines' file tools take
+// literal paths and do not expand environment variables.
+func (r *runner) contextPaths(text string) string {
+	dir := r.c.Env["CX_CONTEXT"]
+	if dir == "" {
+		dir = os.Getenv("CX_CONTEXT")
+	}
+	if dir == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, "$CX_CONTEXT", dir)
 }

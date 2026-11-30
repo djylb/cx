@@ -466,7 +466,7 @@ func TestModelsCLIHostRouting(t *testing.T) {
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Host != "local" || got.ConfigMode != "isolated" || got.Profile != "" ||
+	if got.Host != "local" || got.ConfigMode != "global" || got.Profile != "" ||
 		len(got.Engines) != len(engines) || got.Engines["claude"].Status != "unsupported" ||
 		got.Engines["claude"].Models != nil || len(got.Engines["codex"].Models) != 2 {
 		t.Fatalf("bad host response: %s", out)
@@ -665,13 +665,12 @@ func TestModelsCLIProfileIsolationAndStableLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var firstDir string
 	for _, tc := range []struct {
 		profile, sandbox, wantProfile, wantMode string
 	}{
-		{"", "", "first", "isolated"},
+		{"", "", "first", "global"},
 		{"", "read-only", "first", "isolated"},
-		{"second", defaultSandbox, "second", "isolated"},
+		{"second", defaultSandbox, "second", "global"},
 		{"second", dangerFullAccess, "second", "global"},
 	} {
 		args := []string{"models", "local", "--engine", "opencode", "--json"}
@@ -715,12 +714,6 @@ func TestModelsCLIProfileIsolationAndStableLocation(t *testing.T) {
 			if env["OPENCODE_CONFIG"] != nil || env["OPENCODE_CONFIG_DIR"] == nil ||
 				*env["OPENCODE_CONFIG_DIR"] != filepath.Join(wantDir, "opencode") {
 				t.Fatalf("query loaded global config in isolated mode: %#v", env)
-			}
-			if tc.wantProfile == "first" {
-				if firstDir != "" && firstDir != *env["PWD"] {
-					t.Fatal("read-only and workspace-write use different locations")
-				}
-				firstDir = *env["PWD"]
 			}
 		}
 	}

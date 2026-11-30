@@ -170,9 +170,9 @@ func TestOpencodeArgsAndConfig(t *testing.T) {
 		}
 		Automations, Snapshots bool
 	}
-	decode := func(c config, roots []string, tools []string) cfg {
+	decode := func(c config, tools []string) cfg {
 		t.Helper()
-		raw, err := c.opencodeConfig("anthropic", roots, tools)
+		raw, err := c.opencodeConfig("anthropic", tools)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,49 +216,36 @@ func TestOpencodeArgsAndConfig(t *testing.T) {
 		}
 		return "allow"
 	}
-	readOnly := decode(config{Sandbox: "read-only"}, nil, nil)
-	for action, want := range map[string]string{"read": "allow", "grep": "allow", "glob": "allow", "subagent": "allow", "edit": "deny",
-		"shell": "deny", "webfetch": "deny", "websearch": "deny", "execute": "deny", "opencode_worktree_create": "deny",
-		"generate_image": "deny", "evil_write": "deny", "question": "deny", "external_directory": "deny"} {
+	readOnly := decode(config{Sandbox: "read-only"}, nil)
+	for action, want := range map[string]string{"read": "allow", "grep": "allow", "glob": "allow", "subagent": "allow",
+		"webfetch": "allow", "external_directory": "allow", "edit": "deny", "shell": "deny", "question": "deny"} {
 		if got := effective(readOnly, action, "x"); got != want {
 			t.Errorf("read-only %s = %s", action, got)
 		}
 	}
-	if policy(readOnly.Policies, "mcp.use", "evil") != "deny" || policy(readOnly.Policies, "provider.use", "openai") != "deny" ||
-		policy(readOnly.Policies, "provider.use", "anthropic") != "allow" || readOnly.Automations || readOnly.Snapshots || len(readOnly.MCP.Servers) != 0 {
+	if policy(readOnly.Policies, "provider.use", "openai") != "deny" || policy(readOnly.Policies, "provider.use", "anthropic") != "allow" ||
+		readOnly.Automations || readOnly.Snapshots || len(readOnly.MCP.Servers) != 0 {
 		t.Fatalf("%+v", readOnly)
 	}
-	root := t.TempDir()
-	write := decode(config{Sandbox: "workspace-write", Network: true, Roots: []string{root}}, []string{"/snap/lib"}, []string{"/bin/cx", "node", "mcp-tools"})
-	for action, want := range map[string]string{"edit": "allow", "shell": "allow", "webfetch": "allow", "websearch": "deny",
-		"cxrun_ask": "allow", "evil_write": "deny", "execute": "deny", "question": "deny"} {
-		if got := effective(write, action, "x"); got != want {
-			t.Errorf("workspace-write %s = %s", action, got)
-		}
-	}
-	if policy(write.Policies, "mcp.use", jobToolServerName) != "allow" || policy(write.Policies, "mcp.use", "evil") != "deny" ||
-		effective(write, "external_directory", "/elsewhere/x") != "deny" || effective(write, "external_directory", "/snap/lib/x") != "allow" ||
-		effective(write, "external_directory", filepath.ToSlash(root)+"/x") != "allow" {
-		t.Fatalf("%+v", write)
-	}
-	// Agent rules appended after the job's rules cannot re-enable what policies deny.
-	loosened := write
-	loosened.Permissions = append(slices.Clone(write.Permissions), rule{"*", "*", "allow"})
-	if effective(loosened, "evil_write", "x") != "deny" || effective(loosened, "question", "x") != "deny" {
+	// A later agent rule cannot bring back a tool the policies remove.
+	agent := append(slices.Clone(readOnly.Permissions), rule{"edit", "*", "allow"})
+	if permission(agent, "edit", "x") != "allow" || policy(readOnly.Policies, "tool.use", "edit:x") != "deny" {
 		t.Fatal("policies must hold against later agent rules")
 	}
-	server := write.MCP.Servers[jobToolServerName]
-	if server.Type != "local" || !slices.Equal(server.Command, []string{"/bin/cx", "node", "mcp-tools"}) || server.Timeout.Execution != jobToolTimeout.Milliseconds() {
-		t.Fatalf("%+v", write.MCP)
-	}
-	search := decode(config{Sandbox: "read-only", WebSearch: true}, nil, nil)
-	if effective(search, "webfetch", "x") != "allow" || effective(search, "websearch", "x") != "allow" {
-		t.Fatalf("%+v", search)
-	}
-	danger := decode(config{Sandbox: dangerFullAccess}, nil, nil)
-	if effective(danger, "shell", "x") != "allow" || effective(danger, "execute", "x") != "allow" || policy(danger.Policies, "mcp.use", "evil") != "allow" ||
-		effective(danger, "question", "x") != "deny" {
-		t.Fatalf("%+v", danger)
+	for _, sandbox := range []string{"workspace-write", dangerFullAccess} {
+		c := decode(config{Sandbox: sandbox}, []string{"/bin/cx", "node", "mcp-tools"})
+		for _, action := range []string{"edit", "shell", "external_directory", "webfetch", "cxrun_ask"} {
+			if effective(c, action, "/elsewhere/x") != "allow" {
+				t.Errorf("%s %s denied", sandbox, action)
+			}
+		}
+		if effective(c, "question", "x") != "deny" {
+			t.Errorf("%s allows questions", sandbox)
+		}
+		server := c.MCP.Servers[jobToolServerName]
+		if server.Type != "local" || !slices.Equal(server.Command, []string{"/bin/cx", "node", "mcp-tools"}) || server.Timeout.Execution != jobToolTimeout.Milliseconds() {
+			t.Fatalf("%+v", c.MCP)
+		}
 	}
 }
 
@@ -500,8 +487,9 @@ func TestOpencodeConversation(t *testing.T) {
 	}
 	envs, _ := os.ReadFile(filepath.Join(record, "env"))
 	for _, line := range strings.Split(strings.TrimSpace(string(envs)), "\n") {
-		pwd, configDir, _ := strings.Cut(line, "|")
-		if pwd == filepath.Join(record, "source") || strings.Contains(configDir, "account-config") || !strings.HasSuffix(configDir, string(filepath.Separator)+"opencode") {
+		// Writable jobs keep the account's OpenCode configuration; only PWD must follow the job.
+		pwd, _, _ := strings.Cut(line, "|")
+		if pwd == filepath.Join(record, "source") {
 			t.Fatalf("inherited environment reached OpenCode: %s", envs)
 		}
 	}

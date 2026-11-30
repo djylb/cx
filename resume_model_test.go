@@ -99,7 +99,7 @@ func TestControllerResumeModel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			seedModelCatalogue(t, hs, "local", "", "isolated", engine, []modelInfo{{ID: old}}, observationTime(ctx))
+			seedModelCatalogue(t, hs, "local", "", "global", engine, []modelInfo{{ID: old}}, observationTime(ctx))
 			_, diag := cliStreams(t, 0, nil, f.cx, resumeArgs...)
 			if !strings.Contains(diag, want.Model+`" is not in the cached model list`) {
 				t.Fatalf("expected model notice for %s, got %s", want.Model, diag)

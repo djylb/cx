@@ -107,7 +107,7 @@ func checkModuleFixturePrompt(text string) error {
 	for _, line := range []string{
 		"Declared modules: core, docs.",
 		"Direct dependencies of core: docs.",
-		"$CX_CONTEXT/modules/",
+		filepath.Join(os.Getenv("CX_CONTEXT"), "modules") + string(filepath.Separator),
 		"Context package for docs failed to generate.",
 		"Changeset: release-7",
 	} {

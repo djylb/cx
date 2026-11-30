@@ -128,7 +128,7 @@ func TestSubmissionEnginePreflightCLI(t *testing.T) {
 	now := observationTime(t.Context())
 	seedEngineFacts(t, hs, "target", "opencode", "", "", now)
 	seedEngineFacts(t, hs, "ready", "opencode", "/fixture/opencode", "logged_in", now)
-	seedModelCatalogue(t, hs, "ready", "", "isolated", "opencode", []modelInfo{{ID: "fixture/model"}}, now)
+	seedModelCatalogue(t, hs, "ready", "", "global", "opencode", []modelInfo{{ID: "fixture/model"}}, now)
 	prompt := filepath.Join(f.home, "prompt")
 	writeCredentialFixture(t, prompt, "fixture", 0600)
 	for _, args := range [][]string{
@@ -188,7 +188,7 @@ func TestSubmissionModelPreflightCLI(t *testing.T) {
 	}
 	now := observationTime(t.Context())
 	seedEngineFacts(t, hs, "local", "codex", "/fixture/codex", "logged_in", now)
-	seedModelCatalogue(t, hs, "local", "", "isolated", "codex",
+	seedModelCatalogue(t, hs, "local", "", "global", "codex",
 		[]modelInfo{{ID: "fixture-model", Efforts: []string{"fixture-effort"}}, {ID: "unknown-efforts"}}, now)
 	prompt := filepath.Join(f.home, "prompt")
 	writeCredentialFixture(t, prompt, "fixture", 0600)
@@ -246,7 +246,7 @@ func TestHostObservationsProfilesAndExpiry(t *testing.T) {
 	ctx := clockContext(t.Context(), clock)
 	now := observationTime(ctx)
 	saveHostFacts(ctx, h, "target", []byte(`{"default_profile":"selected","engines":{"codex":{"path":"/private/base","login_status":"logged_in"}},"profiles":{"selected":{"engines":{"codex":{"path":"/private/selected","login_status":"logged_in"}}}}}`), now)
-	seedModelCatalogue(t, hs, "target", "", "isolated", "codex", []modelInfo{{ID: "base"}}, now)
+	seedModelCatalogue(t, hs, "target", "", "global", "codex", []modelInfo{{ID: "base"}}, now)
 	seedModelCatalogue(t, hs, "target", "selected", "isolated", "codex", []modelInfo{{ID: "profile"}}, now)
 	seedModelCatalogue(t, hs, "target", "selected", "global", "codex", []modelInfo{{ID: "global"}}, now)
 	selected, err := submissionFacts(ctx, h, "target", "codex", "", true, false)
@@ -257,7 +257,7 @@ func TestHostObservationsProfilesAndExpiry(t *testing.T) {
 		model, sandbox string
 		notice         bool
 	}{
-		{"profile", defaultSandbox, false}, {"base", defaultSandbox, true},
+		{"profile", "read-only", false}, {"base", "read-only", true},
 		{"global", dangerFullAccess, false}, {"profile", dangerFullAccess, true},
 	} {
 		mode := modelConfigMode(tc.sandbox)

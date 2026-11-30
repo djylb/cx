@@ -115,62 +115,18 @@ func permissionRule(action, resource, effect string) fields {
 // opencodeActions lists the permission actions a sandboxed job may use. OpenCode's write and
 // patch tools check "edit", MCP tools check SERVER_TOOL, and tools outside the list,
 // including Code Mode and its built-in tools, are removed.
-func (c *config) opencodeActions(jobTools bool) []string {
-	actions := []string{"read", "glob", "grep", "skill", "subagent"}
-	if c.Sandbox == "workspace-write" {
-		actions = append(actions, "edit", "shell")
-	}
-	if c.Network || c.WebSearch {
-		actions = append(actions, "webfetch")
-	}
-	if c.WebSearch {
-		actions = append(actions, "websearch")
-	}
-	if jobTools {
-		actions = append(actions, jobToolServerName+"_*")
-	}
-	return actions
-}
-
-// opencodeConfig maps the job onto OpenCode configuration. In read-only and workspace-write
-// the permission rules deny every action, then allow the job's actions, which also removes
-// every other tool from the model's view. Policies repeat the list as tool.use rules, which
-// agent permission rules cannot loosen, and admit only the job's MCP server. In
-// workspace-write, tool paths outside the workspace must lie in a writable root; shell
-// commands keep the account's file and network access, because OpenCode has no OS sandbox.
-// danger-full-access keeps OpenCode's defaults. Questions nobody can answer are denied, and
-// only the job's provider may serve model calls.
-func (c *config) opencodeConfig(provider string, roots []string, toolServer []string) (string, error) {
+// opencodeConfig maps the job onto OpenCode configuration. OpenCode has no OS sandbox, so
+// cx does not emulate one with path rules: jobs get OpenCode's tools with the account's
+// access. read-only removes the edit and shell tools through tool.use policies, which agent
+// permission rules cannot loosen. Questions nobody can answer are denied, and only the
+// job's provider may serve model calls.
+func (c *config) opencodeConfig(provider string, toolServer []string) (string, error) {
 	rules := []fields{permissionRule("question", "*", "deny")}
 	policies := []fields{permissionRule("provider.use", "*", "deny"), permissionRule("provider.use", provider, "allow")}
-	if c.Sandbox != dangerFullAccess {
-		rules = []fields{permissionRule("*", "*", "deny")}
-		policies = append(policies, permissionRule("tool.use", "*", "deny"))
-		for _, action := range c.opencodeActions(len(toolServer) > 0) {
-			rules = append(rules, permissionRule(action, "*", "allow"))
-			policies = append(policies, permissionRule("tool.use", action+":*", "allow"))
-		}
-		policies = append(policies, permissionRule("mcp.use", "*", "deny"))
-		if len(toolServer) > 0 {
-			policies = append(policies, permissionRule("mcp.use", jobToolServerName, "allow"))
-		}
-		if c.Sandbox == "workspace-write" {
-			// The permission rules decide which outside paths a tool may use.
-			policies = append(policies, permissionRule("tool.use", "external_directory:*", "allow"))
-			var seen []string
-			for _, root := range append(roots, c.Roots...) {
-				names := []string{root}
-				if physical, err := filepath.EvalSymlinks(root); err == nil {
-					names = append(names, physical)
-				}
-				for _, name := range names {
-					pattern := strings.TrimSuffix(filepath.ToSlash(name), "/") + "/*"
-					if !slices.Contains(seen, pattern) {
-						seen = append(seen, pattern)
-						rules = append(rules, permissionRule("external_directory", pattern, "allow"))
-					}
-				}
-			}
+	if c.Sandbox == "read-only" {
+		for _, action := range []string{"edit", "shell"} {
+			rules = append(rules, permissionRule(action, "*", "deny"))
+			policies = append(policies, permissionRule("tool.use", action+":*", "deny"))
 		}
 	}
 	cfg := fields{
@@ -198,12 +154,6 @@ func (r *runner) opencodeEnv(dir string, jobTools bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var roots []string
-	if r.c.Sandbox == "workspace-write" {
-		if roots, err = r.c.writableMemberRoots(r.root); err != nil {
-			return nil, err
-		}
-	}
 	var toolServer []string
 	if jobTools {
 		exe, args, toolErr := jobToolServer(r.c, r.root, r.dir)
@@ -212,7 +162,7 @@ func (r *runner) opencodeEnv(dir string, jobTools bool) ([]string, error) {
 		}
 		toolServer = append([]string{exe}, args...)
 	}
-	cfg, err := r.c.opencodeConfig(provider, roots, toolServer)
+	cfg, err := r.c.opencodeConfig(provider, toolServer)
 	if err != nil {
 		return nil, err
 	}
@@ -233,9 +183,11 @@ func opencodeIsolation(dir string) []string {
 	}
 }
 
+// A read-only job reads configuration only from a job-owned directory, so the account's
+// global configuration cannot bring back the tools it removes.
 func opencodeConfigEnv(dir, state, sandbox string) ([]string, error) {
 	control := opencodeIsolation(dir)
-	if sandbox != dangerFullAccess {
+	if sandbox == "read-only" {
 		if err := os.MkdirAll(state, 0700); err != nil {
 			return nil, err
 		}
