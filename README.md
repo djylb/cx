@@ -41,6 +41,7 @@ cx grew out of that work: machines in different places, from the same rack to di
 | **Efficient transfer** | Git-object-level incremental transfer, compression, resumable uploads and downloads, and SSH relays: fast on a local network, dependable across long-distance or unstable links. |
 | **Asynchronous by design** | Jobs keep running on their hosts when the managing AI disconnects; it picks up every event when it returns. |
 | **Reliable delivery** | Incremental Git patches per turn, reports, artifacts and independent acceptance checks. A running job can be refreshed onto a newer baseline with a three-way merge. |
+| **Agent communication** | Direct messages, asynchronous questions, persistent project channels for group discussion, and a decision history. |
 | **AI-directed orchestration** | No fixed agent roles, workflows or central server. Your AI decides how to split, run and review the work. |
 
 cx provides the mechanisms. Your AI decides how to use them.

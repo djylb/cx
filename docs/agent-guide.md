@@ -139,6 +139,29 @@ A new cursor starts from the current state, so jobs that finished before it exis
 - Submit with `--no-tools` to leave these tools out, for example for a self-contained review that should not stop to ask anything. Then tell the agent in the prompt to decide open points itself and list them in its report.
 - `cxrun_inbox` consumes queued messages during a running turn. It returns a mapping from message IDs to text, with `text` and `in_reply_to` fields for answers sent with `--request`. A message consumed by the tool is delivered once. The runner can also deliver pending messages directly, either as steering where supported or as input for the next turn.
 
+## Project channels and group discussion
+
+Channels are shared, persistent message streams for one project. Use them when several agents (or several managers) need the same information: a progress board, proposals and decisions, or a discussion among jobs. Use `cx say` or `cxrun_ask` for one-to-one exchanges. cx provides the channel; how a discussion is organised is up to you.
+
+```sh
+cx chat post review "Plan: split the parser work into two jobs" --type proposal
+cx chat post review @notes.md
+cx chat read review                      # all messages
+cx chat read review --cursor manager     # only messages since this cursor's last read
+cx chat read review --latest             # newest message per author: a status board
+cx chat wait review --mention reviewer   # block until someone writes @reviewer
+cx chat forward linux:p/worker 7 review  # copy a job's outbox message 7 into the channel
+cx wait --any --chat review              # job events and channel messages in one watcher
+```
+
+- **Types.** `--type` is one of `discussion` (default), `report`, `proposal`, `decision` and `escalation`. Readers filter and summarise by type; use `decision` for conclusions that later work depends on.
+- **Authors.** A post records the session (`CX_SESSION`) as author and `CX_ROLE` (default `manager`) as role. Inside a job, the author is that job.
+- **Agents.** Jobs post with `cxrun_send` to `#CHANNEL`; their messages appear in the job outbox. Read them with `cx outbox --any --to '#CHANNEL'`, or copy one into the shared channel with `cx chat forward JOB SEQ CHANNEL` so other agents and managers see it there.
+- **Mentions.** `@NAME` in a message is matched as a whole word; `chat wait --mention NAME` returns when one arrives.
+- **Cursors.** `read` and `wait` accept `--cursor NAME` to remember progress, and `--since N` to start after sequence N. Cursors are independent of the job-event cursor of `cx wait --any`; with `--chat`, that watcher reports channel messages alongside job events.
+- **Storage.** Each project's channels live as a Git history on the default submit host (`<state>/repos/PROJECT-meta.git`), so they survive restarts and can be read back at any time. Every post carries a random token: retrying a post after a lost connection does not duplicate it. On a macOS controller, `decision` posts are also journaled locally in the project's output directory as `decisions.jsonl`.
+- **Overview.** `cx overview` summarises your session's jobs together with the project's channels; add `--all` for every session or `--project P` to pick one.
+
 ## Share memory and progress
 
 - **Memory.** The dispatching controller sends three context layers with every agent job as `$CX_CONTEXT`: shared `~/.config/cx/context/`, project `~/.config/cx/projects/PROJECT/context/` (wins on name clashes) and host `~/.config/cx/hosts/HOST/context/` (as `host/`). Keep each `MEMORY.md` a short index; agents read it first and open linked files only when relevant. Update them whenever a durable rule or host fact is learned. Only the manager edits them; agents and sub-managers send proposals to the parent, and the manager decides what to keep.
@@ -181,6 +204,15 @@ Use `cx doctor HOST --json` to see the controller’s recent disconnects and rec
 | `cx result` exits 44 | Collection failed or the result is unavailable; the message is on stderr. Retry after checking `cx doctor HOST`. |
 
 Project definitions are kept in `~/.config/cx/projects/NAME.toml`. Remove definitions created for one-off work when it is finished, so later submissions do not have to disambiguate between projects that mount the same repository.
+
+## Other commands
+
+- **Event history.** `cx events JOB`, `cx plan JOB` and `cx diff JOB` print the recorded events, plan updates and diff events of a job; `cx tail JOB` follows its log.
+- **Codex-only controls.** For Codex jobs: `cx history JOB` (thread history), `cx threads JOB`, `cx undo JOB --before TURN`, `cx settings JOB --scope turn|thread --model M --effort E`, `cx review JOB --target JSON`, `cx limits JOB` and `cx usage JOB` (account limits and usage), `cx mcp JOB …` and `cx rpc JOB METHOD` for the engine's own MCP and RPC surface. Other engines reject them; see the engine capability table in the [reference](reference.md).
+- **Host settings.** `cx host HOST` prints a node's configuration; `cx host HOST --set NAME=VALUE` changes one setting (see the reference for names).
+- **Baselines.** `cx mirror DIR` (or `--project P`) publishes a snapshot of the source with its Git history and current branch refs to the default submit host, without starting a job, and prints its ID. Reuse it with `--snapshot ID`; later transfers send only what changed.
+- **Local checks.** `cx test ARGS…` runs the program named by `CX_TEST_COMMAND`, and `cx gate DIR ARGS…` runs that directory's `scripts/gate.sh`, passing arguments and exit codes through.
+- **Versions.** `cx version` prints the controller build; `cx setup HOST` installs or upgrades a node.
 
 ## Work while the manager is away
 
