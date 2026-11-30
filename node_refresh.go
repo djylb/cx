@@ -137,6 +137,11 @@ func (r *runner) refreshBeforeTurn() (bool, error) {
 // A question requires fresh instructions from the managing session. Earlier
 // follow-ups were queued before the manager could see the merge outcome.
 func (r *runner) withdrawRefreshInputs() error {
+	lock, err := lockMailbox(r.ctx, mailboxLockPath(r.dir, "inbox"))
+	if err != nil {
+		return err
+	}
+	defer closeBestEffort(lock)
 	if err := r.refreshInbox(); err != nil {
 		return err
 	}

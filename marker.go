@@ -270,11 +270,11 @@ func (r *runner) processInterrupt(record stateRecord) error {
 		return r.ackInbox(record, "withdrawn")
 	}
 	if !r.active() {
-		if targets := r.interruptTargets(record); len(targets) > 0 {
+		if len(r.interruptTargets(record)) > 0 {
 			if err := r.claimInbox(record, "withdraw"); err != nil {
 				return err
 			}
-			return r.withdrawQueued(record, targets)
+			return r.withdrawQueued(record)
 		}
 	} else if err := r.claimInbox(record, "deliver"); err != nil {
 		return err

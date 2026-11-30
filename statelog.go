@@ -1047,29 +1047,18 @@ func lockJobMailboxes(ctx context.Context, job string) (func(), error) {
 // appendJobMailbox binds an operation to its initially observed directory and
 // RunID. Holding the mailbox lock serializes it with terminal publication.
 func appendJobMailbox(ctx context.Context, job, mailbox string, expected *jobIdentity, r stateRecord, prepare func(*stateRecord, stateRecord, status) error) (stateRecord, error) {
-	id, _, _, err := captureJobIdentity(job)
-	if err != nil {
-		return stateRecord{}, err
+	if expected == nil {
+		id, _, _, err := captureJobIdentity(job)
+		if err != nil {
+			return stateRecord{}, err
+		}
+		expected = &id
 	}
-	if expected != nil {
-		id = *expected
-	}
-	lockPath := mailboxLockPath(job, mailbox)
-	lock, err := lockMailbox(ctx, lockPath)
+	lock, s, err := lockJobMailbox(ctx, job, mailbox, *expected)
 	if err != nil {
 		return stateRecord{}, err
 	}
 	defer closeBestEffort(lock)
-	if err = checkJobHandle(lock, lockPath); err != nil {
-		return stateRecord{}, err
-	}
-	s, _, err := loadJobStatus(job)
-	if err != nil {
-		return stateRecord{}, err
-	}
-	if err = id.check(job, s); err != nil {
-		return stateRecord{}, err
-	}
 	return appendSegmented(filepath.Join(job, mailbox), r, func(r *stateRecord, previous stateRecord) error {
 		turnEvent := mailbox == "outbox" && (r.Kind == "acceptance" || r.Kind == "context_warning")
 		if s.final && previous.Seq == 0 && !turnEvent {
@@ -1085,9 +1074,27 @@ func appendJobMailbox(ctx context.Context, job, mailbox string, expected *jobIde
 	})
 }
 
-// Append while holding the corresponding mailbox lock. An immutable hint
-// reserves the candidate position before any frame is written. A hint only
-// denotes a published operation if that position contains its verified frame.
+func lockJobMailbox(ctx context.Context, job, mailbox string, id jobIdentity) (*os.File, status, error) {
+	path := mailboxLockPath(job, mailbox)
+	lock, err := lockMailbox(ctx, path)
+	if err != nil {
+		return nil, status{}, err
+	}
+	if err = checkJobHandle(lock, path); err != nil {
+		closeBestEffort(lock)
+		return nil, status{}, err
+	}
+	s, _, err := loadJobStatus(job)
+	if err == nil {
+		err = id.check(job, s)
+	}
+	if err != nil {
+		closeBestEffort(lock)
+		return nil, status{}, err
+	}
+	return lock, s, nil
+}
+
 // Sync the segments used by a new consumer checkpoint. Keeping this
 // on the consumer side leaves the mailbox writer's critical section short.
 func syncMailboxPrefix(dir string, from, through stateCursor) error {
@@ -1106,6 +1113,9 @@ func syncMailboxPrefix(dir string, from, through stateCursor) error {
 	return nil
 }
 
+// Append while holding the corresponding mailbox lock. An immutable hint
+// reserves the candidate position before any frame is written. A hint only
+// denotes a published operation if that position contains its verified frame.
 func appendSegmented(dir string, r stateRecord, prepare func(*stateRecord, stateRecord) error) (stateRecord, error) {
 	if r.Kind == "" || r.Kind == "seal" || r.ID == "" {
 		return stateRecord{}, fmt.Errorf("invalid mailbox record kind or ID %q", r.Kind)
@@ -1182,6 +1192,7 @@ func appendSegmented(dir string, r stateRecord, prepare func(*stateRecord, state
 	if err = errors.Join(writeFrame(f.Write, line), f.Close()); err != nil {
 		return stateRecord{}, err
 	}
+	r.position = stateCursor{Seg: seg, Off: cursor.Off + uint64(len(line)), Seq: r.Seq}
 	return r, nil
 }
 

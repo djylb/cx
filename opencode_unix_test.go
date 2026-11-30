@@ -4,8 +4,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -155,5 +158,96 @@ func TestOpencodeAnswersJobToolAsk(t *testing.T) {
 	opencodeHelperGone(t, record)
 	if err := h.idleExit("asking", done, func(s status) bool { return s.State == "waiting" }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOpencodeReadsParentMessagesDuringTurn(t *testing.T) {
+	f := newControllerFixture(t)
+	h, record := opencodeRuns(t)
+	const id = "p/midturn"
+	t.Setenv("FIXTURE_HOLD", "1")
+	h.withClock(id)
+	done := h.start(id, "--engine", "opencode", "--model", "anthropic/fixture", "--job-tools")
+	awaitFile(t, h, filepath.Join(record, "helper"))
+	h.await(id, func(s status) bool { return s.TurnStatus == "inProgress" && s.Thread == "ses_main" })
+	tool := func(name, args string) ([]byte, error) {
+		cmd := exec.CommandContext(h.ctx, f.cx, "node", "mcp-tools", "--job", id)
+		cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args) + "\n")
+		return cmd.CombinedOutput()
+	}
+	decode := func(b []byte) string {
+		t.Helper()
+		var msg struct {
+			Result struct {
+				Content []struct{ Text string }
+				IsError bool
+			}
+		}
+		if err := json.Unmarshal(b, &msg); err != nil || msg.Result.IsError || len(msg.Result.Content) != 1 {
+			t.Fatalf("tool output %q: %v", b, err)
+		}
+		return msg.Result.Content[0].Text
+	}
+	if asked, err := tool("ask", `{"question":"choose"}`); err != nil || !strings.Contains(decode(asked), `"request_id":"ask-1"`) {
+		t.Fatalf("ask: %s %v", asked, err)
+	}
+	const job = "local:" + id
+	plain := strings.TrimSpace(string(cliOutput(t, 0, nil, f.cx, "say", job, "hello")))
+	for range 2 {
+		cliOutput(t, 0, nil, f.cx, "say", job, "--request", "ask-1", "--op-id", "answer", "blue")
+	}
+	_, diagnostic := cliStreams(t, 1, nil, f.cx, "say", job, "--request", "ask-999", "unknown")
+	if !strings.Contains(diagnostic, "no matching pending request") {
+		t.Fatal(diagnostic)
+	}
+	type read struct {
+		body []byte
+		err  error
+	}
+	reads := make(chan read, 2)
+	for range cap(reads) {
+		go func() {
+			b, err := tool("inbox", "{}")
+			reads <- read{b, err}
+		}()
+	}
+	var delivered map[string]json.RawMessage
+	for range cap(reads) {
+		r := <-reads
+		if r.err != nil {
+			t.Fatalf("inbox: %s %v", r.body, r.err)
+		}
+		var result map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(decode(r.body)), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result) != 0 {
+			if delivered != nil {
+				t.Fatalf("two readers received messages: %v and %v", delivered, result)
+			}
+			delivered = result
+		}
+	}
+	var answer inboxMessage
+	if err := json.Unmarshal(delivered["answer"], &answer); err != nil || len(delivered) != 2 ||
+		string(delivered[plain]) != `"hello"` || answer.Text != "blue" || answer.InReplyTo != "ask-1" {
+		t.Fatalf("inbox messages %v, reply %+v: %v", delivered, answer, err)
+	}
+	for _, name := range []string{plain, "answer"} {
+		h.awaitRecord(id, func(row stateRecord) bool {
+			var ack inboxAck
+			return row.Kind == "inbox_ack" && json.Unmarshal(row.Value, &ack) == nil && ack.ID == name && ack.Result == agentReadResult
+		})
+	}
+	t.Setenv("FIXTURE_HOLD", "")
+	if err := h.ctl("interrupt", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.idleExit(id, done, func(s status) bool { return s.State == "waiting" && s.Finished == 1 }); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := os.ReadFile(filepath.Join(record, "runs-ses_main"))
+	if err != nil || strings.TrimSpace(string(runs)) != "1" {
+		t.Fatalf("engine ran %q turns: %v", runs, err)
 	}
 }

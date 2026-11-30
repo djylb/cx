@@ -395,12 +395,35 @@ func say(ctx context.Context, dir, host, id string, opts options, args []string,
 			return err
 		}
 	}
+	var inReplyTo string
 	if handled, dispatchErr := opts.dispatch(ctx, dir, "say", args, &identity); handled {
-		return dispatchErr
+		if !errors.Is(dispatchErr, errNoPendingRequest) || opts.request == "" {
+			return dispatchErr
+		}
+		inReplyTo, err = nonblockingAsk(dir, identity.run, opts.request)
+		if err != nil {
+			return err
+		}
+		if inReplyTo == "" {
+			return dispatchErr
+		}
+		if opts.answers != "" || opts.generation != 0 || opts.input != "" || len(opts.images) != 0 {
+			return errors.New("a non-blocking ask takes text or @file")
+		}
 	}
 	name, msg, err := prepareMessage(opts, args)
 	if err != nil {
 		return err
+	}
+	msg.InReplyTo = inReplyTo
+	if inReplyTo != "" && opts.opID != "" {
+		if _, err = jobPath(dir, opts.opID); err != nil {
+			return err
+		}
+		if opts.opID == initialForkOp {
+			return errors.New("operation ID is reserved")
+		}
+		name = opts.opID
 	}
 	if host != "" {
 		if isTerminal(s.State) {

@@ -26,9 +26,9 @@ func toolList() []fields {
 		return fields{"name": name, "description": desc, "inputSchema": schema}
 	}
 	return []fields{
-		tool("ask", "Ask the parent. A blocking request waits for an answer; timeout is in seconds.", fields{"question": str, "options": fields{"type": "array", "items": str}, "blocking": fields{"type": "boolean", "default": false}, "timeout": fields{"type": "number", "exclusiveMinimum": 0}, "operation_id": str}, "question"),
+		tool("ask", "Ask the parent. A blocking request waits for an answer with a timeout in seconds. For a non-blocking request, check cxrun_inbox for the reply. It may arrive later or never. Continue work you can do without it and avoid polling for an answer.", fields{"question": str, "options": fields{"type": "array", "items": str}, "blocking": fields{"type": "boolean", "default": false}, "timeout": fields{"type": "number", "exclusiveMinimum": 0}, "operation_id": str}, "question"),
 		tool("send", "Post a message for the parent, project/job, or #channel.", fields{"to": str, "text": str, "operation_id": str}, "to", "text"),
-		tool("inbox", "Read messages delivered to this job, indexed by immutable message name.", fields{}),
+		tool("inbox", "Read and consume queued messages during the current turn, indexed by immutable message name. Each value is message text or a reply with text and in_reply_to. Replies to non-blocking asks may arrive later or never. Continue available work and avoid polling for a reply.", fields{}),
 	}
 }
 func callTool(ctx context.Context, dir string, identity jobIdentity, requestKey string, params json.RawMessage) (any, error) {
@@ -63,7 +63,7 @@ func callTool(ctx context.Context, dir string, identity jobIdentity, requestKey 
 	m := agentMail{Type: p.Name}
 	switch p.Name {
 	case "inbox":
-		return agentInbox(dir)
+		return agentInbox(ctx, dir, identity)
 	case "ask":
 		if strings.TrimSpace(a.Question) == "" {
 			return nil, errors.New("question required")

@@ -82,7 +82,7 @@ func TestAgentToolSession(t *testing.T) {
 		return row.Kind == "inbox_ack" && json.Unmarshal(row.Value, &ack) == nil &&
 			ack.Seq == 1 && ack.Result == "delivered"
 	})
-	check("inbox", "{}", "hello")
+	check("inbox", "{}", `"text":"{}"`)
 	done := make(chan string, 1)
 	go func() {
 		s, err := invoke(h.ctx, "ask", `{"question":"choose","options":["blue"],"blocking":true,"timeout":120}`)
@@ -145,6 +145,69 @@ func TestAgentToolSession(t *testing.T) {
 	}
 	if err := <-job; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAgentInboxRecoversReadAndRespectsDeliveryClaim(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "job")
+	s := status{RunID: "fixture", Engine: "codex", State: "running", Turn: "turn", TurnStatus: "inProgress", Generation: 1}
+	if err := writeFixtureStatus(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	identity, _, _, err := captureJobIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"claimed", "queued"} {
+		if err = publishMessage(t.Context(), dir, name, inboxMessage{Text: name}, identity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := openStateLog(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeBestEffort(w) })
+	r := runner{ctx: t.Context(), dir: dir, s: s, c: config{Engine: s.Engine}, stateLog: w}
+	if err = r.refreshInbox(); err != nil {
+		t.Fatal(err)
+	}
+	defer closeBestEffort(r.inbox.tail)
+	claimed, queued := r.inbox.queue[0], r.inbox.queue[1]
+	if err = r.claimInbox(claimed, "deliver"); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := agentInbox(t.Context(), dir, identity)
+	if err != nil || len(messages) != 1 || messages[queued.ID] != queued.ID {
+		t.Fatalf("inbox read %v: %v", messages, err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Restart before the owner has copied the read receipt into the state log.
+	restarted := runner{ctx: t.Context(), dir: dir, s: s, c: r.c}
+	startFixtureWriter(t, &restarted)
+	if err = restarted.recoverInbox(turn{Items: []item{{Type: "userMessage", ClientID: claimed.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	defer closeBestEffort(restarted.inbox.tail)
+	if got := restarted.inbox.acks[queued.Seq]; got.ID != queued.ID || got.Result != agentReadResult {
+		t.Fatalf("recovered read ACK: %+v", got)
+	}
+	if got := restarted.inbox.acks[claimed.Seq]; got.ID != claimed.ID || got.Result != "delivered" {
+		t.Fatalf("recovered delivery ACK: %+v", got)
+	}
+	if messages, err = agentInbox(t.Context(), dir, identity); err != nil || len(messages) != 0 {
+		t.Fatalf("inbox repeated %v: %v", messages, err)
+	}
+	// A stale selection after the turn ends cannot start follow-up admission.
+	restarted.s.State, restarted.s.TurnStatus = "waiting", "completed"
+	if err = restarted.deliver(queued); err != nil {
+		t.Fatal(err)
+	}
+	if restarted.follow != nil {
+		restarted.cancelFollow()
+		t.Fatal("already-read input started follow-up admission")
 	}
 }
 

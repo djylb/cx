@@ -136,9 +136,13 @@ func (r *runner) decide(a approval, allow bool, reason string) error {
 }
 
 type inboxMessage struct {
-	Text  string            `json:"text,omitempty"`
-	Input []json.RawMessage `json:"input,omitempty"`
+	Text      string            `json:"text,omitempty"`
+	Input     []json.RawMessage `json:"input,omitempty"`
+	InReplyTo string            `json:"in_reply_to,omitempty"`
 }
+
+const agentReadKind = "inbox_read"
+const agentReadResult = "read_by_agent"
 
 type inboxAck struct {
 	ID     string `json:"id"`
@@ -207,8 +211,7 @@ func readInboxState(dir string) (*inboxState, error) {
 			if err := json.Unmarshal(record.Value, &ack); err != nil {
 				return nil, err
 			}
-			in.acks[ack.Seq] = ack
-			delete(in.claims, ack.Seq)
+			in.applyAck(ack)
 		case "inbox_claim":
 			var claim inboxClaim
 			if err := json.Unmarshal(record.Value, &claim); err != nil {
@@ -290,6 +293,54 @@ func (in *inboxState) applyClaim(claim inboxClaim) {
 	}
 }
 
+func (in *inboxState) applyAck(ack inboxAck) {
+	in.acks[ack.Seq] = ack
+	delete(in.claims, ack.Seq)
+}
+
+func (in *inboxState) checkInboxIdentity(record stateRecord) error {
+	if ack, ok := in.acks[record.Seq]; ok && ack.ID != record.ID {
+		return fmt.Errorf("%w: inbox ACK ID mismatch at %d", errLogDamage, record.Seq)
+	}
+	if claim, ok := in.claims[record.Seq]; ok && claim.ID != record.ID {
+		return fmt.Errorf("%w: inbox claim ID mismatch at %d", errLogDamage, record.Seq)
+	}
+	return nil
+}
+
+// Agent reads are committed in the inbox before they are reflected in the
+// runner's state log. Replay them in mailbox order with the original input.
+func (in *inboxState) observe(record stateRecord, publish func(inboxAck) error) error {
+	if record.ID == "" {
+		return fmt.Errorf("inbox record %d has no ID", record.Seq)
+	}
+	if record.Kind == agentReadKind {
+		var acks []inboxAck
+		if err := json.Unmarshal(record.Value, &acks); err != nil {
+			return fmt.Errorf("%w: invalid inbox read at %d: %w", errLogDamage, record.Seq, err)
+		}
+		for _, ack := range acks {
+			prior, acked := in.acks[ack.Seq]
+			_, claimed := in.claims[ack.Seq]
+			if ack.Seq == 0 || in.first[ack.ID] != ack.Seq || ack.Result != agentReadResult || claimed || acked && prior != ack {
+				return fmt.Errorf("%w: conflicting inbox read for %d at %d", errLogDamage, ack.Seq, record.Seq)
+			}
+			if !acked && publish != nil {
+				if err := publish(ack); err != nil {
+					return err
+				}
+			}
+			in.applyAck(ack)
+		}
+		return nil
+	}
+	if _, seen := in.first[record.ID]; !seen {
+		in.first[record.ID] = record.Seq
+	}
+	in.queue = append(in.queue, record)
+	return nil
+}
+
 func (r *runner) refreshInbox() error {
 	if r.inbox == nil {
 		if err := validateSegments(filepath.Join(r.dir, "inbox"), true); err != nil {
@@ -314,19 +365,17 @@ func (r *runner) refreshInbox() error {
 		return err
 	}
 	for _, record := range records {
-		if record.ID == "" {
-			return fmt.Errorf("inbox record %d has no ID", record.Seq)
+		if err := in.checkInboxIdentity(record); err != nil {
+			return err
 		}
-		if ack, ok := in.acks[record.Seq]; ok && ack.ID != record.ID {
-			return fmt.Errorf("%w: inbox ACK ID mismatch at %d", errLogDamage, record.Seq)
+		if err := in.observe(record, func(ack inboxAck) error {
+			if syncErr := r.syncInboxThrough(record.position); syncErr != nil {
+				return syncErr
+			}
+			return r.stateLog.Append("inbox_ack", ack)
+		}); err != nil {
+			return err
 		}
-		if claim, ok := in.claims[record.Seq]; ok && claim.ID != record.ID {
-			return fmt.Errorf("%w: inbox claim ID mismatch at %d", errLogDamage, record.Seq)
-		}
-		if _, seen := in.first[record.ID]; !seen {
-			in.first[record.ID] = record.Seq
-		}
-		in.queue = append(in.queue, record)
 	}
 	for _, record := range in.queue {
 		if _, acked := in.acks[record.Seq]; !acked && in.first[record.ID] != record.Seq {
@@ -466,8 +515,7 @@ func (r *runner) ackInbox(record stateRecord, result string) error {
 	if err := r.stateLog.Append("inbox_ack", ack); err != nil {
 		return err
 	}
-	r.inbox.acks[record.Seq] = ack
-	delete(r.inbox.claims, record.Seq)
+	r.inbox.applyAck(ack)
 	return nil
 }
 
@@ -553,6 +601,17 @@ func appendInbox(ctx context.Context, dir string, expected *jobIdentity, record 
 // pendingInboxMessages supplies the message IDs and sequence numbers that a
 // wait observer can bind to, then match against subsequent inbox_ack records.
 func pendingInboxMessages(dir string) ([]stateRecord, error) {
+	in, err := scanInbox(dir)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(in.queue, func(record stateRecord) bool {
+		ack := in.acks[record.Seq]
+		return record.Kind != "msg" || ack.ID == record.ID && ack.Seq == record.Seq
+	}), nil
+}
+
+func scanInbox(dir string) (*inboxState, error) {
 	tail, err := inboxTail(dir, stateCursor{})
 	if err != nil {
 		return nil, err
@@ -566,10 +625,12 @@ func pendingInboxMessages(dir string) ([]stateRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(records, func(record stateRecord) bool {
-		ack := in.acks[record.Seq]
-		return record.Kind != "msg" || ack.ID == record.ID && ack.Seq == record.Seq
-	}), nil
+	for _, record := range records {
+		if err := in.observe(record, nil); err != nil {
+			return nil, err
+		}
+	}
+	return in, nil
 }
 
 func (r *runner) approvalFiles() error {
@@ -646,13 +707,13 @@ func (r *runner) recoverInbox(t turn) error {
 	if err := r.refreshInbox(); err != nil {
 		return err
 	}
-	for _, record := range r.inbox.queue {
+	for _, record := range slices.Clone(r.inbox.queue) {
 		claim, ok := r.inbox.claims[record.Seq]
 		if !ok || record.Kind == "rpc" || record.Kind == "close" {
 			continue
 		}
 		if claim.Action == "withdraw" {
-			if err := r.withdrawQueued(record, r.interruptTargets(record)); err != nil {
+			if err := r.withdrawQueued(record); err != nil {
 				return err
 			}
 			continue
@@ -681,14 +742,8 @@ func (r *runner) deliver(record stateRecord) error {
 	if err := json.Unmarshal(record.Value, &msg); err != nil {
 		return err
 	}
-	if !r.active() {
-		ready, err := r.followSlot()
-		if !ready || err != nil {
-			return err
-		}
-	}
-	// Serialize the start claim with enqueue. An interrupt already published
-	// while this follow-up was queued gets to withdraw the input first.
+	// Recheck the input before reserving a follow-up slot or claiming it.
+	// An agent read or a queued interrupt may have won since selection.
 	lock, err := lockMailbox(r.ctx, mailboxLockPath(r.dir, "inbox"))
 	if err != nil {
 		return err
@@ -697,6 +752,9 @@ func (r *runner) deliver(record stateRecord) error {
 		defer closeBestEffort(lock)
 		if refreshErr := r.refreshInbox(); refreshErr != nil {
 			return false, refreshErr
+		}
+		if _, acked := r.inbox.acks[record.Seq]; acked {
+			return false, nil
 		}
 		if !r.active() {
 			for _, pending := range r.inbox.queue {
@@ -708,6 +766,10 @@ func (r *runner) deliver(record stateRecord) error {
 					return false, markerErr
 				}
 			}
+			ready, slotErr := r.followSlot()
+			if !ready || slotErr != nil {
+				return false, slotErr
+			}
 		}
 		return true, r.claimInbox(record, "deliver")
 	}()
@@ -718,6 +780,9 @@ func (r *runner) deliver(record stateRecord) error {
 	if len(msg.Input) > 0 {
 		err = r.sendInput(msg.Input, record.ID, steer)
 	} else {
+		if msg.InReplyTo != "" {
+			msg.Text = fmt.Sprintf("[In reply to %s]\n%s", msg.InReplyTo, msg.Text)
+		}
 		err = r.input(msg.Text, record.ID, steer)
 	}
 	var rejection *rpcError
@@ -774,7 +839,7 @@ func (r *runner) interruptTargets(interrupt stateRecord) []stateRecord {
 	return targets
 }
 
-func (r *runner) withdrawQueued(interrupt stateRecord, targets []stateRecord) error {
+func (r *runner) withdrawQueued(interrupt stateRecord) error {
 	if !r.active() {
 		queued := r.follow != nil || r.s.State == "queued"
 		if r.follow != nil {
@@ -796,7 +861,15 @@ func (r *runner) withdrawQueued(interrupt stateRecord, targets []stateRecord) er
 	if err := r.interrupt(); err != nil {
 		return err
 	}
-	for _, record := range targets {
+	lock, err := lockMailbox(r.ctx, mailboxLockPath(r.dir, "inbox"))
+	if err != nil {
+		return err
+	}
+	defer closeBestEffort(lock)
+	if err := r.refreshInbox(); err != nil {
+		return err
+	}
+	for _, record := range r.interruptTargets(interrupt) {
 		if err := r.ackInbox(record, "withdrawn"); err != nil {
 			return err
 		}

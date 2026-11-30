@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/djylb/timeshim"
@@ -121,6 +124,32 @@ func readMailTail(tail *stateTail, since uint64, visit func(agentMail) error) er
 	return nil
 }
 
+func nonblockingAsk(dir, run, request string) (string, error) {
+	if strings.HasPrefix(request, `"`) {
+		var decoded string
+		if json.Unmarshal([]byte(request), &decoded) != nil {
+			return "", nil
+		}
+		request = decoded
+	}
+	number, ok := strings.CutPrefix(request, "ask-")
+	if !ok {
+		return "", nil
+	}
+	seq, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || seq == 0 {
+		return "", nil
+	}
+	var matched string
+	err = readMail(dir, seq-1, func(m agentMail) error {
+		if m.Seq == seq && m.Type == "ask" && m.RunID == run && !m.Blocking && m.Request == request {
+			matched = m.Request
+		}
+		return nil
+	})
+	return matched, err
+}
+
 func (r *runner) pollAgentMail() error {
 	if r.inbox == nil {
 		if err := r.refreshInbox(); err != nil {
@@ -188,40 +217,68 @@ func waitAgentAnswer(ctx context.Context, dir string, identity jobIdentity, requ
 	return fields{"answer": receipt.AgentReply.Answer, "error": receipt.AgentReply.Error}, nil
 }
 
-// Expose bodies only after delivery is acknowledged. Queued messages can
-// still be withdrawn and must never be visible to the agent.
-func agentInbox(dir string) (fields, error) {
-	tail, err := inboxTail(dir, stateCursor{})
+// Commit the whole read before returning any bodies. The runner uses this
+// same lock to claim a message for the engine or withdraw queued input.
+func agentInbox(ctx context.Context, dir string, identity jobIdentity) (fields, error) {
+	lock, s, err := lockJobMailbox(ctx, dir, "inbox", identity)
 	if err != nil {
 		return nil, err
 	}
-	defer closeBestEffort(tail)
-	records, err := tail.Next()
-	if err != nil {
-		return nil, err
-	}
-	in, err := readInboxState(dir)
-	if err != nil {
-		return nil, err
-	}
+	defer closeBestEffort(lock)
 	messages := fields{}
-	for _, record := range records {
-		ack := in.acks[record.Seq]
-		if record.Kind != "msg" || ack.ID != record.ID || ack.Result != "delivered" {
+	if s.final || s.TurnStatus != "inProgress" {
+		return messages, nil
+	}
+	in, err := scanInbox(dir)
+	if err != nil {
+		return nil, err
+	}
+	var acks []inboxAck
+	for _, record := range in.queue {
+		if record.Kind != "msg" || in.first[record.ID] != record.Seq {
+			continue
+		}
+		if err = in.checkInboxIdentity(record); err != nil {
+			return nil, err
+		}
+		_, acked := in.acks[record.Seq]
+		_, claimed := in.claims[record.Seq]
+		if acked || claimed {
 			continue
 		}
 		var msg inboxMessage
-		if err := json.Unmarshal(record.Value, &msg); err != nil {
+		if err = json.Unmarshal(record.Value, &msg); err != nil {
 			return nil, err
 		}
 		if len(msg.Input) > 0 {
-			body, err := json.Marshal(msg.Input)
-			if err != nil {
-				return nil, err
+			body, marshalErr := json.Marshal(msg.Input)
+			if marshalErr != nil {
+				return nil, marshalErr
 			}
 			msg.Text = string(body)
 		}
-		messages[record.ID] = msg.Text
+		if msg.InReplyTo == "" {
+			messages[record.ID] = msg.Text
+		} else {
+			messages[record.ID] = fields{"text": msg.Text, "in_reply_to": msg.InReplyTo}
+		}
+		acks = append(acks, inboxAck{Seq: record.Seq, ID: record.ID, Result: agentReadResult})
+	}
+	if len(acks) == 0 {
+		return messages, nil
+	}
+	read, err := newRecord(agentReadKind, acks)
+	if err != nil {
+		return nil, err
+	}
+	read.ID = "read/" + rand.Text()
+	mailbox := filepath.Join(dir, "inbox")
+	written, err := appendSegmented(mailbox, read, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := syncMailboxPrefix(mailbox, stateCursor{}, written.position); err != nil {
+		return nil, err
 	}
 	return messages, nil
 }

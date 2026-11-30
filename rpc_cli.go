@@ -117,6 +117,8 @@ var aliases = map[string]string{
 	"history read":   "thread/read",
 }
 
+var errNoPendingRequest = errors.New("no matching pending request")
+
 func (o *options) dispatch(ctx context.Context, dir, op string, args []string, expected *jobIdentity) (bool, error) {
 	if op == "events" || op == "diff" || op == "plan" {
 		return true, o.events(dir, op)
@@ -174,7 +176,7 @@ func (o *options) dispatch(ctx context.Context, dir, op string, args []string, e
 				matched = &s.Approvals[i]
 			}
 			if matched == nil {
-				return true, errors.New("no matching pending request")
+				return true, errNoPendingRequest
 			}
 			e.Method, e.Request = matched.Method, matched.ID
 			if matched.Method == "item/tool/requestUserInput" && len(matched.Questions) == 1 {
@@ -296,6 +298,7 @@ func (o *options) dispatch(ctx context.Context, dir, op string, args []string, e
 	}
 	return true, o.publish(ctx, dir, identity, e)
 }
+
 func matchesRequest(id json.RawMessage, option string) bool {
 	var decoded string
 	return option == "" || string(id) == option || (json.Unmarshal(id, &decoded) == nil && decoded == option)
