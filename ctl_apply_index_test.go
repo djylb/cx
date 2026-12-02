@@ -106,10 +106,19 @@ func TestInstallPlansIndexStatRefresh(t *testing.T) {
 }
 
 func TestInstallPlansRollbackAfterCancellation(t *testing.T) {
+	for _, tc := range []struct{ eol, newline string }{{"lf", "\n"}, {"crlf", "\r\n"}} {
+		t.Run(tc.eol, func(t *testing.T) {
+			testInstallPlansRollback(t, tc.eol, tc.newline)
+		})
+	}
+}
+
+func testInstallPlansRollback(t *testing.T, eol, newline string) {
+	t.Helper()
 	plan := applyIndexFixture(t, "member")
+	snapWriteTest(t, filepath.Join(plan.git.dir, ".git", "info", "attributes"), "tracked text eol="+eol+"\n")
 	tracked := filepath.Join(plan.git.dir, "tracked")
-	original := applyIndexBytes(t, tracked)
-	updated := []byte("updated\n")
+	updated := []byte("updated" + newline)
 	if err := os.WriteFile(tracked, updated, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +130,10 @@ func TestInstallPlansRollbackAfterCancellation(t *testing.T) {
 	}
 	plan.delta = delta
 	applyIndexGit(t, plan.git, "restore", "--staged", "--worktree", "tracked")
+	original := applyIndexBytes(t, tracked)
+	if !bytes.Equal(original, []byte("original"+newline)) {
+		t.Fatalf("unexpected checkout before installation: %q", original)
+	}
 	plan.original = applyIndexBytes(t, plan.index)
 	workIndex := filepath.Join(t.TempDir(), "index")
 	if err = os.WriteFile(workIndex, plan.original, 0600); err != nil {
