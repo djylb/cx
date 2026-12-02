@@ -420,7 +420,7 @@ func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode b
 	addAcceptanceToResult(dir, &m)
 	outcome := m.Outcome
 	var reason *turnEndReason
-	if m.Log == "progress.log" && m.TurnID != "" {
+	if logPath != nil && m.Log == "progress.log" && m.TurnID != "" {
 		recorded, timeout := readResultTurnLog(*logPath, m.TurnID)
 		if outcome == "" {
 			outcome = recorded

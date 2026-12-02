@@ -196,7 +196,7 @@ func TestWrappedCommandStartErrorsHideResolvedPath(t *testing.T) {
 		if !errors.Is(got, os.ErrPermission) || strings.Contains(got.Error(), resolved) || !strings.Contains(got.Error(), name) {
 			t.Fatalf("unexpected diagnostic for %T: %v", cause, got)
 		}
-		if other := hideResolvedCommandPath(wrapped, resolved+".other", name); other != wrapped {
+		if other := hideResolvedCommandPath(wrapped, resolved+".other", name); !errors.Is(other, wrapped) || other.Error() != wrapped.Error() {
 			t.Fatalf("unrelated %T was changed: %v", cause, other)
 		}
 	}

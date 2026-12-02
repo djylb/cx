@@ -106,7 +106,8 @@ func TestResultExitCodeUnavailableAndPortableRange(t *testing.T) {
 				t.Fatal(err)
 			}
 			out, diagnostic := cliStreams(t, tc.code, nil, f.cx, "result", "local:p/"+tc.name, "--json", "--exit-code")
-			if !strings.Contains(diagnostic, tc.diagnostic) || !json.Valid(out) {
+			var result resultOutput
+			if err := json.Unmarshal(out, &result); err != nil || result.LogPath != nil || result.Turn != 1 || !strings.Contains(diagnostic, tc.diagnostic) {
 				t.Fatalf("exit code and diagnostic: %s, %s", out, diagnostic)
 			}
 		})
