@@ -227,36 +227,43 @@ func privateWorkspaceID(root, work string) string {
 	return id
 }
 
-func (r *runner) releaseClosedWorkspace() error {
+func (r *runner) reclaimTerminal(ctx context.Context) error {
+	return errors.Join(r.reclaim(), r.s.Mux.close(ctx))
+}
+
+func (r *runner) releaseClosedWorkspace() (string, error) {
 	ctx := r.ctx
 	work, err := workDir(r.dir, r.s)
 	if err != nil {
-		return err
+		return "", err
 	}
 	id := privateWorkspaceID(r.root, work)
 	if id == "" {
-		return nil
+		return "", nil
 	}
 
 	if _, err = os.Stat(filepath.Join(work, "input", "manifest.json")); os.IsNotExist(err) {
-		return nil // Explicit source, whose directory belongs to the caller.
+		return "", nil // Explicit source, whose directory belongs to the caller.
 	} else if err != nil {
-		return err
+		return "", err
 	}
 	if readyResult(r.s) {
 		if _, err = sealTurn(ctx, r.dir, r.s, r.s.Finished); err != nil {
-			return err
+			return "", err
 		}
 	}
 	user, err := workspaceUser(ctx, r.root, work, "")
-	if err != nil || user != "" {
-		return err // Last user to close reclaims the shared checkout.
+	if err != nil {
+		return "", err
+	}
+	if user != "" {
+		return "shared", nil
 	}
 	if err := releaseSnapshotWorktrees(ctx, work); err != nil {
-		return err
+		return "", err
 	}
 	checkout := filepath.Join(work, "work")
-	return cleanupError(os.RemoveAll(checkout), checkout)
+	return "released", cleanupError(os.RemoveAll(checkout), checkout)
 }
 
 func cleanControllerJob(ctx context.Context, h endpoint, host, id string) error {

@@ -571,12 +571,13 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 	if e != nil {
 		return "", m, e
 	}
+	first := m
 	b, e := capture()
 	if e != nil {
 		return "", m, e
 	}
 	if !bytes.Equal(a, b) {
-		return "", m, errors.New("inputs changed while freezing")
+		return "", m, describeFreezeChange(ctx, store, first, m)
 	}
 	id := snapSum(a)
 	return SnapshotID(id), m, publishImmutable(filepath.Join(store, "manifests", id+".json"), a, filepath.Dir(store))

@@ -210,6 +210,12 @@ echo dependency-edit > ../dependency/content`
 			t.Fatalf("missing snapshot paths for %v: %s", args, diagnostic)
 		}
 	}
+	if _, diag := cliStreams(t, 2, nil, f.cx, "apply", job, "--keep-path", "content"); !strings.Contains(diag, "single changed repository") {
+		t.Fatal(diag)
+	}
+	if _, diag := cliStreams(t, 1, nil, f.cx, "apply", job, "--repo", "worker", "--keep-path", ".cargo/config.toml"); !strings.Contains(diag, "not a changed file") {
+		t.Fatal(diag)
+	}
 	assertFile(filepath.Join(src, "content"), "base\n")
 	assertFile(filepath.Join(dep, "content"), "base\n")
 	cliOutput(t, 0, nil, f.cx, "apply", job, "--repo", "dependency")

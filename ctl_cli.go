@@ -21,17 +21,19 @@ import (
 )
 
 type ctlOptions struct {
+	lookup                                                                          string
 	contextWarn, usageTop, usageTurns, usageContext                                 string
-	modules, accept                                                                 []string
+	modules, accept, keepPaths                                                      []string
 	moduleOverride, changeset, acceptTimeout                                        string
 	waitJobsByHost                                                                  map[string][]string
-	env                                                                             map[string]string
+	env                                                                             []string
 	project, session, tag, cwd, dir, host                                           string
 	child, through                                                                  string
 	engine, model, effort, sandbox, role, parent                                    string
 	batch, snapshot, history, previous, input, profile                              string
 	quiet, timeout, idle, turnLimit, approval, stall, queue                         string
 	turn, sinceTurn, cursor, since, kind, mention, repo, script, shell, context, to string
+	waitMessage                                                                     string
 	hosts, projects, channels, sets, argv, pos, images, own                         []string
 	interval                                                                        time.Duration
 	max                                                                             int
@@ -67,13 +69,15 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"sandbox": &o.sandbox, "role": &o.role, "parent": &o.parent,
 		"batch": &o.batch, "snapshot": &o.snapshot, "with-history": &o.history,
 		"profile": &o.profile, "dir": &o.dir, "continue": &o.previous, "input-json": &o.input,
+		"lookup":    &o.lookup,
 		"idle-exit": &o.idle, "turn-timeout": &o.turnLimit,
 		"approval-timeout": &o.approval, "stall": &o.stall, "queue-timeout": &o.queue,
 		"script": &o.script, "shell": &o.shell, "project": &o.project,
 		"session": &o.session, "tag": &o.tag, "cwd": &o.cwd,
 		"job": &o.child, "through": &o.through,
 		"timeout": &o.timeout, "quiet-timeout": &o.quiet, "turn": &o.turn,
-		"cursor": &o.cursor, "since": &o.since, "since-turn": &o.sinceTurn, "context": &o.context, "to": &o.to,
+		"message": &o.waitMessage,
+		"cursor":  &o.cursor, "since": &o.since, "since-turn": &o.sinceTurn, "context": &o.context, "to": &o.to,
 	}
 	const defaultPreviewBytes = 8192
 	o.max = defaultPreviewBytes
@@ -132,10 +136,11 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error { o.channels = append(o.channels, v); return nil })
 		case "env":
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error {
-				if err := addCommandEnv(&o.env, v); err != nil {
+				key, _, err := parseCommandEnv(v)
+				if err != nil {
 					return err
 				}
-				key, _, _ := strings.Cut(v, "=")
+				o.env = append(o.env, v)
 				if sensitiveKey(key) {
 					warnCredentialKey(key)
 				}
@@ -153,6 +158,16 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 					return fmt.Errorf("--%s requires a non-empty value", k)
 				}
 				*target = append(*target, v)
+				return nil
+			})
+		case "keep-path":
+			f.Func(k, ctlFlagHelp(op, k), func(v string) error {
+				if !snapIncludePath(v) {
+					return fmt.Errorf("--keep-path requires a literal repository-relative file path, got %q", v)
+				}
+				if !slices.Contains(o.keepPaths, v) {
+					o.keepPaths = append(o.keepPaths, v)
+				}
 				return nil
 			})
 		case "own":
@@ -244,11 +259,16 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 	if op == "resume" && o.hard && o.effort != "" {
 		return o, errors.New("--effort and --hard are mutually exclusive")
 	}
+	slices.Sort(o.keepPaths)
 	if o.sinceTurn != "" && o.incremental {
 		return o, errors.New("--since-turn and --incremental are mutually exclusive")
 	}
-	if op != "patch" && o.sinceTurn != "" && o.turn != "" {
-		return o, errors.New("--since-turn and --turn are mutually exclusive")
+	if o.sinceTurn != "" && o.turn != "" {
+		start, _ := strconv.ParseInt(o.sinceTurn, 10, 64)
+		end, err := strconv.ParseInt(o.turn, 10, 64)
+		if err != nil || end < start {
+			return o, errors.New("--turn must be a turn number greater than or equal to --since-turn")
+		}
 	}
 	if o.active && (o.explicitSession || len(o.pos) != 0 || o.changeset != "") {
 		return o, errors.New("--active lists active jobs across sessions and cannot be combined with a job, --session, or --changeset")
@@ -378,6 +398,9 @@ func controller(ctx context.Context, a []string) error {
 		return ctlUsage(op, errors.New("wait filters require --any"))
 	}
 	if op == "wait" && o.any {
+		if o.waitMessage != "" {
+			return ctlUsage(op, errors.New("--message requires a single job"))
+		}
 		if err := validateWaitProjects(o.projects); err != nil {
 			return ctlUsage(op, err)
 		}
@@ -518,7 +541,11 @@ func controller(ctx context.Context, a []string) error {
 			return e
 		}
 		if o.reuse {
-			q := reuseQuery{Host: name, ID: id, Dir: o.cwd, Argv: o.argv, Shell: o.shell, Env: o.env, Profile: o.profile}
+			env, err := reuseCommandEnv(ctx, h, o.env)
+			if err != nil {
+				return err
+			}
+			q := reuseQuery{Host: name, ID: id, Dir: o.cwd, Argv: o.argv, Shell: o.shell, Env: env, Profile: o.profile}
 			if o.script != "" {
 				q.ScriptHash, e = fileHash(o.script)
 				if e != nil {
@@ -535,8 +562,8 @@ func controller(ctx context.Context, a []string) error {
 			return ctlUsage(op, e)
 		}
 		args := []string{"submit-command", id, o.cwd, "--job-host", name}
-		for k, v := range o.env {
-			args = append(args, "--env", k+"="+v)
+		for _, entry := range o.env {
+			args = append(args, "--env", entry)
 		}
 		for _, kv := range [][2]string{{"--profile", o.profile}, {"--session", o.session}, {"--queue-timeout", o.queue}, {"--quiet-timeout", o.quiet}, {"--timeout", o.timeout}} {
 			if kv[1] != "" {
@@ -595,12 +622,10 @@ func controller(ctx context.Context, a []string) error {
 		}
 		return r.output()
 	case "show":
-		r, e := h.call(ctx, 30*time.Second, "show", id, o.turn, fmt.Sprint(o.json || o.full))
+		opts := invocationOptions{replay: true, diagnose: true, observation: "cx show " + name + ":" + id}
+		r, e := h.invokeWithOptions(ctx, 30*time.Second, opts, "show", id, o.turn, fmt.Sprint(o.json || o.full))
 		if e != nil {
 			return e
-		}
-		if r.code != 0 {
-			return r.output()
 		}
 		return r.output()
 	case "wait":
@@ -608,15 +633,22 @@ func controller(ctx context.Context, a []string) error {
 		if e != nil {
 			return e
 		}
-		return waitOne(ctx, h, name, id, limit)
+		return waitOne(ctx, h, name, id, limit, o.waitMessage)
 	}
 	return errors.New("invalid command")
 }
-func waitOne(ctx context.Context, h endpoint, host, id string, limit time.Duration) error {
+func waitOne(ctx context.Context, h endpoint, host, id string, limit time.Duration, messageID string) error {
 	clock := timeshim.Or(contextClock(ctx))
 	deadline := clock.Now().Add(limit)
 	marker, seen, cacheErr := resultMarkerSnapshot(host, id)
-	r, e := h.call(ctx, limit+2*time.Second, "observe-one", id, limit.String())
+	args := []string{"observe-one", id, limit.String()}
+	if messageID != "" {
+		if _, err := jobPath("", messageID); err != nil {
+			return ctlUsage("wait", err)
+		}
+		args = append(args, messageID)
+	}
+	r, e := h.call(ctx, limit+2*time.Second, args...)
 	if e != nil {
 		return e
 	}
@@ -639,6 +671,11 @@ func waitOne(ctx context.Context, h endpoint, host, id string, limit time.Durati
 		var s waitObservation
 		if e = json.Unmarshal(append([]byte("{"), last...), &s); e != nil {
 			return e
+		}
+		if s.Message != nil {
+			s.Message.print(host, id, s.RunID)
+		} else if messageID == "" && s.Engine != "cmd" && s.CompletedStatus == "failed" {
+			diagnosticf("cx wait: to check a follow-up, use the receipt ID printed by cx say: cx wait %s --message ID\n", shellQuote(host+":"+id))
 		}
 		if cacheErr == nil && s.Result != nil {
 			defer func() {

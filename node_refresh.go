@@ -127,6 +127,9 @@ func (r *runner) refreshBeforeTurn() (bool, error) {
 		if ackErr := r.ackInbox(record, outcome); ackErr != nil {
 			return false, ackErr
 		}
+		if err == nil {
+			r.updateSnapshotProvenance()
+		}
 		if question != "" {
 			return true, nil
 		}
@@ -191,6 +194,7 @@ func (r *runner) installRefresh(record stateRecord) (string, error) {
 		return "", err
 	}
 	if base.Request == record.ID {
+		r.scheduleSnapshotProvenance(work)
 		r.activateModuleWork(base)
 		return base.Question, nil
 	}
@@ -205,6 +209,7 @@ func (r *runner) installRefresh(record stateRecord) (string, error) {
 	next := jobBaseline{refreshRequest: req, FromTurn: r.s.Finished + 1, Time: time.Now().UTC(), Request: record.ID}
 	question, err := refreshCheckout(r.ctx, work, next)
 	if err == nil {
+		r.scheduleSnapshotProvenance(work)
 		r.activateModuleWork(next)
 	}
 	return question, err

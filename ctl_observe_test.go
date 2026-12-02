@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,6 +106,246 @@ func TestControllerListCachedHost(t *testing.T) {
 	}
 	if err := decodeRows(data, &refreshed); err != nil || refreshed.Listing == nil || !refreshed.Listing.AsOf.Equal(clock.Now()) {
 		t.Fatalf("refreshed snapshot: %s (%v)", data, err)
+	}
+}
+
+func TestControllerShowRetriesSSHHandshake(t *testing.T) {
+	f := newControllerFixture(t)
+	dir := filepath.Join(os.Getenv("CXRUN_STATE"), "p", "observed")
+	if err := writeFixtureStatus(dir, status{Project: "p", Job: "observed", RunID: "fixture", State: "done", Engine: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	setupPrefetchSSH(t, f, "")
+	calls := filepath.Join(f.home, "show-ssh-calls")
+	t.Setenv("CX_SHOW_SSH_CALLS", calls)
+	t.Setenv("CX_SHOW_SSH_ALWAYS_FAIL", "")
+	script := `#!/bin/sh
+set -eu
+while [ "$1" != -- ]; do shift; done
+shift 2
+echo show >> "$CX_SHOW_SSH_CALLS"
+if [ "$CX_SHOW_SSH_ALWAYS_FAIL" = 1 ] || [ "$(wc -l < "$CX_SHOW_SSH_CALLS")" -eq 1 ]; then
+  printf 'kex_exchange_identification: Connection reset by peer\n' >&2
+  exit 255
+fi
+exec /bin/sh -c "$1"
+`
+	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := cliOutput(t, 0, nil, f.cx, "show", "local:p/observed", "--json")
+	got, diag := cliStreams(t, 0, nil, f.cx, "show", "remote:p/observed", "--json")
+	if string(got) != string(want) ||
+		!strings.Contains(diag, "cx show remote:p/observed: transport unavailable, retrying (attempt ") ||
+		!strings.Contains(diag, "connecting to node: exit status 255 kex_exchange_identification: Connection reset by peer") ||
+		strings.Count(diag, "connection recovered after ") != 1 {
+		t.Fatalf("show recovery: stdout=%s, want=%s, stderr=%s", got, want, diag)
+	}
+	count, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(count) != "show\nshow\n" {
+		t.Fatalf("expected two read-only invocations, got %q", count)
+	}
+	if err = os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CX_SHOW_SSH_ALWAYS_FAIL", "1")
+	got, diag = cliStreams(t, 9, nil, f.cx, "show", "remote:p/observed", "--json")
+	count, err = os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(count) != strings.Repeat("show\n", 4) || len(got) != 0 ||
+		!strings.Contains(diag, "cx show remote:p/observed: transport unavailable after attempt 4") ||
+		!strings.Contains(diag, "connecting to node") || strings.Contains(diag, "connection recovered") {
+		t.Fatalf("show exhausted retries: calls=%q, stdout=%s, stderr=%s", count, got, diag)
+	}
+}
+
+func TestObservationFallbackRelay(t *testing.T) {
+	f := newControllerFixture(t)
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CX_HOSTS", "worker")
+	calls := filepath.Join(f.home, "route-calls")
+	offline := filepath.Join(f.home, "primary-offline")
+	t.Setenv("CX_FIXTURE_ROUTE_CALLS", calls)
+	t.Setenv("CX_FIXTURE_PRIMARY_OFFLINE", offline)
+	t.Setenv("CX_FIXTURE_STANDBY_OFFLINE", "")
+	t.Setenv("CX_FIXTURE_IDENTITY_ERROR", "")
+	t.Setenv("CX_FIXTURE_ROUTE", "")
+	target, primary, standby := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, state := range []string{primary, standby} {
+		initFixtureState(t, state)
+	}
+	config := fmt.Sprintf(`
+[hosts.worker]
+ssh = "worker-target"
+cx = %q
+state = %q
+via = "primary"
+observation_via = "standby"
+[hosts.primary]
+ssh = "relay-primary"
+cx = %q
+state = %q
+[hosts.standby]
+ssh = "relay-standby"
+cx = %q
+state = %q
+`, f.cx, target, f.cx, primary, f.cx, standby)
+	configDir := filepath.Join(f.home, ".config", "cx")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "hosts.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+set -eu
+while [ "$1" != -- ]; do shift; done
+shift
+alias="$1"
+shift
+printf '%s:%s\n' "$CX_FIXTURE_ROUTE" "$alias" >> "$CX_FIXTURE_ROUTE_CALLS"
+case "$alias" in
+  relay-primary)
+    if [ -f "$CX_FIXTURE_PRIMARY_OFFLINE" ]; then
+      mode="$(cat "$CX_FIXTURE_PRIMARY_OFFLINE")"
+      if [ "$mode" = silent ]; then
+        printf 'cx-wire: hop-ready\n' >&2
+        exec cat >/dev/null
+      fi
+      if [ "$mode" = late-reset ] && [ "$(wc -l < "$CX_FIXTURE_ROUTE_CALLS")" -lt 4 ]; then
+        printf 'unrecognized SSH error\n' >&2
+        exit 255
+      fi
+      printf 'kex_exchange_identification: Connection reset by peer\n' >&2
+      exit 255
+    fi
+    export CX_FIXTURE_ROUTE=primary ;;
+  relay-standby)
+    if [ "$CX_FIXTURE_STANDBY_OFFLINE" = 1 ]; then
+      printf 'standby relay disconnected\n' >&2
+      exit 255
+    fi
+    export CX_FIXTURE_ROUTE=standby ;;
+  worker-target)
+    [ "$CX_FIXTURE_ROUTE" = primary ] || [ "$CX_FIXTURE_ROUTE" = standby ]
+    if [ -n "$CX_FIXTURE_IDENTITY_ERROR" ]; then
+      printf '%s\nConnection closed by UNKNOWN port 65535\n' "$CX_FIXTURE_IDENTITY_ERROR" >&2
+      exit 255
+    fi ;;
+  *) exit 2 ;;
+esac
+exec /bin/sh -c "$1"
+`
+	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const addr = "worker:p/failover"
+	r := waitFixture(t, target, "p/failover", status{Project: "p", Job: "failover", Session: "fixture",
+		RunID: "original", Engine: "cmd", State: "running"})
+	runWait := func(code int, limit string) ([]byte, string) {
+		t.Helper()
+		return cliStreams(t, code, nil, f.cx, "wait", "--any", "--job", addr, "--timeout", limit)
+	}
+	runWait(124, "2s") // Establish the cursor through the primary before the outage.
+	resetCalls := func() {
+		t.Helper()
+		if err := os.WriteFile(calls, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireCalls := func(want string) {
+		t.Helper()
+		b, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != want {
+			t.Fatalf("SSH route calls: %q, want %q", b, want)
+		}
+	}
+	resetCalls()
+	want := cliOutput(t, 0, nil, f.cx, "show", addr, "--json")
+	requireCalls(":relay-primary\nprimary:worker-target\n")
+	resetCalls()
+	out, diag := cliStreams(t, 11, nil, f.cx, "show", "worker:p/missing", "--json")
+	if len(out) != 0 || strings.Contains(diag, "trying relay") {
+		t.Fatalf("node error: stdout=%s stderr=%s", out, diag)
+	}
+	requireCalls(":relay-primary\nprimary:worker-target\n")
+	for _, identityErr := range []string{"Host key verification failed.", "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", "Permission denied (publickey)."} {
+		t.Setenv("CX_FIXTURE_IDENTITY_ERROR", identityErr)
+		resetCalls()
+		out, diag = cliStreams(t, 9, nil, f.cx, "show", addr, "--json")
+		if len(out) != 0 || strings.Contains(diag, "trying relay") || !strings.Contains(diag, identityErr) {
+			t.Fatalf("SSH identity rejection: stdout=%s stderr=%s", out, diag)
+		}
+		requireCalls(":relay-primary\nprimary:worker-target\n")
+	}
+	t.Setenv("CX_FIXTURE_IDENTITY_ERROR", "")
+
+	resetCalls()
+	if err := os.WriteFile(offline, []byte("late-reset"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag = cliStreams(t, 9, nil, f.cx, "show", addr, "--json")
+	if len(out) != 0 || !strings.Contains(diag, "transport unavailable after attempt 4") ||
+		!strings.Contains(diag, "Connection reset by peer") || strings.Contains(diag, "trying relay") {
+		t.Fatalf("show retry budget: stdout=%s stderr=%s", out, diag)
+	}
+	requireCalls(strings.Repeat(":relay-primary\n", 4))
+
+	if err := os.WriteFile(offline, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	resetCalls()
+	out, diag = cliStreams(t, 0, nil, f.cx, "show", addr, "--json")
+	if string(out) != string(want) || !strings.Contains(diag, "trying relay standby") ||
+		!strings.Contains(diag, "connecting to node") || !strings.Contains(diag, "connection recovered after") {
+		t.Fatalf("show over standby: stdout=%s stderr=%s", out, diag)
+	}
+	const failoverCalls = ":relay-primary\n:relay-standby\nstandby:worker-target\n"
+	requireCalls(failoverCalls)
+	resetCalls()
+	cliOutput(t, 9, nil, f.cx, "interrupt", addr)
+	requireCalls(":relay-primary\n")
+	resetCalls()
+	r.s.State = "done"
+	if err := r.saveTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	// A relay can acknowledge itself without reaching the target. The
+	// primary's connection clock must still make room for the standby.
+	if err := os.WriteFile(offline, []byte("silent"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag = runWait(0, "20s")
+	var event waitReport
+	if err := json.Unmarshal(out, &event); err != nil {
+		t.Fatalf("decode terminal event: %v", err)
+	}
+	if event.Host != "worker" || event.Job != "failover" ||
+		event.Event != "terminal" || event.EventID == "" || event.StatusCommand != "cx status "+addr ||
+		!strings.Contains(diag, "trying relay standby") || !strings.Contains(diag, "relay ready, waiting for node: wire silence") {
+		t.Fatalf("wait over standby: stdout=%s stderr=%s", out, diag)
+	}
+	requireCalls(failoverCalls)
+	if err := os.WriteFile(offline, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if duplicate, _ := runWait(124, "2s"); len(duplicate) > 0 {
+		t.Fatalf("terminal event was replayed: %s", duplicate)
+	}
+	t.Setenv("CX_FIXTURE_STANDBY_OFFLINE", "1")
+	out, diag = runWait(124, "2s")
+	if len(out) != 0 || !strings.Contains(diag, "standby relay disconnected") ||
+		!strings.Contains(diag, "unavailable, retrying (attempt ") || !strings.Contains(diag, "connecting to node") ||
+		strings.Contains(diag, "connection recovered") {
+		t.Fatalf("wait with both routes unavailable: stdout=%s stderr=%s", out, diag)
 	}
 }
 

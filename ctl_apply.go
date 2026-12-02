@@ -43,7 +43,7 @@ type applyPlan struct {
 	git, work                                       snapGit
 	conflicts, paths                                []string
 	since                                           int64
-	incremental                                     bool
+	incremental, alreadyStaged                      bool
 }
 
 func treeChanges(g snapGit, a, b string) (map[string]bool, error) {
@@ -85,7 +85,55 @@ func applyTargetIndex(g snapGit) (string, string, error) {
 	return index, key, err
 }
 
-func planApply(ctx context.Context, store, src, patch, scratch string, row turnPatch, base SnapshotRepo, allowConflicts bool) (applyPlan, error) {
+// Git returns literal NUL-delimited paths, including binary files and deletions.
+// A file/directory transition must stay together on each side of the selection.
+func applyPatchPaths(g snapGit, patch string, keep []string) ([]string, error) {
+	stat, err := g.input(nil, "apply", "--numstat", "-z", patch)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	found := make(map[string]bool, len(keep))
+	for _, line := range snapList(string(stat)) {
+		f := strings.SplitN(line, "\t", 3)
+		if len(f) != 3 || !snapIncludePath(f[2]) {
+			return nil, errors.New("invalid patch paths")
+		}
+		name := f[2]
+		if slices.Contains(keep, name) {
+			found[name] = true
+		} else {
+			paths = append(paths, name)
+		}
+	}
+	if len(keep) == 0 {
+		return paths, nil
+	}
+	ignoreCase, err := g.get("config", "--type=bool", "--default=false", "--get", "core.ignorecase")
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range keep {
+		if !found[name] {
+			return nil, fmt.Errorf("--keep-path %q is not a changed file in this range", name)
+		}
+		for _, other := range paths {
+			a, b := name, other
+			if ignoreCase == "true" {
+				a, b = strings.ToLower(a), strings.ToLower(b)
+			}
+			if a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+				return nil, fmt.Errorf("cannot keep %q while applying overlapping path %q", name, other)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("--keep-path selects every changed file; at least one file must remain to apply")
+	}
+	return paths, nil
+}
+
+func planApply(ctx context.Context, store, src, patch, scratch string, row turnPatch, base SnapshotRepo, keep []string, allowConflicts bool) (applyPlan, error) {
 	g := snapGit{ctx: ctx, dir: src}
 	p := applyPlan{src: src, git: g, repo: row.Path, patch: patch}
 	if base.OID != row.SnapshotOID || base.RepoID != row.RepoID {
@@ -140,24 +188,19 @@ func planApply(ctx context.Context, store, src, patch, scratch string, row turnP
 		alternates = append(alternates, patch+".objects")
 	}
 	g.env = []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.splitIndex", "GIT_CONFIG_VALUE_0=false", "GIT_INDEX_FILE=" + index, "GIT_OBJECT_DIRECTORY=" + obj, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + strings.Join(alternates, string(os.PathListSeparator)), "GIT_OPTIONAL_LOCKS=0"}
-	stat, e := g.input(nil, "apply", "--numstat", "-z", patch)
+	paths, e := applyPatchPaths(g, patch, keep)
 	if e != nil {
 		return p, e
 	}
-	var paths, present []string
+	p.paths = paths
+	var present []string
 	selected := map[string]bool{}
 	tracked, e := g.input(nil, "ls-files", "-z")
 	if e != nil {
 		return p, e
 	}
 	trackedPaths := snapList(string(tracked))
-	for _, line := range snapList(string(stat)) {
-		f := strings.SplitN(line, "\t", 3)
-		if len(f) != 3 || !snapPath(f[2]) || slices.Contains(strings.Split(strings.ToLower(f[2]), "/"), ".git") {
-			return p, errors.New("invalid patch paths")
-		}
-		n := f[2]
-		paths = append(paths, n)
+	for _, n := range paths {
 		selected[n] = true
 		if _, e = os.Lstat(filepath.Join(src, n)); e == nil || slices.Contains(trackedPaths, n) {
 			present = append(present, n)
@@ -165,7 +208,6 @@ func planApply(ctx context.Context, store, src, patch, scratch string, row turnP
 			return p, e
 		}
 	}
-	p.paths = paths
 	staged, e := g.get("write-tree")
 	if e != nil {
 		return p, e
@@ -210,6 +252,16 @@ func planApply(ctx context.Context, store, src, patch, scratch string, row turnP
 	}})
 	if e != nil {
 		return p, e
+	}
+	// Remove accepted local resolutions from the job side of the three-way
+	// merge. The worktree capture and final index overlay use only paths.
+	if len(keep) > 0 {
+		if e = overlayIndex(g, patchBase, keep); e != nil {
+			return p, e
+		}
+		if theirs, e = g.get("write-tree"); e != nil {
+			return p, e
+		}
 	}
 	ancestor, e := g.get("rev-parse", patchBase+"^{tree}")
 	if e != nil {
@@ -309,6 +361,7 @@ func planApply(ctx context.Context, store, src, patch, scratch string, row turnP
 		if e != nil {
 			return p, e
 		}
+		p.alreadyStaged = p.resultTree == staged && len(p.delta) == 0
 	}
 	p.final, e = os.ReadFile(index)
 	if e != nil {
@@ -553,6 +606,14 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 			changed++
 		}
 	}
+	if len(o.keepPaths) > 0 {
+		if changed > 1 {
+			return errors.New("--keep-path requires a single changed repository; select one with --repo")
+		}
+		if changed == 0 && (len(rows) == 0 || slices.ContainsFunc(rows, func(row selectedPatch) bool { return row.since <= result.Turn })) {
+			return errors.New("--keep-path requires a changed file in the selected range")
+		}
+	}
 	if o.dir != "" && (changed > 1 || changed == 0 && len(rows) != 1) {
 		var paths []string
 		for _, row := range rows {
@@ -617,7 +678,7 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 				return e
 			}
 		}
-		plan, planErr := planApply(ctx, store, src, patch, temp, row.turnPatch, *base, allowConflicts)
+		plan, planErr := planApply(ctx, store, src, patch, temp, row.turnPatch, *base, o.keepPaths, allowConflicts)
 		if planErr != nil {
 			failures = errors.Join(failures, fmt.Errorf("%s: %w", row.Path, planErr))
 			continue
@@ -646,6 +707,22 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 		if len(conflicts) > 0 {
 			return nil
 		}
+		// Explicit ranges can replay an earlier selection. Reusing the same
+		// local resolutions on an unchanged target needs no second receipt.
+		if len(o.keepPaths) > 0 && plans[0].alreadyStaged {
+			p := plans[0]
+			var same bool
+			if err := readApplyLog(applyLogProject(id), func(r applyRecord) {
+				if r.appliedJob == (appliedJob{Host: host, Job: id, RunID: runID}) && r.Repo == p.repo &&
+					r.TargetRepository == p.index && r.TargetRepositoryKey == p.targetKey {
+					same = r.Turn == result.Turn && r.SinceTurn == p.since && r.ResultTree == p.resultTree &&
+						r.Changeset == result.Changeset && slices.Equal(r.KeptPaths, o.keepPaths) &&
+						(r.TargetHead == nil && p.head == "" || r.TargetHead != nil && *r.TargetHead == p.head)
+				}
+			}); err != nil || same {
+				return err
+			}
+		}
 		log := filepath.Join(project, "apply-log.jsonl")
 		b, readErr := os.ReadFile(log)
 		if readErr != nil && !os.IsNotExist(readErr) {
@@ -659,21 +736,27 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 			}
 			entry := fields{"job": id, "host": host, "run_id": runID, "base": base, "turn": result.Turn, "repo": plan.repo, "source": plan.src, "operation": operation, "target_repository": plan.index, "target_repository_key": plan.targetKey, "patch": plan.patch, "applied_at": timeshim.Or(contextClock(ctx)).Now().UTC().Format(time.RFC3339Nano)}
 			entry["since_turn"] = plan.since
+			if len(o.keepPaths) > 0 {
+				entry["kept_paths"] = o.keepPaths
+				entry["applied_paths"] = plan.paths
+			}
 			entry["role"] = result.Role
 			if result.Changeset != "" {
 				entry["changeset"] = result.Changeset
 				entry["modules"] = result.Modules
 				entry["session"] = result.Session
+				entry["baseline"] = result.Baseline.Snapshot
+				if result.Baseline.Snapshot == "" {
+					entry["baseline"] = origin.Snapshot
+				}
+			}
+			if result.Changeset != "" || len(o.keepPaths) > 0 {
 				// apply stages patches and preserves HEAD.
 				entry["target_head_at_apply"] = nil
 				if plan.head != "" {
 					entry["target_head_at_apply"] = plan.head
 				}
 				entry["result_tree"] = plan.resultTree
-				entry["baseline"] = result.Baseline.Snapshot
-				if result.Baseline.Snapshot == "" {
-					entry["baseline"] = origin.Snapshot
-				}
 			}
 			if plan.incremental {
 				delete(entry, "patch")
@@ -693,6 +776,9 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 		}
 	}
 	for _, plan := range plans {
+		for _, name := range o.keepPaths {
+			fmt.Printf("Kept local path: %s/%s\n", plan.repo, name)
+		}
 		if plan.repo == result.ModuleRepository {
 			for _, name := range hotspotFiles(plan.paths, result.Hotspots, result.FoldPaths) {
 				fmt.Printf("Hotspot: %s/%s\n", plan.repo, name)
@@ -727,30 +813,46 @@ func applyLogProject(id string) string {
 	return project
 }
 
-func applyGlobalHotspots(ctx context.Context, id string, origin submissionOrigin, result turnResult, m Manifest) (string, []string, error) {
-	def, err := readProject(applyLogProject(id))
-	if err != nil || def.ModulesFile == "" && len(def.ModulesCmd) == 0 {
+func applyGlobalHotspots(ctx context.Context, id string, origin submissionOrigin, m Manifest) (string, []string, error) {
+	project := applyLogProject(id)
+	def, err := readProject(project)
+	standalone := os.IsNotExist(err) && len(m.Repositories) == 1
+	if standalone {
+		def = projectDefinition{ModulesFile: ".cx/modules.json"}
+		err = nil
+	} else if os.IsNotExist(err) {
+		diagnosticf("cx: hotspot check skipped: no project definition for %q\n", project)
+		return "", nil, nil
+	}
+	if err != nil {
 		return "", nil, err
 	}
-	if result.Baseline.Snapshot != "" && result.Baseline.Snapshot != origin.Snapshot {
-		m, err = loadSnapshot(result.Baseline.Snapshot)
+	if def.ModulesFile == "" && len(def.ModulesCmd) == 0 {
+		diagnosticf("cx: hotspot check skipped: project %q has no module table configured\n", project)
+		return "", nil, nil
+	}
+	var repo string
+	if len(m.Repositories) == 1 && def.ModulesRepo == "" {
+		repo = m.Repositories[0].Path
+	} else {
+		root, rootErr := m.sourceRoot(ctx, origin.Source)
+		if rootErr != nil {
+			return "", nil, rootErr
+		}
+		sources := make(map[string]string, len(m.Repositories))
+		for _, member := range m.Repositories {
+			sources[member.Path] = filepath.Join(root, member.Path)
+		}
+		repo, err = moduleRepository(ctx, m, sources, def)
 		if err != nil {
 			return "", nil, err
 		}
 	}
-	root, err := m.sourceRoot(ctx, origin.Source)
-	if err != nil {
-		return "", nil, err
-	}
-	sources := make(map[string]string, len(m.Repositories))
-	for _, member := range m.Repositories {
-		sources[member.Path] = filepath.Join(root, member.Path)
-	}
-	repo, err := moduleRepository(ctx, m, sources, def)
-	if err != nil {
-		return "", nil, err
-	}
 	table, err := snapshotModuleTable(ctx, m, repo, def)
+	if standalone && errors.Is(err, errModulesFileMissing) {
+		diagnosticf("cx: hotspot check skipped: no project definition for %q or frozen %s\n", project, def.ModulesFile)
+		return "", nil, nil
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -803,14 +905,14 @@ func applyOrigin(dir string) (submissionOrigin, string, Manifest, error) {
 
 // preloadApplyHotspots fills global hotspots for jobs without declared modules.
 func preloadApplyHotspots(ctx context.Context, id, dir string, result *turnResult) {
-	if len(result.Modules) != 0 {
+	if len(result.Modules) != 0 || result.ModuleRepository != "" {
 		return
 	}
 	origin, _, manifest, err := applyOrigin(dir)
 	if err == nil {
 		var repo string
 		var hotspots []string
-		if repo, hotspots, err = applyGlobalHotspots(ctx, id, origin, *result, manifest); err == nil {
+		if repo, hotspots, err = applyGlobalHotspots(ctx, id, origin, manifest); err == nil {
 			result.ModuleRepository, result.Hotspots = repo, hotspots
 			return
 		}

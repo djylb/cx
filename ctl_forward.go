@@ -164,10 +164,32 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		}
 		return r.output()
 	}
-	r, e := h.invoke(ctx, controlCallIdle, false, append(action, argv...)...)
+	idle := controlCallIdle
+	var closeID string
+	if op == "close" {
+		for _, arg := range argv {
+			if value, ok := strings.CutPrefix(arg, "--timeout="); ok {
+				limit, err := time.ParseDuration(value)
+				if err != nil {
+					return ctlUsage(op, err)
+				}
+				if err = validateCloseObservation(limit); err != nil {
+					return ctlUsage(op, err)
+				}
+				idle = max(controlCallIdle, limit+15*time.Second)
+			}
+			if value, ok := strings.CutPrefix(arg, "--cmd-id="); ok {
+				closeID = value
+			}
+		}
+	}
+	r, e := h.invoke(ctx, idle, false, append(action, argv...)...)
 	if e != nil {
 		if op == "close" && errors.Is(e, ctlExit(9)) {
-			diagnosticf("cx: close outcome unknown for %q without a node response. Check job status (`cx status JOB`) before retrying and reuse the original --cmd-id if one was supplied.\n", args[0])
+			diagnosticf("cx: close outcome unknown for %q without a node response. Check job status (`cx status JOB`) before retrying.\n", args[0])
+			if closeID != "" {
+				diagnosticf("cx: reuse close --cmd-id %q to observe the same operation.\n", closeID)
+			}
 		}
 		return e
 	}
@@ -210,15 +232,19 @@ func controlOperands(op string, args []string) ([]string, error) {
 		}
 		key, value, set := strings.Cut(arg, "=")
 		key = strings.TrimLeft(key, "-")
-		if f.Lookup(key) == nil {
+		option := f.Lookup(key)
+		if option == nil {
 			return nil, fmt.Errorf("unknown flag %s", arg)
 		}
 		if !set {
-			if i+1 == len(args) {
+			if b, ok := option.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+				value = "true"
+			} else if i+1 == len(args) {
 				return nil, fmt.Errorf("%s requires a value", arg)
+			} else {
+				i++
+				value = args[i]
 			}
-			i++
-			value = args[i]
 		}
 		operands = append(operands, operand{key, value})
 	}
@@ -411,20 +437,37 @@ func say(ctx context.Context, dir, host, id string, opts options, args []string,
 			return err
 		}
 	}
-	var inReplyTo string
-	if handled, dispatchErr := opts.dispatch(ctx, dir, "say", args, &identity); handled {
-		if !errors.Is(dispatchErr, errNoPendingRequest) || opts.request == "" {
-			return dispatchErr
+	var previous stateRecord
+	if opts.opID != "" {
+		if _, err = jobPath(dir, opts.opID); err != nil {
+			return err
 		}
-		inReplyTo, err = nonblockingAsk(dir, identity.run, opts.request)
+		if opts.opID == initialForkOp {
+			return errors.New("operation ID is reserved")
+		}
+		previous, err = inboxRecord(dir, opts.opID)
 		if err != nil {
 			return err
 		}
-		if inReplyTo == "" {
-			return dispatchErr
-		}
-		if opts.answers != "" || opts.generation != 0 || opts.input != "" || len(opts.images) != 0 {
-			return errors.New("a non-blocking ask takes text or @file")
+	}
+	var inReplyTo string
+	// The ID of an ordinary message keeps its meaning if the job has
+	// since entered a different turn or is waiting on an engine request.
+	if previous.Kind != "msg" || opts.request != "" || opts.answers != "" || opts.generation != 0 {
+		if handled, dispatchErr := opts.dispatch(ctx, dir, "say", args, &identity); handled {
+			if !errors.Is(dispatchErr, errNoPendingRequest) || opts.request == "" {
+				return dispatchErr
+			}
+			inReplyTo, err = nonblockingAsk(dir, identity.run, opts.request)
+			if err != nil {
+				return err
+			}
+			if inReplyTo == "" {
+				return dispatchErr
+			}
+			if opts.answers != "" || opts.generation != 0 || opts.input != "" || len(opts.images) != 0 {
+				return errors.New("a non-blocking ask takes text or @file")
+			}
 		}
 	}
 	name, msg, err := prepareMessage(opts, args)
@@ -432,16 +475,9 @@ func say(ctx context.Context, dir, host, id string, opts options, args []string,
 		return err
 	}
 	msg.InReplyTo = inReplyTo
-	if inReplyTo != "" && opts.opID != "" {
-		if _, err = jobPath(dir, opts.opID); err != nil {
-			return err
-		}
-		if opts.opID == initialForkOp {
-			return errors.New("operation ID is reserved")
-		}
-		name = opts.opID
-	}
-	if host != "" {
+	// A repeated message is validated by the mailbox without starting a
+	// runner or delivering another copy.
+	if host != "" && previous.Seq == 0 {
 		if isTerminal(s.State) {
 			if len(msg.Input) != 0 && s.Engine != "cmd" {
 				eng, engineErr := lookupEngine(s.Engine)

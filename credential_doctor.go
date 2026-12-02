@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -123,4 +124,60 @@ func credentialDoctor(root string, h *hostConfig, out fields) {
 		profiles[name] = info
 	}
 	out["profiles"] = profiles
+}
+
+// Inspect command lookup without running the executable or returning any
+// PATH entries, including entries assembled from private env_file values.
+func jobPathDoctor(root string, h *hostConfig, lookup string) fields {
+	inherited := os.Getenv("PATH")
+	shimmed := shimPath(inherited)
+	profilePath := func(name string) fields {
+		p, err := h.profile(name)
+		if err != nil {
+			return fields{"source": "unavailable", "warning": "profile is invalid"}
+		}
+		values, err := p.readEnvFile(root, shimmed)
+		if err != nil {
+			return fields{"source": "unavailable", "warning": "env_file could not be loaded"}
+		}
+		path, source := shimmed, "inherited"
+		if shimmed != inherited {
+			source = "inherited_with_shims"
+		}
+		if value, ok := values["PATH"]; ok {
+			path, source = value, "host_env_file"
+			if name != "" && h.Profiles[name].EnvFile != "" {
+				source = "profile_env_file"
+			}
+		}
+		row := fields{"source": source, "entries": len(filepath.SplitList(path))}
+		if lookup != "" {
+			extensions, ok := values["PATHEXT"]
+			if !ok {
+				extensions = os.Getenv("PATHEXT")
+			}
+			_, entry := lookupJobPath(lookup, path, extensions)
+			row["lookup"] = fields{"name": lookup, "found": entry > 0, "path_entry": entry}
+		}
+		return row
+	}
+	profiles := map[string]fields{}
+	for name := range h.Profiles {
+		if name != "" {
+			profiles[name] = profilePath(name)
+		}
+	}
+	base := profilePath("")
+	current := base
+	if h.DefaultProfile != "" {
+		current = profiles[h.DefaultProfile]
+		if current == nil {
+			current = profilePath(h.DefaultProfile)
+		}
+	}
+	out := maps.Clone(current)
+	out["default_profile"] = h.DefaultProfile
+	out["base"] = base
+	out["profiles"] = profiles
+	return out
 }

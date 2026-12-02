@@ -48,7 +48,11 @@ func waitRPC(ctx context.Context, h endpoint, limit time.Duration, op string, re
 	const transportGrace = 15 * time.Second
 	attempt, cancel := timeshim.WithTimeout(ctx, timeshim.Or(contextClock(ctx)), limit+transportGrace)
 	defer cancel()
-	r, err := h.invokeWithDiagnostics(attempt, limit+2*time.Second, false, false, op, string(b))
+	var opts invocationOptions
+	if op == "wait-poll" && h.observationRelay != nil {
+		opts.observation = "cx wait --any: " + h.name
+	}
+	r, err := h.invokeWithOptions(attempt, limit+2*time.Second, opts, op, string(b))
 	if err != nil {
 		return reply{}, waitUnavailable{fmt.Errorf("%s: %w", op, err)}
 	}

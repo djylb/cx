@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -170,21 +171,57 @@ func findReuse(ctx context.Context, raw string) error {
 	}
 	return nil
 }
-func runReuseKey(sid SnapshotID, src string, cmd []string) string {
-	b, _ := json.Marshal([]any{sid, src, cmd})
+func runReuseKey(sid SnapshotID, src string, cmd, env []string) string {
+	input := []any{sid, src, cmd}
+	if len(env) > 0 {
+		input = append(input, env)
+	}
+	b, _ := json.Marshal(input)
 	return snapSum(b)
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func addCommandEnv(env *map[string]string, entry string) error {
+func parseCommandEnv(entry string) (string, string, error) {
 	key, val, ok := strings.Cut(entry, "=")
 	if !ok || !envName.MatchString(key) {
-		return errors.New("--env requires NAME=VALUE")
+		return "", "", errors.New("--env requires NAME=VALUE")
+	}
+	return key, val, nil
+}
+
+func addCommandEnv(env *map[string]string, entry string, windows bool) error {
+	key, val, err := parseCommandEnv(entry)
+	if err != nil {
+		return err
 	}
 	if *env == nil {
 		*env = map[string]string{}
 	}
-	(*env)[key] = val
+	(*env)[commandEnvKey(key, windows)] = val
 	return nil
+}
+
+// Keep submission flags in caller order until the execution node parses them.
+// Reuse queries compare a map with the node's persisted config instead.
+func reuseCommandEnv(ctx context.Context, h endpoint, entries []string) (map[string]string, error) {
+	platform := h.Platform
+	if h.SSH == "" {
+		platform = runtime.GOOS
+	}
+	var env map[string]string
+	for _, entry := range entries {
+		key, _, _ := strings.Cut(entry, "=")
+		if platform == "" && commandEnvKey(key, true) != key {
+			var err error
+			platform, err = detectPlatform(ctx, h)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := addCommandEnv(&env, entry, strings.HasPrefix(platform, "windows")); err != nil {
+			return nil, err
+		}
+	}
+	return env, nil
 }

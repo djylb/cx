@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/djylb/timeshim"
@@ -67,6 +68,7 @@ func (r *runner) publishOutputTail() error {
 
 func (r *runner) serveCommand() (err error) {
 	var cmd *exec.Cmd
+	search := !r.c.Shell && executableName(r.c.Argv[0])
 	var abandoned bool
 	// Publish terminal status only after output and progress are flushed.
 	defer func() {
@@ -75,10 +77,14 @@ func (r *runner) serveCommand() (err error) {
 		r.s.Finished = 1
 		r.s.LastEvent = time.Now().UTC()
 		if r.s.ExitCode != nil && *r.s.ExitCode != 0 {
-			r.s.FailedCommand = &failedCommand{brief(cmd.String()), *r.s.ExitCode}
+			name := cmd.String()
+			if search {
+				name = strings.Join(cmd.Args, " ")
+			}
+			r.s.FailedCommand = &failedCommand{brief(r.c.secret.text(name)), *r.s.ExitCode}
 		}
 		if err != nil {
-			r.s.Error = err.Error()
+			r.s.Error = r.c.secret.text(err.Error())
 			r.s.State = "failed"
 		}
 		if r.s.State == "done" {
@@ -123,13 +129,34 @@ func (r *runner) serveCommand() (err error) {
 		r.s.State, r.s.CompletedStatus = "failed", "interrupted"
 		return r.note("command/stop", "interrupted before start")
 	}
-	cmd = commandArgv(r.c.Argv, r.c.Shell)
+	if search {
+		cmd = &exec.Cmd{Args: r.c.Argv}
+	} else {
+		cmd = commandArgv(r.c.Argv, r.c.Shell)
+	}
 	cmd.Dir = r.c.Dir
+	r.c.mark(cmd, r.dir)
+	if search {
+		name := cmd.Args[0]
+		env := cmd.Environ()
+		cmd.Path, _ = lookupJobPath(name, jobEnvValue(env, "PATH"), jobEnvValue(env, "PATHEXT"))
+		if cmd.Path == "" {
+			return &exec.Error{Name: name, Err: exec.ErrNotFound}
+		}
+	}
 	output, _ := r.c.secret.output(cmd, out)
 	cmd.Stdout, cmd.Stderr = output, output
-	r.c.mark(cmd, r.dir)
 	child, err := startManagedCommand(cmd, &r.c, false)
 	if err != nil {
+		if search {
+			// A resolved directory may come from a private env_file.
+			if e, ok := err.(*os.PathError); ok && e.Path == cmd.Path {
+				return &os.PathError{Op: e.Op, Path: cmd.Args[0], Err: e.Err}
+			}
+			if e, ok := err.(*exec.Error); ok && e.Name == cmd.Path {
+				return &exec.Error{Name: cmd.Args[0], Err: e.Err}
+			}
+		}
 		return err
 	}
 	finished := false
@@ -189,7 +216,7 @@ func (r *runner) serveCommand() (err error) {
 		r.s.State = "done"
 		if waitErr != nil {
 			r.s.State = "failed"
-			r.s.Error = waitErr.Error()
+			r.s.Error = r.c.secret.text(waitErr.Error())
 		}
 		return r.note("command/exit", fmt.Sprintf("exit_code=%d", *r.s.ExitCode))
 	}
@@ -232,6 +259,35 @@ func commandArgv(argv []string, shell bool) *exec.Cmd {
 		return shellCommand(argv[0])
 	}
 	return exec.Command(argv[0], argv[1:]...)
+}
+
+func executableName(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		filepath.Base(name) == name && filepath.VolumeName(name) == "" && !strings.ContainsRune(name, 0)
+}
+
+func jobEnvValue(env []string, name string) string {
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		if key == name || runtime.GOOS == "windows" && strings.EqualFold(key, name) {
+			return value
+		}
+	}
+	return ""
+}
+
+// Search the child's PATH without changing the runner's process environment.
+func lookupJobPath(name, path, extensions string) (string, int) {
+	for i, dir := range filepath.SplitList(path) {
+		// Require an explicit path when running a program from the job directory.
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if candidate := jobExecutable(filepath.Join(dir, name), extensions); candidate != "" {
+			return candidate, i + 1
+		}
+	}
+	return "", 0
 }
 
 // Auxiliary commands have no job of their own. Their processes are scoped

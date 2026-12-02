@@ -686,7 +686,16 @@ func resultDest(host, id, gen, turn string) (string, error) {
 	}
 	return filepath.Join(p, "turn-"+turn), nil
 }
-func selectResultTurn(ctx context.Context, h endpoint, id, turn string, wait bool) (status, observedResult, error) {
+
+type resultSelection int
+
+const (
+	currentResult resultSelection = iota
+	waitForResult
+	latestSealedResult
+)
+
+func selectResultTurn(ctx context.Context, h endpoint, id, turn string, selection resultSelection) (status, observedResult, error) {
 	var target observedResult
 	if turn != "" {
 		n, err := strconv.ParseInt(turn, 10, 64)
@@ -709,15 +718,19 @@ func selectResultTurn(ctx context.Context, h endpoint, id, turn string, wait boo
 	target.RunID = s.RunID
 	if turn == "" {
 		target.Number = s.Finished
-		switch {
-		case resultInProgress(s):
+		if selection == latestSealedResult {
+			// A later turn may still be active or may have died before sealing.
+			if s.Finished == 0 || s.LastCompleted == "" {
+				return s, target, resultUnavailable("no completed turn selected by the job")
+			}
+		} else if resultInProgress(s) {
 			target.Number++
-		case !readyResult(s) && (!wait || s.LastCompleted == ""):
+		} else if !readyResult(s) && (selection != waitForResult || s.LastCompleted == "") {
 			return s, target, resultUnavailable("no completed turn selected by the job")
 		}
 	}
 	if !resultTurnCompleted(s, target.Number) {
-		if !wait {
+		if selection != waitForResult {
 			return s, target, unsealedTurn(target.Number)
 		}
 		if !isTerminal(s.State) {
@@ -747,7 +760,12 @@ func selectResultTurn(ctx context.Context, h endpoint, id, turn string, wait boo
 }
 
 func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err error) {
-	wait := op == "result" && o.wait
+	selection := currentResult
+	if op == "result" && o.wait {
+		selection = waitForResult
+	} else if (op == "apply" || op == "patch") && (o.sinceTurn != "" || o.incremental) {
+		selection = latestSealedResult
+	}
 	if op == "result" {
 		limit, e := observation(o.timeout)
 		if e != nil {
@@ -761,7 +779,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 				err = cause
 			}
 		}()
-		if wait {
+		if selection == waitForResult {
 			if handled, e := observeSubmission(ctx, host, id, "wait", limit); handled || e != nil {
 				return e
 			}
@@ -806,7 +824,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		return e
 	}
 	if op == "result" && o.reads && o.all {
-		_, target, err := selectResultTurn(ctx, h, id, o.turn, wait)
+		_, target, err := selectResultTurn(ctx, h, id, o.turn, selection)
 		if err != nil {
 			return err
 		}
@@ -816,7 +834,9 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		}
 		return response.output()
 	}
-	if op == "patch" && o.turn != "" && !o.refresh {
+	// A historical lookup can use the last observed registration offline.
+	// Ranges must resolve the live registration, just like their matching apply.
+	if op == "patch" && selection == currentResult && o.turn != "" && !o.refresh {
 		cached, generation, cacheErr := cachedResultDir(host, id, o.turn, false, false)
 		if cacheErr != nil {
 			return cacheErr
@@ -834,7 +854,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 			return e
 		}
 	}
-	s, target, e := selectResultTurn(ctx, h, id, o.turn, wait)
+	s, target, e := selectResultTurn(ctx, h, id, o.turn, selection)
 	if e != nil {
 		return e
 	}

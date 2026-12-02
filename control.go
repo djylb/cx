@@ -124,8 +124,7 @@ func (o *jobStateObserver) read() error {
 		}
 		if o.watchWithdrawals && ack.Result == "withdrawn" && !slices.Contains(o.deliveredWithdrawals, ack.Seq) &&
 			(o.withdrawal == nil || ack.Seq < o.withdrawal.Seq) {
-			inbox := filepath.Join(o.dir, "inbox")
-			message, err := findMailboxID(inbox, filepath.Join(inbox, ".ids", snapSum([]byte(ack.ID))), ack.ID)
+			message, err := inboxRecord(o.dir, ack.ID)
 			if err != nil {
 				return err
 			}
@@ -319,6 +318,7 @@ type observedResult struct {
 // the selected completion, which can precede that status's latest completion.
 type waitObservation struct {
 	Result    *observedResult `json:"result,omitempty"`
+	Message   *waitMessage    `json:"message,omitempty"`
 	EventID   string          `json:"event_id,omitempty"`
 	NoticeKey string          `json:"notice_key,omitempty"`
 	status
@@ -332,6 +332,10 @@ func (o waitObservation) view(now int64) any {
 }
 
 func waitJob(ctx context.Context, dir string, acknowledge bool) (waitObservation, error) {
+	return waitJobMessage(ctx, dir, acknowledge, "")
+}
+
+func waitJobMessage(ctx context.Context, dir string, acknowledge bool, messageID string) (waitObservation, error) {
 	clock := timeshim.Or(contextClock(ctx))
 	observer, err := openJobObservation(dir, stateCursor{}, "")
 	if err != nil {
@@ -410,8 +414,19 @@ func waitJob(ctx context.Context, dir string, acknowledge bool) (waitObservation
 				return observation, errQuestion
 			}
 		}
-		if terminal || advanced || (!question && !busy && (s.State == "waiting" || s.State != "queued" && s.Finished > 0)) {
-			observation := waitResult(initial, s, busy, observer.selected)
+		var messageCompleted bool
+		if messageID != "" && !advanced && busy && (terminal || s.State == "waiting") && s.LastCompleted != "" {
+			// A fast turn can publish completion before the caller observes
+			// its inbox ACK. Its acceptance record disambiguates it from an
+			// older finished turn with unrelated queued input.
+			var lookupErr error
+			messageCompleted, lookupErr = messageAcceptedForTurn(ctx, dir, messageID, s.LastCompleted)
+			if lookupErr != nil && ctx.Err() == nil {
+				return waitObservation{}, lookupErr
+			}
+		}
+		if terminal || advanced || messageCompleted || (!question && !busy && (s.State == "waiting" || s.State != "queued" && s.Finished > 0)) {
+			observation := waitResult(initial, s, busy && !messageCompleted, observer.selected)
 			s = observation.status
 			if s.Engine == "cmd" || terminalCodes[s.State] != 0 {
 				fmt.Printf("job=%s status=%s", s.Job, s.State)

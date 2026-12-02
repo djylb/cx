@@ -34,7 +34,7 @@ func ctlRebase(ctx context.Context, h endpoint, host, id string, o ctlOptions) e
 	if !strings.Contains(id, "/") {
 		return errors.New("rebase requires a project job")
 	}
-	s, target, err := selectResultTurn(ctx, h, id, o.turn, false)
+	s, target, err := selectResultTurn(ctx, h, id, o.turn, currentResult)
 	var cached string
 	if o.host != "" && errors.Is(err, ctlExit(9)) && ctx.Err() == nil {
 		cached, target, err = offlineRebaseResult(host, id, target.Number, o.turn != "", err)

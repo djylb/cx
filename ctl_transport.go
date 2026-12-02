@@ -28,13 +28,15 @@ type ctlExit int
 func (e ctlExit) Error() string { return fmt.Sprintf("exit %d", e) }
 
 type endpoint struct {
-	name     string
-	relay    *endpoint
-	Via      string `toml:"via"`
-	SSH      string `toml:"ssh"`
-	CX       string `toml:"cx"`
-	State    string `toml:"state"`
-	Platform string `toml:"platform"`
+	name             string
+	relay            *endpoint
+	observationRelay *endpoint
+	ObservationVia   string `toml:"observation_via" json:"-"`
+	Via              string `toml:"via"`
+	SSH              string `toml:"ssh"`
+	CX               string `toml:"cx"`
+	State            string `toml:"state"`
+	Platform         string `toml:"platform"`
 	// Manager marks a host that runs its own managing session: submissions to it
 	// first bring its read-only copy of the context layers up to date.
 	Manager   bool `toml:"manager"`
@@ -78,10 +80,18 @@ func loadEndpoints() (endpoints, error) {
 			return nil, e
 		}
 		h.relay = resolved.relay
+		if h.ObservationVia != "" {
+			relay, e := cfg.Hosts.resolve(h.ObservationVia, map[string]bool{n: true})
+			if e != nil || h.SSH == "" || relay.SSH == "" || h.ObservationVia == h.Via {
+				return nil, fmt.Errorf("%s: invalid observation_via %q", n, h.ObservationVia)
+			}
+			h.observationRelay = &relay
+		}
 		cfg.Hosts[n] = h
 	}
 	return cfg.Hosts, nil
 }
+
 func (h endpoint) withPlatform(plat string) endpoint {
 	h.Platform = plat
 	if h.defaultCX {
@@ -332,6 +342,8 @@ func nodeCLI(ctx context.Context, args []string) error {
 			return nodeRefresh(ctx, args[1:])
 		case "rebase-worker":
 			return rebaseWorker(ctx, args[1:])
+		case "close-worker":
+			return closeWorker(ctx, args[1:])
 		case "reads-history":
 			if len(args) == 3 {
 				return nodeReadsHistory(ctx, args[1], args[2])
@@ -598,14 +610,26 @@ func (h endpoint) call(ctx context.Context, per time.Duration, args ...string) (
 	return h.invoke(ctx, per, true, args...)
 }
 func (h endpoint) invoke(parent context.Context, per time.Duration, replay bool, args ...string) (reply, error) {
-	return h.invokeWithDiagnostics(parent, per, replay, true, args...)
+	return h.invokeWithOptions(parent, per, invocationOptions{replay: replay, diagnose: true}, args...)
 }
 
-func (h endpoint) invokeWithDiagnostics(parent context.Context, per time.Duration, replay, diagnose bool, args ...string) (reply, error) {
+type invocationOptions struct {
+	replay, diagnose bool
+	observation      string // Optional command label for retry and recovery diagnostics.
+}
+
+func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, opts invocationOptions, args ...string) (reply, error) {
 	connect := h.connectionBudget(per)
 	ctx, cancel := context.WithTimeout(parent, connect+3*per+15*time.Second)
 	defer cancel()
+	var backup *endpoint
+	if opts.observation != "" {
+		backup = h.observationRelay
+	}
+	const maxAttempts = 4
+	var outage time.Time
 	for i := 0; ; i++ {
+		started := time.Now()
 		attempt, stop := context.WithCancel(ctx)
 		cmd, err := h.transportCommand(attempt, args, per)
 		if err != nil {
@@ -615,6 +639,12 @@ func (h endpoint) invokeWithDiagnostics(parent context.Context, per time.Duratio
 			}
 			return reply{}, err
 		}
+		if backup != nil {
+			// Leave enough of a wait poll's transport grace for the second
+			// route. A relay heartbeat does not establish target reachability.
+			cmd.connect = min(cmd.connect, 7*time.Second)
+			cmd.connectUntilReady = true
+		}
 		var out, diag bytes.Buffer
 		err = cmd.run(ctx, stop, &out, &diag)
 		b := out.Bytes()
@@ -623,27 +653,52 @@ func (h endpoint) invokeWithDiagnostics(parent context.Context, per time.Duratio
 			i--
 			continue
 		}
-		if err == nil {
-			return reply{b, 0}, nil
-		}
-		if code, ok := h.nodeExit(err); ok {
-			if diagnose && diag.Len() > 0 {
+		if code, nodeExited := h.nodeExit(err); err == nil || nodeExited {
+			if !outage.IsZero() {
+				diagnosticf("%s: connection recovered after %s\n", opts.observation, time.Since(outage).Round(time.Millisecond))
+			}
+			if err != nil && opts.diagnose && diag.Len() > 0 {
 				diagnosticf("%s", cleanDiag(diag.Bytes()))
 			}
 			return reply{b, code}, nil
 		}
 		if cause := parent.Err(); cause != nil {
-			if !diagnose && errors.Is(err, cause) {
+			if !opts.diagnose && errors.Is(err, cause) {
 				return reply{}, fmt.Errorf("%w: %w", ctlExit(9), err)
 			}
 			return reply{}, errors.Join(ctlExit(9), cause)
 		}
-		if !replay || i == 3 || ctx.Err() != nil || h.SSH == "" {
-			if !diagnose {
+		if opts.observation != "" && h.observationRelay != nil && ctx.Err() == nil {
+			canFailOver, identityRejected := observationRouteFailure(err, diag.String())
+			if identityRejected {
+				opts.replay = false
+			}
+			if canFailOver && backup != nil && i+1 < maxAttempts {
+				if outage.IsZero() {
+					outage = started
+				}
+				diagnosticf("%s: transport unavailable, trying relay %s (attempt %s): %s\n", opts.observation,
+					h.ObservationVia, time.Since(started).Round(time.Millisecond), brief(fmt.Sprintf("%v %s", err, cleanDiag(diag.Bytes()))))
+				h.Via, h.relay, backup = h.ObservationVia, backup, nil
+				continue
+			}
+		}
+		if !opts.replay || i+1 >= maxAttempts || ctx.Err() != nil || h.SSH == "" {
+			if !opts.diagnose {
 				return reply{}, fmt.Errorf("%w: %v %s", ctlExit(9), err, cleanDiag(diag.Bytes()))
 			}
-			diagnosticf("node invocation: %v %s\n", err, cleanDiag(diag.Bytes()))
+			if opts.observation != "" {
+				diagnosticf("%s: transport unavailable after attempt %d (%s): %s\n",
+					opts.observation, i+1, time.Since(started).Round(time.Millisecond), brief(fmt.Sprintf("%v %s", err, cleanDiag(diag.Bytes()))))
+			} else {
+				diagnosticf("node invocation: %v %s\n", err, cleanDiag(diag.Bytes()))
+			}
 			return reply{}, ctlExit(9)
+		}
+		if opts.observation != "" && outage.IsZero() {
+			outage = started
+			diagnosticf("%s: transport unavailable, retrying (attempt %s): %s\n",
+				opts.observation, time.Since(started).Round(time.Millisecond), brief(fmt.Sprintf("%v %s", err, cleanDiag(diag.Bytes()))))
 		}
 		if err = pause(ctx, time.Second<<i); err != nil {
 			return reply{}, errors.Join(ctlExit(9), parent.Err())

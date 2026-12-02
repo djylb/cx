@@ -81,14 +81,19 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 	if record.Seq == 0 {
 		record.ID = opt.ID // The job became terminal before a request was appended.
 	}
+	clock := timeshim.Or(contextClock(ctx))
+	ctx, cancel := timeshim.WithTimeout(ctx, clock, 60*time.Second)
+	defer cancel()
+	return awaitDeliveredClose(ctx, dir, id, s, start, record, id.check)
+}
+
+func awaitDeliveredClose(ctx context.Context, dir string, id jobIdentity, s status, start stateCursor, record stateRecord, check func(string, status) error) (*closeConfirmation, error) {
 	tail, err := openStateTail(dir, start)
 	if err != nil {
 		return nil, err
 	}
 	defer closeBestEffort(tail)
 	clock := timeshim.Or(contextClock(ctx))
-	ctx, cancel := timeshim.WithTimeout(ctx, clock, 60*time.Second)
-	defer cancel()
 	var probe time.Time
 	for {
 		if err := id.checkDir(dir); err != nil {
@@ -99,16 +104,18 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 			return nil, err
 		}
 		var withdrawn bool
+		var closing *closeConfirmation
 		for _, item := range records {
 			if item.Final {
 				var terminal status
 				if err := decodeJobStatus(item, &terminal); err != nil {
 					return nil, err
 				}
-				if err := id.check(dir, terminal); err != nil {
+				if err := check(dir, terminal); err != nil {
 					return nil, err
 				}
-				return &closeConfirmation{id, terminal, item.position}, nil
+				closing = &closeConfirmation{id, terminal, item.position}
+				break
 			}
 			if item.Kind == "inbox_ack" {
 				var ack inboxAck
@@ -123,10 +130,13 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 		if withdrawn {
 			return nil, nil
 		}
+		if closing != nil {
+			return closing, nil
+		}
 		if clock.Now().After(probe) {
-			if _, err := projectJobStatus(ctx, dir, &s, id); err != nil {
+			if _, err := projectBoundJobStatus(ctx, dir, &s, (*stateWriter).syncHistory, check, id); err != nil {
 				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-					return checkPendingClose(dir, id, record, err)
+					return checkPendingClose(dir, id, record, err, check)
 				}
 				return nil, err
 			}
@@ -134,16 +144,19 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 			if err != nil {
 				return nil, err
 			}
-			if err := id.check(dir, s); err != nil {
+			if err := check(dir, s); err != nil {
 				return nil, err
 			}
 			if s.final && cursor.Seq >= start.Seq {
+				if closeWasWithdrawn(dir, record) {
+					return nil, nil
+				}
 				return &closeConfirmation{id, s, cursor}, nil
 			}
 			probe = clock.Now().Add(time.Second)
 		}
 		if err := timeshim.Sleep(ctx, clock, 50*time.Millisecond); err != nil {
-			return checkPendingClose(dir, id, record, err)
+			return checkPendingClose(dir, id, record, err, check)
 		}
 	}
 }
@@ -151,14 +164,17 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 // Re-read the retained receipts and then status when observation ends. A
 // matching claim records the runner's intent to shut down, and the final frame
 // establishes terminality even if the worker has yet to release ownership.
-func checkPendingClose(dir string, id jobIdentity, record stateRecord, cause error) (*closeConfirmation, error) {
+func checkPendingClose(dir string, id jobIdentity, record stateRecord, cause error, check func(string, status) error) (*closeConfirmation, error) {
 	in, receiptErr := readInboxState(dir)
 	s, cursor, err := loadJobStatus(dir)
 	if err != nil {
 		return nil, closeRequestError(record.ID, "job state unavailable", errors.Join(cause, err))
 	}
-	if err := id.check(dir, s); err != nil {
+	if err := check(dir, s); err != nil {
 		return nil, err
+	}
+	if receiptErr == nil && record.Seq != 0 && in.acks[record.Seq] == (inboxAck{ID: record.ID, Result: "withdrawn", Seq: record.Seq}) {
+		return nil, nil
 	}
 	if s.final {
 		return &closeConfirmation{id, s, cursor}, nil
@@ -172,13 +188,18 @@ func checkPendingClose(dir string, id jobIdentity, record stateRecord, cause err
 	if err := in.checkInboxIdentity(record); err != nil {
 		return nil, err
 	}
-	if in.acks[record.Seq].Result == "withdrawn" {
-		return nil, nil
-	}
 	if in.claims[record.Seq].Action == "close" {
 		return nil, closeRequestError(record.ID, "was claimed by the runner and terminal state is pending", cause)
 	}
 	return nil, closeRequestError(record.ID, "was published and runner claim is unconfirmed. Job state is "+s.State, cause)
+}
+
+func closeWasWithdrawn(dir string, record stateRecord) bool {
+	if record.Seq == 0 {
+		return false
+	}
+	in, err := readInboxState(dir)
+	return err == nil && in.acks[record.Seq] == (inboxAck{ID: record.ID, Result: "withdrawn", Seq: record.Seq})
 }
 
 func closeRequestError(id, phase string, cause error) error {

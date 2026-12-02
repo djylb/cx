@@ -19,18 +19,25 @@ func (*refreshTurnCapture) interrupt(*runner) {}
 func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	f := newControllerFixture(t)
 	ctx := snapTestCtx(t)
-	source := filepath.Join(t.TempDir(), "source")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.home, "config"))
+	root := t.TempDir()
+	source, library := filepath.Join(root, "source"), filepath.Join(root, "library")
 	snapWriteTest(t, filepath.Join(source, "upstream"), "old\n")
 	snapWriteTest(t, filepath.Join(source, "conflict"), "old\n")
-	git := func(args ...string) {
-		t.Helper()
-		cliOutput(t, 0, nil, "git", append([]string{"-C", source}, args...)...)
+	snapWriteTest(t, filepath.Join(library, "upstream"), "old\n")
+	for _, repo := range []string{source, library} {
+		cliOutput(t, 0, nil, "git", "-C", repo, "init", "-q")
+		cliOutput(t, 0, nil, "git", "-C", repo, "add", "--all")
+		cliOutput(t, 0, nil, "git", "-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
 	}
-	git("init", "-q")
-	git("add", "--all")
-	git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
+	cliOutput(t, 0, nil, f.cx, "project", "init", "p", "--repo", source, "--repo", library)
+	_, definition, err := resolveProject(ctx, source, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := FreezeOptions{Repositories: definition.Repositories}
 
-	initial, manifest, err := Freeze(ctx, source, FreezeOptions{})
+	initial, manifest, err := Freeze(ctx, source, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +58,42 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	r.c.Dir = prep.Source
 	if err = writeJSON(filepath.Join(work, "request.json"), jobSubmission{Snapshot: initial}); err != nil {
 		t.Fatal(err)
+	}
+	fork := runner{ctx: ctx, root: os.Getenv("CXRUN_STATE"), c: config{Dir: prep.Source, ForkThread: "source-thread"}}
+	ownerReady := make(chan struct{})
+	go func() {
+		defer close(ownerReady)
+		r.prepareSnapshotProvenance(work)
+	}()
+	fork.prepareSnapshotProvenance("")
+	<-ownerReady
+	firstFile := snapshotProvenancePath(work, initial)
+	firstHint := filepath.ToSlash(firstFile)
+	if !strings.Contains(fork.provenanceNote, firstHint) || !strings.Contains(r.provenanceNote, firstHint) {
+		t.Fatalf("concurrent starters missed shared provenance: owner=%q fork=%q", r.provenanceNote, fork.provenanceNote)
+	}
+	firstIdentity, err := os.Stat(firstFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork.provenanceNote = ""
+	readProvenance := func(want SnapshotID) []snapshotRepositoryProvenance {
+		t.Helper()
+		var view snapshotProvenance
+		if readErr := readJSON(snapshotProvenancePath(work, want), &view); readErr != nil {
+			t.Fatal(readErr)
+		}
+		if view.Snapshot != want || len(view.Repositories) != 2 {
+			t.Fatalf("active snapshot provenance = %+v, want %s with two repositories", view, want)
+		}
+		return view.Repositories
+	}
+	oldProvenance := readProvenance(initial)
+	for _, repo := range oldProvenance {
+		if repo.History != "none" || repo.SourceHead == nil || *repo.SourceHead == repo.FrozenOID {
+			t.Fatalf("invalid history-free provenance %+v", repo)
+		}
+		cliOutput(t, 128, nil, "git", "-C", filepath.Join(filepath.Dir(prep.Source), repo.Path), "cat-file", "-t", *repo.SourceHead)
 	}
 	origin, err := originFile("local", id, s.RunID)
 	if err != nil {
@@ -74,6 +117,7 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	checkFileCount("status", 0, "engine_events")
 	checkFileCount("show", 0, "engine_events")
 	snapWriteTest(t, filepath.Join(source, "upstream"), "new baseline\n")
+	snapWriteTest(t, filepath.Join(library, "upstream"), "new library baseline\n")
 	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id)
 	if base, readErr := readJobBaseline(work); readErr != nil || base.Snapshot != "" {
 		t.Fatalf("baseline changed during active turn: %+v, %v", base, readErr)
@@ -106,6 +150,20 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	base, err := readJobBaseline(work)
 	if err != nil || base.Snapshot == initial || base.FromTurn != 2 {
 		t.Fatalf("baseline = %+v, %v", base, err)
+	}
+	refreshed := readProvenance(base.Snapshot)
+	for i, repo := range refreshed {
+		if repo.Path != oldProvenance[i].Path || repo.FrozenTree == oldProvenance[i].FrozenTree || repo.FrozenOID == oldProvenance[i].FrozenOID {
+			t.Fatalf("refresh retained stale provenance: %+v", repo)
+		}
+	}
+	refreshedHint := filepath.ToSlash(snapshotProvenancePath(work, base.Snapshot))
+	if !strings.Contains(r.provenanceNote, refreshedHint) {
+		t.Fatalf("refresh retained stale provenance hint: %q", r.provenanceNote)
+	}
+	fork.updateSnapshotProvenance()
+	if !strings.Contains(fork.provenanceNote, refreshedHint) {
+		t.Fatalf("fork retained stale provenance after owner refresh: %q", fork.provenanceNote)
 	}
 	if out := cliOutput(t, 0, nil, f.cx, "ls", "--all"); !strings.Contains(string(out), string(base.Snapshot)[:12]) || strings.Contains(string(out), "source=1") {
 		t.Fatalf("listing = %s", out)
@@ -142,6 +200,14 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	}
 	snapWriteTest(t, filepath.Join(prep.Source, "conflict"), "job version\n")
 	snapWriteTest(t, filepath.Join(source, "conflict"), "upstream version\n")
+	conflictID, _, err := Freeze(ctx, source, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provenanceFile := snapshotProvenancePath(work, conflictID)
+	if err = os.MkdirAll(provenanceFile, 0700); err != nil {
+		t.Fatal(err)
+	}
 	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id)
 	if question, refreshErr := r.refreshBeforeTurn(); !question || refreshErr != nil {
 		t.Fatalf("conflicting refresh: question=%v, error=%v", question, refreshErr)
@@ -158,8 +224,27 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if conflicted.Snapshot != conflictID || conflicted.Question == "" {
+		t.Fatalf("conflicting baseline was not installed: %+v", conflicted)
+	}
+	stored, _, err := loadJobStatus(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.State != "waiting_input" || stored.LastCompleted != r.s.LastCompleted ||
+		r.inbox.acks[r.inbox.lastRefresh.Seq].Result != "delivered" || r.outstandingRefreshNote() != "" {
+		t.Fatalf("provenance failure changed refresh delivery: %+v, note=%q", stored, r.outstandingRefreshNote())
+	}
+	if strings.Contains(r.provenanceNote, snapshotProvenanceFilename) || !strings.Contains(r.provenanceNote, string(conflicted.Snapshot)) || !strings.Contains(r.provenanceNote, "temporarily unavailable") {
+		t.Fatalf("provenance failure retained a stale hint: %q", r.provenanceNote)
+	}
+	closeBestEffort(r.inbox.tail)
+	r.inbox = nil
+	if question, refreshErr := r.refreshBeforeTurn(); question || refreshErr != nil || r.s.Finished != stored.Finished {
+		t.Fatalf("conflicting refresh repeated: question=%v, error=%v, finished=%d", question, refreshErr, r.s.Finished)
+	}
 	snapWriteTest(t, filepath.Join(source, "upstream"), "later upstream\n")
-	wanted, _, err := Freeze(ctx, source, FreezeOptions{})
+	wanted, _, err := Freeze(ctx, source, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,12 +275,19 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.releaseSlot)
+	if err = os.Remove(provenanceFile); err != nil {
+		t.Fatal(err)
+	}
 	if err = r.input("inspect the previous baseline", "followup", false); err != nil {
 		t.Fatal(err)
 	}
 	if len(capture.input) != 2 || !strings.Contains(capture.input[0]["text"].(string), note) || capture.input[1]["text"] != "inspect the previous baseline" {
 		t.Fatalf("follow-up input = %v", capture.input)
 	}
+	if !strings.Contains(capture.input[0]["text"].(string), filepath.ToSlash(provenanceFile)) || r.provenanceNote != "" {
+		t.Fatalf("refresh pointer did not deliver once: %v, pending=%q", capture.input, r.provenanceNote)
+	}
+	readProvenance(conflicted.Snapshot)
 	if err = r.finish(turn{ID: "followup", Status: "completed", Items: []item{{Type: "agentMessage", Text: "STATUS: DONE\n\ninspected"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +305,17 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	if question, retryErr := r.refreshBeforeTurn(); question || retryErr != nil {
 		t.Fatalf("retry after resolving conflict: question=%v, error=%v", question, retryErr)
 	}
-	if active, activeErr := currentJobBaseline(work); activeErr != nil || active.Snapshot != wanted || r.outstandingRefreshNote() != "" {
-		t.Fatalf("retried baseline = %s, note = %q, error = %v", active.Snapshot, r.outstandingRefreshNote(), activeErr)
+	active, err := currentJobBaseline(work)
+	if err != nil {
+		t.Fatalf("read baseline after retry: %v", err)
+	}
+	if note := r.outstandingRefreshNote(); active.Snapshot != wanted || note != "" {
+		t.Fatalf("retried baseline = %s, want %s, note = %q", active.Snapshot, wanted, note)
+	}
+	readProvenance(wanted)
+	readProvenance(base.Snapshot)
+	readProvenance(initial)
+	if current, statErr := os.Stat(firstFile); statErr != nil || !os.SameFile(firstIdentity, current) {
+		t.Fatalf("earlier provenance file was replaced: %v", statErr)
 	}
 }

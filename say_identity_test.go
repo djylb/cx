@@ -27,6 +27,143 @@ func TestControllerSayValidatesBeforeResume(t *testing.T) {
 	}
 }
 
+func TestControllerWaitDistinguishesSayReceiptFromWork(t *testing.T) {
+	f := newControllerFixture(t)
+	root, work := os.Getenv("CXRUN_STATE"), t.TempDir()
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FIXMODE", "say-recovery")
+	const continuation = "Inspect the retained workspace and continue only missing work."
+	t.Setenv("FIXNUDGE", continuation)
+	policy := t.TempDir()
+	t.Setenv("CX_POLICY_DIR", policy)
+	snapWriteTest(t, filepath.Join(policy, "preamble.md"), "")
+	t.Setenv("CX_SNAPSHOT_STORE", filepath.Join(f.home, "snapshots"))
+	if err := os.Symlink(f.cx, filepath.Join(f.home, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(f.home, "prompt")
+	snapWriteTest(t, prompt, "task")
+	cliOutput(t, 0, nil, "git", "-C", work, "init", "-q")
+	snapWriteTest(t, filepath.Join(work, "input.txt"), "input")
+	const id, addr = "p/say-recovery", "local:p/say-recovery"
+	dir := filepath.Join(root, filepath.FromSlash(id))
+	cliOutput(t, 0, nil, f.cx, "run", "local", work, "say-recovery", prompt, "--engine", "codex", "--no-tools", "--context", "none")
+	t.Cleanup(func() { cliOutput(t, 0, nil, f.cx, "close", addr) })
+	cliOutput(t, 0, nil, f.cx, "wait", addr, "--timeout", "15s")
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	initial, err := awaitFixtureStatus(ctx, dir, func(s status) bool { return s.Finished == 1 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved config
+	if readErr := readJobConfig(dir, &saved); readErr != nil {
+		t.Fatal(readErr)
+	}
+	failed := strings.TrimSpace(string(cliOutput(t, 0, nil, f.cx, "say", addr, "second round")))
+	if !msgName.MatchString(failed) {
+		t.Fatalf("unexpected original say receipt: %q", failed)
+	}
+	wait := func(code int, msgID string) (string, string) {
+		t.Helper()
+		out, diag := cliStreams(t, code, nil, f.cx, "wait", addr, "--timeout", "15s", "--message", msgID)
+		return string(out), diag
+	}
+	out, diag := wait(1, failed)
+	if !strings.Contains(out, "completed_turn=second outcome=failed") ||
+		!strings.Contains(diag, "message="+failed+" run_id="+initial.RunID+" receipt=received delivery=delivered") ||
+		!strings.Contains(diag, "turn=second workspace_activity=unobserved failure_stage=engine_turn") ||
+		!strings.Contains(diag, "cx say '"+addr+"' --op-id NEW_ID @CONTINUATION_FILE") {
+		t.Fatalf("failed turn: stdout=%s stderr=%s", out, diag)
+	}
+	_, hint := cliStreams(t, 1, nil, f.cx, "wait", addr, "--timeout", "15s")
+	if !strings.Contains(hint, "cx wait '"+addr+"' --message ID") {
+		t.Fatalf("failed turn omitted receipt lookup: %s", hint)
+	}
+	const opID = "recovery-1"
+	for range 2 {
+		if got := strings.TrimSpace(string(cliOutput(t, 0, nil, f.cx, "say", addr, "--op-id", opID, continuation))); got != opID {
+			t.Fatalf("continuation receipt: %q", got)
+		}
+	}
+	_, diag = cliStreams(t, 1, nil, f.cx, "say", addr, "--op-id", opID, "different message")
+	if !strings.Contains(diag, "already has a different record") {
+		t.Fatalf("conflicting continuation: %s", diag)
+	}
+	out, diag = wait(0, opID)
+	if !strings.Contains(out, "completed_turn=continued outcome=completed") ||
+		!strings.Contains(diag, "delivery=delivered turn=continued workspace_activity=observed_in_turn") {
+		t.Fatalf("continued turn: stdout=%s stderr=%s", out, diag)
+	}
+	_, diag = wait(0, failed)
+	if !strings.Contains(diag, "receipt=received delivery=delivered") || strings.Contains(diag, "turn=") {
+		t.Fatalf("old receipt attached to a newer turn: %s", diag)
+	}
+	s, _, err := loadJobStatus(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Finished != 3 || s.RunID != initial.RunID {
+		t.Fatalf("continuation replayed or changed job identity: %+v", s)
+	}
+	for _, file := range []string{"retained-edit", "continued-edit"} {
+		if _, statErr := os.Stat(filepath.Join(saved.Dir, file)); statErr != nil {
+			t.Fatal(statErr)
+		}
+	}
+}
+
+func TestControllerWaitDoesNotReplayUncertainSay(t *testing.T) {
+	f := newControllerFixture(t)
+	const id, addr, op = "p/uncertain", "local:p/uncertain", "continue-uncertain"
+	r := waitFixture(t, os.Getenv("CXRUN_STATE"), id, status{Project: "p", Job: "uncertain", Session: "fixture",
+		RunID: "old-run", Engine: "codex", Thread: "saved", State: "waiting", Generation: 1})
+	send := func() {
+		t.Helper()
+		out := cliOutput(t, 0, nil, f.cx, "say", addr, "--op-id", op, "new continuation")
+		if strings.TrimSpace(string(out)) != op {
+			t.Fatalf("unexpected say receipt: %q", out)
+		}
+	}
+	send()
+	receipt, err := inboxRecord(r.dir, op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ackErr := r.stateLog.Append("inbox_ack", inboxAck{ID: op, Seq: receipt.Seq, Result: "uncertain"}); ackErr != nil {
+		t.Fatal(ackErr)
+	}
+	r.s.State = "failed"
+	if saveErr := r.saveTerminal(); saveErr != nil {
+		t.Fatal(saveErr)
+	}
+	send()
+	out, diag := cliStreams(t, 1, nil, f.cx, "wait", addr, "--message", op, "--timeout", "5s")
+	if !strings.Contains(string(out), "status=failed") ||
+		!strings.Contains(diag, "run_id=old-run receipt=received delivery=uncertain") ||
+		strings.Contains(diag, "failure_stage=") || strings.Contains(diag, "cx say") {
+		t.Fatalf("uncertain delivery: stdout=%s stderr=%s", out, diag)
+	}
+	s, _, err := loadJobStatus(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Generation != 1 || s.State != "failed" {
+		t.Fatalf("repeating the receipt restarted the job: %+v", s)
+	}
+	if renameErr := os.Rename(r.dir, r.dir+"-old"); renameErr != nil {
+		t.Fatal(renameErr)
+	}
+	r.s.RunID = "replacement"
+	if writeErr := writeFixtureStatus(r.dir, r.s); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	out, diag = cliStreams(t, 1, nil, f.cx, "wait", addr, "--message", op, "--timeout", "5s")
+	if len(out) > 0 || !strings.Contains(diag, "no say receipt") || strings.Contains(diag, "delivery=uncertain") {
+		t.Fatalf("replacement exposed old receipt: stdout=%s stderr=%s", out, diag)
+	}
+}
+
 func TestControllerSayLongTextOverSSH(t *testing.T) {
 	f := newControllerFixture(t)
 	dir := filepath.Join(os.Getenv("CXRUN_STATE"), "p", "long")

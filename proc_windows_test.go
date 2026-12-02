@@ -5,15 +5,93 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestWindowsJobPathUsesPayloadExtensions(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	for _, path := range []string{filepath.Join(first, "tool.XB"), filepath.Join(first, "tool.exe"), filepath.Join(second, "tool.XA")} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATHEXT", ".EXE")
+	file, err := parseEnvFile("Path=" + first + ";" + second + "\npathext=.XA;.XB\nPATH=${Path}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path, index := lookupJobPath("tool", file["PATH"], file["PATHEXT"]); !strings.EqualFold(path, filepath.Join(first, "tool.XB")) || index != 1 {
+		t.Fatalf("lookup = %q at %d", path, index)
+	}
+	if path, _ := lookupJobPath("tool", ".;", ".EXE"); path != "" {
+		t.Fatalf("relative PATH matched %q", path)
+	}
+}
+
+func TestWindowsCommandUsesJobPath(t *testing.T) {
+	h := commands(t)
+	tool := strings.TrimSuffix(filepath.Base(h.exe), filepath.Ext(h.exe))
+	h.cli(0, "start", "--job", "p/lookup", "--dir", h.work, "--cmd",
+		"--env", "Path="+h.work, "--env", "PATH="+filepath.Dir(h.exe),
+		"--env", "PathExt=.EXE", "--", tool, "--version")
+	h.cli(0, "wait", "--job", "p/lookup")
+	if got := strings.TrimSpace(h.cli(0, "tail", "--job", "p/lookup")); got != "fixture-engine" {
+		t.Fatalf("job PATH resolved %q: %q", tool, got)
+	}
+}
+
+func TestWindowsCloseContinuesAfterObserverExits(t *testing.T) {
+	h := commands(t)
+	const job = "p/delayed"
+	const request = "close-after-result"
+	h.start("delayed", nil, "after-parent")
+	h.running("delayed")
+	cacheLock, err := cacheLockPath(h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan, err := transferLock(h.ctx, cacheLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeBestEffort(scan)
+	if err = os.WriteFile(filepath.Join(h.work, "parent-gone"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h.cli(0, "wait", "--job", job)
+	h.cli(124, "close", "--job", job, "--cmd-id", request, "--timeout", "100ms")
+	if err = scan.Close(); err != nil {
+		t.Fatal(err)
+	}
+	op, err := newCloseOperation(h.root, filepath.Join(h.root, "p", "delayed"), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wait without issuing another close. The first node process has exited.
+	if err = awaitFixtureFile(h.ctx, filepath.Join(op.slot, "receipt.json")); err != nil {
+		t.Fatal(err)
+	}
+	var view closeView
+	out := h.cli(0, "close", "--job", job, "--cmd-id", request, "--json")
+	if err = json.Unmarshal([]byte(out), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.ID != request || view.Status != "done" || !view.Terminal || view.Cleanup != "complete" {
+		t.Fatalf("unexpected close receipt: %s", out)
+	}
+	if got := h.cli(0, "tail", "--job", job); got != "survived" {
+		t.Fatalf("closed job output: %q", got)
+	}
+}
 
 func waitFixtureProcess(ctx context.Context, p process) error {
 	if p.PID <= 0 || p.Start == 0 {

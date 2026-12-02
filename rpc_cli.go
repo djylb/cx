@@ -305,8 +305,7 @@ func matchesRequest(id json.RawMessage, option string) bool {
 }
 
 func publishedReply(dir, id string) (*envelope, error) {
-	inbox := filepath.Join(dir, "inbox")
-	record, err := findMailboxID(inbox, filepath.Join(inbox, ".ids", snapSum([]byte(id))), id)
+	record, err := inboxRecord(dir, id)
 	if err != nil || record.Kind != "rpc" {
 		return nil, err
 	}

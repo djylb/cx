@@ -21,6 +21,8 @@ Use the built-in `local` target for execution under the controller account. For 
 ssh = "SSH_ALIAS"
 ```
 
+For a target reachable by two installed cx relays, set `via = "PRIMARY"` and `observation_via = "BACKUP"` under its existing host entry. Add both relays as host entries. On each relay, verify that the target's SSH alias reaches the same account and passes its existing host-key checks. Use the same `HostKeyAlias` on both relays when it names the pinned target key. `cx show` and the job polls in `cx wait --any` can use the backup after a transport failure.
+
 Set `target=local` as below, or assign the configured target key to `target`.
 
 ```sh
@@ -62,6 +64,14 @@ To select separate engine accounts or supply credentials from a private environm
 ```
 
 Create the file with access restricted to the execution account (`0600` on Unix). Use one UTF-8 `KEY=VALUE` per line. Leave values unquoted unless the quotes are part of the value. After setup, check `cx doctor "$target" --json` for engine login and profile configuration. For API keys or tokens supplied by the environment file, verify access with the agent smoke check.
+
+To share an explicit toolchain across jobs on the execution host, set `env_file` at the top level of `host.json` and add a PATH assignment to that file. A profile with its own `env_file` uses that file in place of the host file. Include the same assignment in any such profile that needs this toolchain. For rustup's usual Unix install location, use this literal line in the file:
+
+```dotenv
+PATH=${HOME}/.cargo/bin:${PATH}
+```
+
+On Windows use the execution host's toolchain directory, with semicolons between entries, for example `PATH=${USERPROFILE}\.cargo\bin;${PATH}`. `${PATH}` expands on the execution host after cx adds its version-manager shims. `cx doctor "$target" --lookup cargo --json` shows which configuration supplies PATH and where `cargo` matches in its search order. Confirm the actual job environment with `cx exec "$target" --wait -- cargo --version`, adding `--profile NAME` before `--` when using a named profile.
 
 ## Run the smoke checks
 

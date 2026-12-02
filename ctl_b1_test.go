@@ -97,6 +97,7 @@ func newControllerFixture(t *testing.T) controllerFixture {
 	state := filepath.Join(dir, "state")
 	setTestHost(t, state, nil, "")
 	initFixtureState(t, state)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
 	for k, v := range map[string]string{"HOME": dir, "CXRUN_STATE": state, "CX_HOME": dir, "CX_PROJECT": "p", "CX_HOSTS": "local", "GORACE": "atexit_sleep_ms=1", "CX_CHAT_LOCAL_ROOT": ""} {
 		t.Setenv(k, v)
 	}
@@ -441,7 +442,7 @@ IFS= read -r finish || exit 2
 			done := make(chan error, 1)
 			const connect, idle = time.Minute, time.Second
 			go func() {
-				_, runErr := runWithActivity(ctx, cmd, stop, connect, idle, io.Discard, io.Discard, nil)
+				_, runErr := runWithActivity(ctx, cmd, stop, connect, idle, io.Discard, io.Discard, nil, false)
 				done <- runErr
 			}()
 			waitFor := func(d time.Duration) {

@@ -109,7 +109,7 @@ esac
 			clock := timeshim.NewFake(time.Now())
 			h := endpoint{SSH: "fixture", CX: "cx"}
 			done := make(chan error, 1)
-			go func() { done <- waitOne(clockContext(ctx, clock), h, "remote", "p/prefetch", time.Minute) }()
+			go func() { done <- waitOne(clockContext(ctx, clock), h, "remote", "p/prefetch", time.Minute, "") }()
 			if scenario.name == "silent" {
 				if err := awaitFixtureCondition(ctx, func() (bool, error) {
 					data, err := os.ReadFile(filepath.Join(f.home, "requests"))
@@ -256,7 +256,7 @@ esac
 	clock := timeshim.NewFake(time.Now())
 	h := endpoint{SSH: "fixture", CX: "cx"}
 	done := make(chan error, 1)
-	go func() { done <- waitOne(clockContext(ctx, clock), h, host, id, time.Minute) }()
+	go func() { done <- waitOne(clockContext(ctx, clock), h, host, id, time.Minute, "") }()
 	if err := awaitFixtureFile(ctx, entered); err != nil {
 		t.Fatal("old prefetch did not start", err)
 	}

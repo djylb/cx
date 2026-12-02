@@ -416,7 +416,7 @@ func runNode(ctx context.Context, args []string, directSubmit bool) error {
 	return runNodeWithRegistration(ctx, args, directSubmit, registerJob)
 }
 
-func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bool, register func(context.Context, string, string, config, status, func(*stateWriter) error) (*os.File, error)) (result error) {
+func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bool, register func(context.Context, string, string, config, status, func(*stateWriter) error) (*os.File, error)) error {
 	if len(args) == 0 {
 		return errors.New("usage: cx node host [--state PATH] or cx node start|resume|status|say|interrupt|close|wait|tail --job ID [options]")
 	}
@@ -478,9 +478,14 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		fs.StringVar(&since, "since", "", "exclusive progress sequence")
 	}
 	var marker markerOptions
+	var closeOpts closeOptions
 	if isMarker(op) {
 		fs.StringVar(&marker.ID, "cmd-id", os.Getenv("CXRUN_CMD_ID"), "idempotency key")
 		fs.Func("turn-id", "target turn", func(v string) error { marker.Turn = &v; return nil })
+	}
+	if op == "close" {
+		fs.BoolVar(&closeOpts.json, "json", false, "report job and cleanup status as JSON")
+		fs.DurationVar(&closeOpts.timeout, "timeout", 0, "observation deadline")
 	}
 	project := new(string)
 	if op != "wait" {
@@ -523,7 +528,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	var prompt, preamblePath, stallNudgePath, moduleWorkFile string
 	if op == "start" {
 		fs.BoolVar(&command, "cmd", false, "start a command")
-		fs.Func("env", "command environment NAME=VALUE", func(v string) error { return addCommandEnv(&c.Env, v) })
+		fs.Func("env", "command environment NAME=VALUE", func(v string) error {
+			return addCommandEnv(&c.Env, v, runtime.GOOS == "windows")
+		})
 		fs.BoolVar(&c.Shell, "cmd-shell", false, "execute one explicit shell script")
 		fs.StringVar(&c.SlotClass, "slot-class", "", "admission class")
 		fs.BoolVar(&c.AdmitNow, "now", false, "start without waiting for admission slots or the queue")
@@ -757,6 +764,12 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	if handled, dispatchErr := opts.dispatch(ctx, dir, op, pos, nil); handled {
 		return dispatchErr
 	}
+	if op == "close" {
+		if fs.NArg() != 0 {
+			return errors.New("unexpected control arguments")
+		}
+		return nodeClose(ctx, root, dir, closeOpts, marker, os.Stdout)
+	}
 	if limit > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = timeshim.WithTimeout(ctx, timeshim.Or(contextClock(ctx)), limit)
@@ -766,36 +779,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		}
 		return observe(ctx, op, dir)
 	}
-	var closing *closeConfirmation
-	if op == "close" {
-		closing, err = deliverClose(ctx, dir, nil, marker, fs.Args())
-		if err != nil {
-			return err
-		}
-		if closing == nil {
-			return errors.New("close request withdrawn because its target turn changed. Check job status before issuing a new close request")
-		}
-		defer func() {
-			if errors.Is(result, errJobReplaced) {
-				result = fmt.Errorf("job changed before close cleanup. Check job status before retrying: %w", result)
-			} else if result != nil {
-				result = fmt.Errorf("job reached terminal state %q (generation %d). Close cleanup incomplete. Check job status (`cx status JOB`) before retrying cleanup on the same terminal job: %w", closing.status.State, closing.status.Generation, result)
-			}
-		}()
-		work, workErr := workDir(dir, closing.status)
-		if workErr != nil {
-			return workErr
-		}
-		if id := privateWorkspaceID(root, work); id != "" {
-			lock, lockErr := jobOperationLock(ctx, root, id)
-			if lockErr != nil {
-				return lockErr
-			}
-			defer closeBestEffort(lock)
-		}
-	}
-	terminalClose := closing != nil
-	if !terminalClose && op != "start" && op != "resume" && op != "clean" && op != "_command" {
+	if op != "start" && op != "resume" && op != "clean" && op != "_command" {
 		if since != "" {
 			if fs.NArg() != 0 {
 				return errors.New("since and offset are exclusive")
@@ -1134,11 +1118,6 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			return errJobReplaced
 		}
 	}
-	if closing != nil {
-		if confirmErr := closing.check(dir, current, cursor); confirmErr != nil {
-			return confirmErr
-		}
-	}
 	s = current
 	if op == "resume" {
 		if err = checkResumeProfile(root, s.Profile, requestedProfile); err != nil {
@@ -1160,7 +1139,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	resumeTerminal := op == "resume" && s.final
 	cleanTerminal := op == "clean" && s.final
 	terminalCursor := cursor
-	if !owned && (terminalClose || resumeTerminal || cleanTerminal) {
+	if !owned && (resumeTerminal || cleanTerminal) {
 		// The final status is visible before the previous runner releases
 		// ownership. Let its teardown finish without blocking the registry.
 		clock := timeshim.Or(contextClock(ctx))
@@ -1218,11 +1197,6 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			return err
 		}
 	}
-	if closing != nil {
-		if confirmErr := closing.check(dir, s, cursor); confirmErr != nil {
-			return confirmErr
-		}
-	}
 	if err = readJobConfig(dir, &c); err != nil {
 		return err
 	}
@@ -1242,7 +1216,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 
 	r := runner{root: root, dir: dir, c: c, s: s, ctx: ctx, clock: runnerPolicyClock(ctx)}
-	if op == "clean" || terminalClose {
+	if op == "clean" {
 		if !s.final {
 			return errors.New("job is not terminal")
 		}
@@ -1250,11 +1224,8 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			_ = guard.Close()
 			guard = nil
 		}
-		if err = errors.Join(r.reclaim(), s.Mux.close(ctx)); err != nil {
+		if err = r.reclaimTerminal(ctx); err != nil {
 			return err
-		}
-		if terminalClose {
-			return errors.Join(removeJobTemp(ctx, r.dir), r.releaseClosedWorkspace())
 		}
 		// Reacquire locks in registry -> owner order and pin the terminal
 		// cursor that was actually reclaimed.

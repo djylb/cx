@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestApplySealedTurns(t *testing.T) {
 	t.Setenv("FIXMODE", "sealed-patches")
 	t.Setenv("CX_POLICY_DIR", f.home)
 	t.Setenv("CX_CONTEXT_DIR", t.TempDir())
-	t.Setenv("FIXPROMPT", "Fixture\n"+jobToolsNote+strings.TrimRight(sandboxNote, "\n")+"\n\ntask")
+	t.Setenv("FIXPROMPT", "Fixture\n"+jobToolsNote+strings.TrimRight(sandboxNote, "\n")+"\n\nInclude the Git commit trailer Changeset: selected in every commit for this job.\n\ntask")
 	if err := os.WriteFile(filepath.Join(f.home, "preamble.md"), []byte("Fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestApplySealedTurns(t *testing.T) {
 	git("add", ".")
 	git("commit", "-qm", "base")
 	const id = "local:p/rounds"
-	cliOutput(t, 0, nil, f.cx, "run", "local", src, "rounds", prompt, "--sync", "--idle-exit", "2m")
+	cliOutput(t, 0, nil, f.cx, "run", "local", src, "rounds", prompt, "--sync", "--idle-exit", "2m", "--changeset", "selected")
 	defer cliOutput(t, 0, nil, f.cx, "close", id)
 	cliOutput(t, 0, nil, f.cx, "result", id, "--wait", "--turn", "1", "--timeout", "2m")
 	sealed := filepath.Join(root, ".work", "p", "rounds", "result", "turn-1")
@@ -55,7 +56,11 @@ func TestApplySealedTurns(t *testing.T) {
 	if !bytes.Equal(first, patch) || !bytes.Contains(first, []byte("+round 1\n")) {
 		t.Fatalf("first incremental patch: %s\ncumulative: %s", first, patch)
 	}
-	cliOutput(t, 0, nil, f.cx, "apply", id)
+	appliedOutput, hotspotNotice := cliStreams(t, 0, nil, f.cx, "apply", id)
+	if !strings.Contains(hotspotNotice, "hotspot check skipped: no project definition") ||
+		strings.Contains(hotspotNotice, "no such file") || !bytes.Contains(appliedOutput, []byte("ready for review")) {
+		t.Fatalf("standalone apply: %s; diagnostics: %s", appliedOutput, hotspotNotice)
+	}
 	git("commit", "-qm", "first turn")
 	before := read(".git/index")
 	// Use the low-level node entry that bypasses the controller's say preflight.
@@ -72,6 +77,8 @@ func TestApplySealedTurns(t *testing.T) {
 	if !bytes.Contains(cumulative, []byte("# since turn 1\n")) || !bytes.Contains(cumulative, []byte("-base\n+round 2\n")) {
 		t.Fatalf("explicit cumulative patch: %s", cumulative)
 	}
+
+	t.Run("selective historical range", func(t *testing.T) { checkSelectiveApply(t, f, src, id) })
 
 	checkConflict := func(args ...string) {
 		t.Helper()
@@ -100,7 +107,11 @@ func TestApplySealedTurns(t *testing.T) {
 		t.Fatal("opt-in merge failed to write unmerged index or clean file")
 	}
 	git("reset", "--hard", "HEAD")
-	cliOutput(t, 0, nil, f.cx, "apply", id)
+	cliOutput(t, 0, nil, f.cx, "project", "init", "p", "--repo", src)
+	_, hotspotNotice = cliStreams(t, 0, nil, f.cx, "apply", id)
+	if !strings.Contains(hotspotNotice, `hotspot check skipped: project "p" has no module table configured`) {
+		t.Fatal(hotspotNotice)
+	}
 	if string(read("a")) != "round 2\n" || string(read("undo")) != "base\n" || string(read("new")) != "round 2\n" {
 		t.Fatal("second turn application differs from sealed workspace")
 	}
@@ -138,6 +149,169 @@ func TestApplySealedTurns(t *testing.T) {
 	_, diag := cliStreams(t, 44, nil, f.cx, "patch", id, "--turn", "2", "--incremental")
 	if !strings.Contains(diag, "Sealed turn 1 is unavailable") {
 		t.Fatalf("missing prior turn diagnostic: %s", diag)
+	}
+}
+
+func checkSelectiveApply(t *testing.T, f controllerFixture, src, job string) {
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliOutput(t, 0, nil, "git", "clone", "-q", src, target)
+	git := func(args ...string) string {
+		t.Helper()
+		return string(cliOutput(t, 0, nil, "git", append([]string{"-C", target}, args...)...))
+	}
+	git("reset", "--hard", "HEAD^")
+	snapWriteTest(t, filepath.Join(target, "unrelated"), "already staged\n")
+	snapWriteTest(t, filepath.Join(target, "a"), "local staged\n")
+	git("add", "a", "unrelated")
+	snapWriteTest(t, filepath.Join(target, "a"), "local worktree\n")
+	snapWriteTest(t, filepath.Join(target, "new"), "local untracked\n")
+	apply := func(code int, args ...string) string {
+		t.Helper()
+		_, diag := cliStreams(t, code, nil, f.cx, append([]string{"apply", job, target}, args...)...)
+		return diag
+	}
+	project, err := projectOutputPath("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(project, "apply-log.jsonl")
+	before := applyIndexBytes(t, log)
+	beforeIndex := applyIndexBytes(t, filepath.Join(target, ".git", "index"))
+	for _, tc := range []struct {
+		keep []string
+		want string
+	}{
+		{[]string{"*.go"}, "not a changed file"},
+		{[]string{"a", "--keep-path", "undo"}, "every changed file"},
+	} {
+		args := []string{"--since-turn", "1", "--turn", "1", "--keep-path"}
+		if diag := apply(1, append(args, tc.keep...)...); !strings.Contains(diag, tc.want) {
+			t.Fatal(diag)
+		}
+	}
+	if diag := apply(2, "--since-turn", "2", "--turn", "1"); !strings.Contains(diag, "--since-turn") {
+		t.Fatal(diag)
+	}
+	if !bytes.Equal(before, applyIndexBytes(t, log)) || !bytes.Equal(beforeIndex, applyIndexBytes(t, filepath.Join(target, ".git", "index"))) {
+		t.Fatal("invalid selection mutated the checkout or its receipts")
+	}
+	// Pre-existing unresolved entries cannot be represented by a result tree.
+	blob := strings.TrimSpace(git("rev-parse", "HEAD:a"))
+	stages := "0 " + strings.Repeat("0", len(blob)) + "\ta\x00" + "100644 " + blob + " 2\ta\x00"
+	cliOutput(t, 0, []byte(stages), "git", "-C", target, "update-index", "-z", "--index-info")
+	conflictIndex := applyIndexBytes(t, filepath.Join(target, ".git", "index"))
+	apply(1, "--turn", "1", "--incremental", "--keep-path", "a")
+	if !bytes.Equal(before, applyIndexBytes(t, log)) || !bytes.Equal(conflictIndex, applyIndexBytes(t, filepath.Join(target, ".git", "index"))) {
+		t.Fatal("unresolved target was modified or recorded")
+	}
+	if err := os.WriteFile(filepath.Join(target, ".git", "index"), beforeIndex, 0600); err != nil {
+		t.Fatal(err)
+	}
+	apply(0, "--since-turn", "1", "--turn", "1", "--keep-path", "a")
+	if git("show", ":undo") != "round 1\n" {
+		t.Fatal("range did not stop at the requested historical turn")
+	}
+	first := applyIndexBytes(t, log)
+	apply(0, "--turn", "1", "--incremental", "--keep-path", "a")
+	if !bytes.Equal(first, applyIndexBytes(t, log)) {
+		t.Fatal("pinned retry duplicated a selective receipt")
+	}
+	// Neither the kept file nor untracked additions are blanket exclusions for
+	// the next turn. Overlap on a blocks an unfiltered retry before any write.
+	if diag := apply(1); !strings.Contains(diag, "overlapping staged and unstaged changes: a") ||
+		!bytes.Equal(first, applyIndexBytes(t, log)) {
+		t.Fatalf("expected atomic preflight rejection: %s", diag)
+	}
+	apply(0, "--keep-path", "a", "--keep-path", "new")
+	if got := git("show", ":undo"); got != "base\n" {
+		t.Fatalf("next range failed to restore undo: %q", got)
+	}
+	if git("show", ":a") != "local staged\n" || string(applyIndexBytes(t, filepath.Join(target, "a"))) != "local worktree\n" ||
+		string(applyIndexBytes(t, filepath.Join(target, "new"))) != "local untracked\n" || git("ls-files", "--", "new") != "" ||
+		git("show", ":unrelated") != "already staged\n" {
+		t.Fatal("apply touched kept or unrelated paths")
+	}
+	second := applyIndexBytes(t, log)
+	apply(0, "--keep-path", "new", "--keep-path", "a")
+	if !bytes.Equal(second, applyIndexBytes(t, log)) {
+		t.Fatal("default retry changed selective receipts")
+	}
+	var listing struct{ Applications []appliedRepo }
+	if err := json.Unmarshal(cliOutput(t, 0, nil, f.cx, "ls", "--all", "--changeset", "selected", "--json"), &listing); err != nil {
+		t.Fatal(err)
+	}
+	var facts []appliedRepo
+	for _, fact := range listing.Applications {
+		if fact.Source == target {
+			facts = append(facts, fact)
+		}
+	}
+	if len(facts) != 2 || facts[0].Turn != 1 || !slices.Equal(facts[0].KeptPaths, []string{"a"}) ||
+		facts[1].Turn != 2 || facts[1].SinceTurn != 2 || !slices.Equal(facts[1].KeptPaths, []string{"a", "new"}) ||
+		!slices.Equal(facts[1].AppliedPaths, []string{"undo"}) || facts[1].ResultTree != strings.TrimSpace(git("write-tree")) {
+		t.Fatalf("selective changeset facts: %+v", facts)
+	}
+}
+
+func TestPatchRangeUsesRegisteredGeneration(t *testing.T) {
+	f := newControllerFixture(t)
+	src := filepath.Join(f.home, "repo")
+	cliOutput(t, 0, nil, "git", "init", "-q", src)
+	snapWriteTest(t, filepath.Join(src, "value"), "base\n")
+	cliOutput(t, 0, nil, "git", "-C", src, "add", "value")
+	cliOutput(t, 0, nil, "git", "-C", src, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "base")
+
+	const id = "p/replaced"
+	run := func(value string) {
+		t.Helper()
+		cliOutput(t, 0, nil, f.cx, "run", "local", src, "replaced", "--sync", "--cmd", "--", "sh", "-c", `echo "$1" > value`, "fixture", value)
+		cliOutput(t, 0, nil, f.cx, "wait", "local:"+id, "--timeout", "30s")
+	}
+	run("older")
+	marker, old, err := resultMarkerSnapshot("local", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Generation == "" {
+		t.Fatalf("missing old generation: %+v", old)
+	}
+	cliOutput(t, 0, nil, f.cx, "clean", "local:"+id)
+	if err := writeJSON(marker, old); err != nil {
+		t.Fatal(err)
+	}
+	if out := cliOutput(t, 0, nil, f.cx, "patch", "local:"+id, "--turn", "1", "--repo", "repo", "--full"); !bytes.Contains(out, []byte("+older\n")) {
+		t.Fatalf("historical lookup after node cleanup: %s", out)
+	}
+	run("newer")
+	for _, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{nil, "older"},
+		{[]string{"--since-turn", "1"}, "newer"},
+		{[]string{"--incremental"}, "newer"},
+		{[]string{"--refresh"}, "newer"},
+		{[]string{"--since-turn", "1", "--refresh"}, "newer"},
+	} {
+		// A different controller replaced the job. This controller's last
+		// observation still points at the immutable older generation.
+		if err := writeJSON(marker, old); err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"patch", "local:" + id, "--turn", "1", "--repo", "repo", "--full"}, tc.flags...)
+		if out := cliOutput(t, 0, nil, f.cx, args...); !bytes.Contains(out, []byte("+"+tc.want+"\n")) {
+			t.Fatalf("%v selected the wrong generation: %s", args, out)
+		}
+	}
+	if err := writeJSON(marker, old); err != nil {
+		t.Fatal(err)
+	}
+	cliOutput(t, 0, nil, f.cx, "apply", "local:"+id, "--turn", "1", "--since-turn", "1", "--repo", "repo")
+	if actual := string(cliOutput(t, 0, nil, "git", "-C", src, "show", ":value")); actual != "newer\n" {
+		t.Fatalf("applied the wrong generation: %q", actual)
 	}
 }
 

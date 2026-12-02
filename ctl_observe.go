@@ -136,6 +136,9 @@ func activeListState(state any) bool {
 }
 
 func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) error {
+	if o.lookup != "" && !executableName(o.lookup) {
+		return ctlUsage(op, errors.New("--lookup requires a bare executable name"))
+	}
 	if err := validateUsageOptions(o); err != nil {
 		return err
 	}
@@ -219,6 +222,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					h = h.withPlatform(plat)
 				}
 				args := []string{"doctor"}
+				if op == "doctor" && o.lookup != "" {
+					args = append(args, o.lookup)
+				}
 				if op != "doctor" {
 					args = []string{op, o.project, o.session}
 					if op == "ls" {

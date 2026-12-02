@@ -77,7 +77,7 @@ var envRef = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*}`)
 
 // readEnvFile is shared by execution and login probes. Missing files are optional;
 // values and parse errors must never be included in host observations.
-func (p hostProfile) readEnvFile(root string) (map[string]string, error) {
+func (p hostProfile) readEnvFile(root, shimmedPath string) (map[string]string, error) {
 	if p.EnvFile == "" {
 		return nil, nil
 	}
@@ -98,16 +98,14 @@ func (p hostProfile) readEnvFile(root string) (map[string]string, error) {
 	}
 	return parseEnvFileWithLookup(string(data), func(name string) string {
 		if name == "PATH" {
-			// Execution expands env_file after installing the shim path. Probes
-			// must use the same base without mutating their controller process.
-			return shimPath(os.Getenv(name))
+			return shimmedPath
 		}
 		return os.Getenv(name)
 	})
 }
 
 func (p hostProfile) probeEnv(root string) ([]string, error) {
-	values, err := p.readEnvFile(root)
+	values, err := p.readEnvFile(root, shimPath(os.Getenv("PATH")))
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +156,7 @@ func parseEnvFileWithLookup(data string, lookup func(string) string) (map[string
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		key = strings.TrimSpace(key)
+		key = commandEnvKey(strings.TrimSpace(key), runtime.GOOS == "windows")
 		if !ok || !envName.MatchString(key) || strings.ContainsRune(value, 0) || !utf8.ValidString(value) {
 			return nil, fmt.Errorf("invalid env_file assignment on line %d", i+1)
 		}
@@ -166,7 +164,7 @@ func parseEnvFileWithLookup(data string, lookup func(string) string) (map[string
 		// runner's environment), so a file can extend PATH; a bare $ stays literal
 		// because env files also carry credentials.
 		env[key] = envRef.ReplaceAllStringFunc(value, func(ref string) string {
-			name := ref[2 : len(ref)-1]
+			name := commandEnvKey(ref[2:len(ref)-1], runtime.GOOS == "windows")
 			if v, ok := env[name]; ok {
 				return v
 			}
@@ -174,6 +172,18 @@ func parseEnvFileWithLookup(data string, lookup func(string) string) (map[string
 		})
 	}
 	return env, nil
+}
+
+func commandEnvKey(key string, windows bool) string {
+	if windows {
+		switch strings.ToUpper(key) {
+		case "PATH":
+			return "PATH"
+		case "PATHEXT":
+			return "PATHEXT"
+		}
+	}
+	return key
 }
 
 // The runtime environment is deliberately unexported in config. Only the
@@ -187,16 +197,17 @@ func (r *runner) loadCredentials() error {
 	if err != nil {
 		return err
 	}
-	// Non-interactive launches (tmux/psmux, ssh) skip shell rc files, so version-manager shims are missing and
-	// an older system toolchain wins. Put existing shim directories first; env_file below may still set PATH.
-	if path := shimPath(os.Getenv("PATH")); path != os.Getenv("PATH") {
-		r.c.localEnv = append(r.c.localEnv, "PATH="+path)
-		// The runner is a per-job process: program lookup (exec.Command) uses this process's PATH.
-		_ = os.Setenv("PATH", path)
-	}
-	env, err := p.readEnvFile(root)
+	inherited := os.Getenv("PATH")
+	path := shimPath(inherited)
+	env, err := p.readEnvFile(root, path)
 	if err != nil {
 		return err
+	}
+	// Keep runner-internal tool lookups on the existing shim path. Payloads
+	// overlay the selected env_file and then any per-job environment.
+	if path != inherited {
+		r.c.localEnv = append(r.c.localEnv, "PATH="+path)
+		_ = os.Setenv("PATH", path)
 	}
 	if env != nil {
 		keys := make([]string, 0, len(env))

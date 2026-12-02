@@ -426,6 +426,8 @@ func (w moduleWork) claimRepository() string {
 	return w.ModuleRepository
 }
 
+var errModulesFileMissing = errors.New("module table is absent from the snapshot")
+
 // snapshotModulesFile reads the declared table as one Git blob of the selected
 // snapshot repository: no checkout, no project code.
 func snapshotModulesFile(ctx context.Context, m Manifest, repo string, def projectDefinition) (moduleTable, error) {
@@ -443,9 +445,12 @@ func snapshotModulesFile(ctx context.Context, m Manifest, repo string, def proje
 		}
 		g := snapGit{ctx: ctx, dir: r.bare(store)}
 		spec := r.OID + ":" + def.ModulesFile
-		entry, err := g.get("ls-tree", r.OID, "--", def.ModulesFile)
+		entry, err := g.get("--literal-pathspecs", "ls-tree", r.OID, "--", def.ModulesFile)
 		if err != nil {
 			return table, err
+		}
+		if entry == "" {
+			return table, fmt.Errorf("%s: %w", def.ModulesFile, errModulesFileMissing)
 		}
 		if mode, _, _ := strings.Cut(entry, " "); mode != "100644" && mode != "100755" {
 			return table, errors.New("modules_file must be a regular file in the snapshot")

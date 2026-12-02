@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,9 @@ import (
 
 func TestSnapshotJSONSelectedWorktrees(t *testing.T) {
 	f := newControllerFixture(t)
+	state, _, prompt := runnerFixture(t)
+	t.Setenv("CX_POLICY_DIR", t.TempDir())
+	snapWriteTest(t, filepath.Join(os.Getenv("CX_POLICY_DIR"), "preamble.md"), "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(f.home, "config"))
 	t.Setenv("CX_SNAPSHOT_STORE", filepath.Join(f.home, "snapshots"))
 	t.Setenv("CX_DEFAULT_HOST", "local")
@@ -72,7 +77,7 @@ func TestSnapshotJSONSelectedWorktrees(t *testing.T) {
 	checkRepo := func(row snapshotRepositoryInfo, source, head, history string, sourceDirty, frozenDirty bool, shallow ...string) {
 		t.Helper()
 		if row.Path != filepath.Base(source) || row.Source != canonicalPath(source) || row.SourceHead == nil || *row.SourceHead != head ||
-			row.FrozenOID == head || !snapOID(row.FrozenOID) || row.History != history || !slices.Equal(row.Shallow, shallow) ||
+			row.FrozenOID == head || !snapOID(row.FrozenOID) || !snapOID(row.FrozenTree) || row.History != history || !slices.Equal(row.Shallow, shallow) ||
 			row.SourceDirty == nil || *row.SourceDirty != sourceDirty || row.FrozenDirty == nil || *row.FrozenDirty != frozenDirty {
 			t.Fatalf("snapshot repository %s: %+v", source, row)
 		}
@@ -102,6 +107,9 @@ func TestSnapshotJSONSelectedWorktrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	bare := manifest.Repositories[1].bare(store)
+	if tree := git(bare, "rev-parse", none.Repositories[1].FrozenOID+"^{tree}"); tree != none.Repositories[1].FrozenTree {
+		t.Fatalf("frozen tree = %s, want %s", none.Repositories[1].FrozenTree, tree)
+	}
 	for name, want := range map[string]string{"line.txt": "baseline\r\n", "base.txt": "base\n", "fixture.local": "intentionally included\n"} {
 		raw := cliOutput(t, 0, nil, "git", "-C", bare, "show", none.Repositories[1].FrozenOID+":"+name)
 		if string(raw) != want {
@@ -137,7 +145,58 @@ func TestSnapshotJSONSelectedWorktrees(t *testing.T) {
 		t.Fatalf("standalone snapshot report: %s (%v)", raw, err)
 	}
 	row := standalone.Repositories[0]
-	if row.Source != canonicalPath(plain) || row.SourceHead != nil || row.SourceDirty != nil || row.FrozenDirty != nil || row.History != "none" {
+	if row.Source != canonicalPath(plain) || row.SourceHead != nil || row.SourceDirty != nil || row.FrozenDirty != nil || row.History != "none" || !snapOID(row.FrozenTree) {
 		t.Fatalf("standalone repository: %+v", row)
+	}
+
+	t.Setenv("FIXMODE", "usage-advisory")
+	for _, tc := range []struct {
+		report  snapshotReport
+		project string
+		source  string
+		tag     string
+	}{
+		{none, "redesign", input, "history-none"},
+		{limited, "redesign", input, "history-limited"},
+		{standalone, "p", plain, "no-git"},
+	} {
+		t.Setenv("FIXTURE_EXPECT_SNAPSHOT", string(tc.report.Snapshot))
+		id := tc.project + "/" + tc.tag
+		work := filepath.Join(state, ".work", filepath.FromSlash(id))
+		cliOutput(t, 0, nil, f.cx, "run", "local", tc.source, tc.tag, prompt, "--snapshot", string(tc.report.Snapshot), "--project", tc.project, "--context", "none")
+		t.Cleanup(func() { cliOutput(t, 0, nil, f.cx, "close", "local:"+id) })
+		t.Cleanup(func() {
+			if !t.Failed() {
+				return
+			}
+			for _, log := range []string{"progress.log", "server.stderr.log"} {
+				if data, err := os.ReadFile(filepath.Join(state, filepath.FromSlash(id), log)); err == nil {
+					t.Logf("%s %s:\n%s", id, log, data)
+				}
+			}
+		})
+		cliOutput(t, 0, nil, f.cx, "result", "local:"+id, "--wait", "--turn", "1", "--timeout", "20s")
+		data, err := os.ReadFile(snapshotProvenancePath(work, tc.report.Snapshot))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got snapshotProvenance
+		if err = json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Snapshot != tc.report.Snapshot || got.Main != tc.report.Main || len(got.Repositories) != len(tc.report.Repositories) {
+			t.Fatalf("agent snapshot provenance: %s", data)
+		}
+		for i, repo := range tc.report.Repositories {
+			if !reflect.DeepEqual(got.Repositories[i], repo.snapshotRepositoryProvenance) || strings.Contains(string(data), repo.Source) {
+				t.Fatalf("repository provenance for %s: %s", repo.Path, data)
+			}
+		}
+		if tc.tag == "history-none" {
+			cwd := filepath.Join(work, "work", "tree", tc.report.Main)
+			if head := git(cwd, "rev-parse", "HEAD"); head == designHead {
+				t.Fatalf("expected synthetic checkout HEAD, got %s", head)
+			}
+		}
 	}
 }

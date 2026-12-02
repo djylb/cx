@@ -29,8 +29,11 @@ type appliedRepo struct {
 	TargetRepository    string `json:"target_repository"`
 	TargetRepositoryKey string `json:"target_repository_key"`
 	Repo                string
-	TargetHead          *string `json:"target_head_at_apply"`
-	ResultTree          string  `json:"result_tree"`
+	TargetHead          *string  `json:"target_head_at_apply"`
+	ResultTree          string   `json:"result_tree"`
+	SinceTurn           int64    `json:"since_turn,omitempty"`
+	KeptPaths           []string `json:"kept_paths,omitempty"`
+	AppliedPaths        []string `json:"applied_paths,omitempty"`
 	Turn                int64
 }
 

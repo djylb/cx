@@ -16,13 +16,13 @@ type ctlCommand struct {
 
 const submissionSessionFlags = "session no-session"
 const submitFlags = "project profile engine model effort sandbox own role parent snapshot with-history input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept " + submissionSessionFlags
-const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json"
+const runFlags = submitFlags + " batch cmd env reuse timeout quiet-timeout json"
 const projectInitUsage = "NAME --repo DIR [DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
 
 var ctlCommands = map[string]ctlCommand{
 	"adopt":        {"JOB [--session NAME]", "Move an existing job into a session.", "session"},
 	"agent":        {"[--host HOST] [--dir DIR] TEXT|@FILE|-\n  cx agent --continue JOB TEXT|@FILE|-", "Submit or continue an agent and read its report.", submitFlags + " dir host tag continue full"},
-	"apply":        {"JOB [DIR]", "Apply selected snapshot patches to their source worktrees, or one repository to target DIR.", "turn since-turn allow-conflicts repo max-bytes"},
+	"apply":        {"JOB [DIR]", "Apply selected snapshot patches to their source worktrees, or one repository to target DIR.", "turn since-turn incremental keep-path allow-conflicts repo max-bytes"},
 	"approve":      {"JOB", "Approve a pending request.", ""},
 	"chat":         {"post|read|wait|forward ...", "Post, read, wait for, or forward project messages.", ""},
 	"chat-forward": {"JOB SEQ CHANNEL", "Forward an outbox message to a channel.", "max-bytes"},
@@ -30,11 +30,11 @@ var ctlCommands = map[string]ctlCommand{
 	"chat-read":    {"CHANNEL", "Read channel messages.", "since cursor timeout max-bytes latest"},
 	"chat-wait":    {"CHANNEL", "Wait for matching channel messages.", "since cursor timeout mention max-bytes"},
 	"clean":        {"JOB", "Remove a terminal job's private state.", ""},
-	"close":        {"JOB", "Close a job and release its private checkout when unused.", ""},
+	"close":        {"JOB [--json] [--timeout DURATION] [--cmd-id ID]", "Close a job and wait for node cleanup. Reuse the same command ID to observe the operation.", "json timeout"},
 	"compact":      {"JOB", "Request thread compaction. The receipt reports acceptance. Follow the result with cx tail JOB.", ""},
 	"deny":         {"JOB", "Deny a pending request.", ""},
 	"diff":         {"JOB", "Read recorded diff events.", ""},
-	"doctor":       {"[HOST ...]", "Check execution hosts.", "json"},
+	"doctor":       {"[HOST ...]", "Check execution hosts.", "json lookup"},
 	"events":       {"JOB", "Read recorded events.", ""},
 	"exec":         {"HOST [options] -- ARGV...\n  cx exec HOST --script FILE [--shell SHELL] [options]", "Submit a command job.", "project tag cwd timeout quiet-timeout queue-timeout now wait script shell reuse env profile " + submissionSessionFlags},
 	"fork":         {"JOB --job CHILD [--through TURN] [--profile NAME]", "Fork an agent thread on its current host.", "job through profile module-override " + submissionSessionFlags},
@@ -53,7 +53,7 @@ var ctlCommands = map[string]ctlCommand{
 	"node":         {"COMMAND [ARGS ...]", "Run an execution-node command.", ""},
 	"outbox":       {"JOB [--since N]\n  cx outbox --any [--project PROJECT] [--since N] [--to TARGET] [--latest]", "Read job messages after a sequence.", "any project since to latest"},
 	"overview":     {"", "Summarize jobs and project channels.", "json project session all max-bytes"},
-	"patch":        {"JOB", "Show collected patch statistics or contents.", "turn since-turn incremental full repo max-bytes"},
+	"patch":        {"JOB", "Show collected patch statistics or contents.", "turn since-turn incremental refresh full repo max-bytes"},
 	"plan":         {"JOB", "Read recorded plan events.", ""},
 	"project":      {"ls | list | show NAME | init " + projectInitUsage, "List, inspect, or initialize projects.", ""},
 	"project-init": {projectInitUsage, "Initialize a project.", ""},
@@ -81,7 +81,7 @@ var ctlCommands = map[string]ctlCommand{
 	"undo":         {"JOB --before TURN", "Revert an agent thread to before a turn.", ""},
 	"usage":        {"JOB", "Read the engine account's usage.", ""},
 	"version":      {"", "Print the cx version.", ""},
-	"wait":         {"JOB [--timeout DURATION]\n  cx wait --any [options]", "Wait for a turn, job, admission block, or matching message.", "any timeout host project job session cursor from-start chat all"},
+	"wait":         {"JOB [--timeout DURATION] [--message ID]\n  cx wait --any [options]", "Wait for a turn, job, admission block, or matching message.", "any timeout host project job session cursor from-start chat all message"},
 }
 
 func cliFlags(name string) *flag.FlagSet {
@@ -138,6 +138,11 @@ func printCtlHelp(w io.Writer, op string) {
 	f.PrintDefaults()
 
 	switch op {
+	case "patch":
+		_, _ = fmt.Fprintln(w, "\nA historical --turn lookup can use the cached job registration. --refresh, --since-turn and --incremental select the current registration, including with --repo.")
+	case "apply":
+		_, _ = fmt.Fprintln(w, "\nApply a fixed range with --since-turn N --turn M. For a single turn use --turn M --incremental.")
+		_, _ = fmt.Fprintln(w, "  --keep-path accepts the local version for this range and records the choice. The next default apply starts after M.")
 	case "limits":
 		_, _ = fmt.Fprintln(w, "\nHOST queries the configured host's default_profile or the named profile, before any job is submitted. JSON includes the actual profile and the account response in result. JOB queries the running job's account and accepts --op-id and --params. A bare configured host name selects the host. Use PROJECT/TAG for a job with the same tag. For job token totals use cx ls --usage.")
 	case "models":
@@ -238,6 +243,7 @@ func printCtlHelp(w io.Writer, op string) {
 }
 
 var ctlFlagDescriptions = map[string]string{
+	"message":         "include delivery evidence for a say receipt in a single-job wait",
 	"context-warn":    "advise at context percentage `N` (default 60, 0 disables)",
 	"usage":           "rank token usage by project, job and role",
 	"usage-top":       "show the top `N` entries per usage group (default 10)",
@@ -252,8 +258,9 @@ var ctlFlagDescriptions = map[string]string{
 	"reads":           "show best-effort paths read during the selected turn",
 	"cache":           "show the last managed-cache scan, measured sizes and pin sources",
 
-	"since-turn":      "start at turn `N` (1 for cumulative)",
-	"incremental":     "show changes since the preceding sealed turn",
+	"keep-path":       "keep staged and working copies of this changed `FILE` for the selected range (repeatable, one repository, at least one file must remain to apply)",
+	"since-turn":      "start at turn `N` inclusive, through --turn or the latest sealed turn (a start before the selected baseline is clipped to its first turn)",
+	"incremental":     "select only the --turn or latest sealed turn, relative to its predecessor",
 	"allow-conflicts": "write merge results with conflicts and exit nonzero",
 	"all":             "include every session", "any": "select multiple jobs",
 	"batch": "read tagged prompt paths from `FILE`", "chat": "watch `CHANNEL` (repeatable)",
@@ -292,6 +299,12 @@ var ctlFlagDescriptions = map[string]string{
 
 func ctlFlagHelp(op, key string) string {
 	switch key {
+	case "refresh":
+		if op == "patch" {
+			return "look up the current job registration before reading the sealed turn"
+		}
+	case "lookup":
+		return "report where a direct job would find executable `NAME` in its PATH"
 	case "json":
 		if op == "snapshot" {
 			return "emit the snapshot ID and repository sources, frozen contents, and history as JSON"

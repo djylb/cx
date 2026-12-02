@@ -568,6 +568,9 @@ func prepareMessage(o options, args []string) (string, inboxMessage, error) {
 		}
 		msg.Text = text
 	}
+	if o.opID != "" {
+		return o.opID, msg, nil
+	}
 	name := os.Getenv("CXRUN_MSG_NAME")
 	if name == "" {
 		var nonce [8]byte
@@ -605,6 +608,11 @@ func publishMessage(ctx context.Context, dir, id string, msg inboxMessage, ident
 
 func appendInbox(ctx context.Context, dir string, expected *jobIdentity, record stateRecord, prepare func(*stateRecord, stateRecord, status) error) (stateRecord, error) {
 	return appendJobMailbox(ctx, dir, "inbox", expected, record, prepare)
+}
+
+func inboxRecord(dir, id string) (stateRecord, error) {
+	inbox := filepath.Join(dir, "inbox")
+	return findMailboxID(inbox, filepath.Join(inbox, ".ids", snapSum([]byte(id))), id)
 }
 
 // pendingInboxMessages supplies the message IDs and sequence numbers that a

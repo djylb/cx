@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -34,6 +36,31 @@ func shellCommand(script string) *exec.Cmd {
 	cmd := exec.Command("cmd.exe")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /s /c "` + script + `"`}
 	return cmd
+}
+
+func jobExecutable(path, extensions string) string {
+	if extensions == "" {
+		extensions = ".COM;.EXE;.BAT;.CMD"
+	}
+	file := func(candidate string) bool {
+		info, err := os.Stat(candidate)
+		return err == nil && !info.IsDir()
+	}
+	if filepath.Ext(path) != "" && file(path) {
+		return path
+	}
+	for ext := range strings.SplitSeq(extensions, ";") {
+		if ext == "" || strings.ContainsAny(ext, `:\/`) {
+			continue
+		}
+		if ext[0] != '.' {
+			ext = "." + ext
+		}
+		if candidate := path + ext; file(candidate) {
+			return candidate
+		}
+	}
+	return ""
 }
 
 var kernel = windows.NewLazySystemDLL("kernel32.dll")

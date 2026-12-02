@@ -455,15 +455,19 @@ type runner struct {
 	acceptRetry          int64      // turn whose acceptance waits for a successful seal
 	refreshModuleNote    string
 	moduleNote           string
+	provenanceSnapshot   SnapshotID
+	provenanceNote       string
+	provenanceWork       string
 	reads                readTracker
 	pending              string // a turn to start once the current one ended (stall recovery)
 
-	c              config
-	s              status
-	closeRequest   uint64
-	closeCompleted bool
-	dirty          bool
-	startingTurn   bool
+	c                 config
+	s                 status
+	closeRequest      uint64
+	closeCompleted    bool
+	dirty             bool
+	startingTurn      bool
+	provenancePending bool
 }
 
 const (
@@ -730,6 +734,7 @@ func (r *runner) serveAgent(session func() error) (err error) {
 	if base.Work != nil {
 		r.c.Work = base.Work
 	}
+	r.prepareSnapshotProvenance(work)
 	// Engine recovery can seal an interrupted turn before its first inbox poll.
 	if r.s.Finished > 0 {
 		if err = r.refreshInbox(); err != nil {

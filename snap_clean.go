@@ -35,6 +35,35 @@ func (r SnapshotRepo) sourceStatus(source snapGit) (string, error) {
 	return result.String(), nil
 }
 
+type frozenTreeChange struct {
+	path, status     string
+	oldMode, newMode string
+	oldOID, newOID   string
+}
+
+func frozenTreeChanges(g snapGit, oldOID, newOID string, pathspecs []string) ([]frozenTreeChange, error) {
+	args := []string{"diff-tree", "--no-commit-id", "-r", "--no-renames", "--raw", "--no-abbrev",
+		"--no-ext-diff", "--no-textconv", "--no-relative", "-z", oldOID, newOID, "--"}
+	raw, err := g.get(append(args, pathspecs...)...)
+	if err != nil {
+		return nil, err
+	}
+	entries := snapList(raw)
+	if len(entries)%2 != 0 {
+		return nil, errors.New("invalid frozen tree diff")
+	}
+	changes := make([]frozenTreeChange, 0, len(entries)/2)
+	for i := 0; i < len(entries); i += 2 {
+		meta, name := strings.Fields(entries[i]), entries[i+1]
+		if len(meta) != 5 || name == "" {
+			return nil, errors.New("invalid frozen diff entry")
+		}
+		changes = append(changes, frozenTreeChange{path: name, status: meta[4], oldMode: strings.TrimPrefix(meta[0], ":"),
+			newMode: meta[1], oldOID: meta[2], newOID: meta[3]})
+	}
+	return changes, nil
+}
+
 // Return the first frozen path that differs under the source repository's Git
 // rules. Frozen blobs preserve worktree bytes, including CRLF and encodings.
 // A temporary base index supplies the original attributes even after HEAD moves.
@@ -47,26 +76,18 @@ func (r SnapshotRepo) frozenChange(source snapGit) (string, error) {
 		return "", err
 	}
 	mirror := snapGit{ctx: source.ctx, dir: r.bare(store)}
-	raw, err := mirror.get(r.excludeIncludes([]string{"diff-tree", "--no-commit-id", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", r.Base, r.OID, "--"})...)
-	if err != nil || raw == "" {
+	changes, err := frozenTreeChanges(mirror, r.Base, r.OID, r.excludeIncludes(nil))
+	if err != nil || len(changes) == 0 {
 		return "", err
 	}
-	entries := snapList(raw)
-	if len(entries)%2 != 0 {
-		return "", errors.New("invalid frozen tree diff")
-	}
 	var paths bytes.Buffer
-	for i := 0; i < len(entries); i += 2 {
-		meta, name := strings.Fields(entries[i]), entries[i+1]
-		if len(meta) != 5 {
-			return "", errors.New("invalid frozen diff entry")
-		}
+	for _, change := range changes {
 		// Git can normalize a regular worktree file, including a symlink
 		// placeholder. Additions, deletions and changed links are conclusive.
-		if meta[0] == ":000000" || meta[1] != "100644" && meta[1] != "100755" {
-			return name, nil
+		if change.oldMode == "000000" || change.newMode != "100644" && change.newMode != "100755" {
+			return change.path, nil
 		}
-		paths.WriteString(name)
+		paths.WriteString(change.path)
 		paths.WriteByte(0)
 	}
 

@@ -11,6 +11,43 @@ import (
 	"testing"
 )
 
+func TestStandaloneHotspotsUseFrozenModuleTable(t *testing.T) {
+	ctx := snapTestCtx(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	src := filepath.Join(t.TempDir(), "repo")
+	snapWriteTest(t, filepath.Join(src, ".cx", "modules.json"), `{"hotspots":["frozen.txt"]}`)
+	snapWriteTest(t, filepath.Join(src, "custom.json"), `{"hotspots":["registered.txt"]}`)
+	id, manifest, err := Freeze(ctx, src, FreezeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := submissionOrigin{Snapshot: id, Source: src}
+	if err = os.Rename(src, src+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		repo, hotspots, loadErr := applyGlobalHotspots(ctx, "p/job", origin, manifest)
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		if repo != manifest.Repositories[0].Path || len(hotspots) != 1 || hotspots[0] != want {
+			t.Fatalf("got repository %q, hotspots %v; want %q", repo, hotspots, want)
+		}
+	}
+	check("frozen.txt")
+	projects, err := projectDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapWriteTest(t, filepath.Join(projects, "p.toml"), `modules_file = "custom.json"`)
+	check("registered.txt")
+	snapWriteTest(t, filepath.Join(projects, "p.toml"), `modules_file = "missing.json"`)
+	if _, _, err = applyGlobalHotspots(ctx, "p/job", origin, manifest); !errors.Is(err, errModulesFileMissing) {
+		t.Fatalf("missing registered table: %v", err)
+	}
+}
+
 func TestModuleClaims(t *testing.T) {
 	req := moduleWork{ModuleRepository: "app", Definitions: []moduleDefinition{
 		{Name: "ui", Paths: []string{"src/ui/**"}, Deps: []string{"shared"}},

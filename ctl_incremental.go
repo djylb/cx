@@ -90,7 +90,7 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 	case o.sinceTurn != "":
 		since, _ = strconv.ParseInt(o.sinceTurn, 10, 64)
 		if since < 1 || since > current.Turn {
-			return nil, fmt.Errorf("--since-turn must be between 1 and the latest completed turn (%d)", current.Turn)
+			return nil, fmt.Errorf("--since-turn must be between 1 and the selected sealed turn (%d)", current.Turn)
 		}
 	case o.incremental:
 		since = current.Turn

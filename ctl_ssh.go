@@ -213,9 +213,35 @@ func (w *progressWriter) Write(p []byte) (int, error) {
 var errWireSilence = fmt.Errorf("wire silence: %w", context.DeadlineExceeded)
 var errSSHMasterUnsupported = fmt.Errorf("%w: SSH multiplexing unsupported", ctlExit(9))
 
+// SSH's exit 255 also covers identity and authentication failures. A proxy
+// can report a closed connection after either, so check those first.
+func observationRouteFailure(err error, diag string) (canFailOver, identityRejected bool) {
+	diag = strings.ToLower(diag)
+	for _, rejection := range []string{"host key verification failed", "remote host identification has changed",
+		"permission denied", "authentication failed", "authentication failures"} {
+		if strings.Contains(diag, rejection) {
+			return false, true
+		}
+	}
+	if errors.Is(err, errWireSilence) {
+		return true, false
+	}
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exit.ExitCode() != 255 {
+		return false, false
+	}
+	for _, interruption := range []string{"connection reset", "connection closed", "connection refused", "connection timed out",
+		"operation timed out", "broken pipe", "no route to host", "network is unreachable", "disconnected from"} {
+		if strings.Contains(diag, interruption) {
+			return true, false
+		}
+	}
+	return false, false
+}
+
 // Acknowledgement or output switches from the connection clock to the
 // silence clock. Only those clocks can produce errWireSilence.
-func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFunc, connect, idle time.Duration, out, diag io.Writer, onReady func()) (ready bool, err error) {
+func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFunc, connect, idle time.Duration, out, diag io.Writer, onReady func(), connectUntilReady bool) (ready bool, err error) {
 	activity := make(chan struct{}, 1)
 	var active, final atomic.Bool
 	// Only the controller can distinguish a silent relay from an acknowledged node.
@@ -253,7 +279,9 @@ func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFu
 	defer announce()
 	progress := func() {
 		announce()
-		timer.Reset(idle)
+		if !connectUntilReady || final.Load() {
+			timer.Reset(idle)
+		}
 	}
 	for {
 		select {
@@ -273,8 +301,10 @@ func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFu
 			case waited := <-done:
 				return final.Load(), waited.err
 			case <-activity:
-				progress()
-				continue
+				if !connectUntilReady || final.Load() {
+					progress()
+					continue
+				}
 			default:
 			}
 			cause := ctx.Err()
@@ -289,13 +319,14 @@ func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFu
 }
 
 type transportProcess struct {
-	host   string
-	remote bool
+	host string
 	*exec.Cmd
-	ctx           context.Context
-	master        sshMaster
-	connect, idle time.Duration
-	onReady       func()
+	ctx               context.Context
+	master            sshMaster
+	connect, idle     time.Duration
+	onReady           func()
+	remote            bool
+	connectUntilReady bool
 }
 
 func (p *transportProcess) run(ctx context.Context, cancel context.CancelFunc, out io.Writer, diag *bytes.Buffer) (outcome error) {
@@ -304,7 +335,7 @@ func (p *transportProcess) run(ctx context.Context, cancel context.CancelFunc, o
 		if p.onReady != nil {
 			p.onReady()
 		}
-	})
+	}, p.connectUntilReady)
 	defer func() {
 		if ready || outcome != nil {
 			p.noteTransport(ready, outcome)

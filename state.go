@@ -168,6 +168,10 @@ func projectJobStatus(ctx context.Context, dir string, s *status, bound ...jobId
 }
 
 func projectJobStatusWithBarrier(ctx context.Context, dir string, s *status, barrier func(*stateWriter) error, bound ...jobIdentity) (bool, error) {
+	return projectBoundJobStatus(ctx, dir, s, barrier, nil, bound...)
+}
+
+func projectBoundJobStatus(ctx context.Context, dir string, s *status, barrier func(*stateWriter) error, check func(string, status) error, bound ...jobIdentity) (bool, error) {
 	if s.final {
 		return false, nil
 	}
@@ -218,6 +222,11 @@ func projectJobStatusWithBarrier(ctx context.Context, dir string, s *status, bar
 	}
 	if identityErr := identity.check(dir, *s); identityErr != nil {
 		return false, identityErr
+	}
+	if check != nil {
+		if err = check(dir, *s); err != nil {
+			return false, err
+		}
 	}
 	if s.final {
 		return true, nil

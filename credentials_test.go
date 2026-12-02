@@ -193,6 +193,157 @@ func assertJobHasNoCredential(t *testing.T, root string, credentials ...string) 
 	}
 }
 
+func TestCommandJobPathCLI(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	const tool = "cx-fixture-path-tool"
+	const shimTool = "cx-fixture-shim-only"
+	install := func(dir, message string) string {
+		path := filepath.Join(dir, tool)
+		writeCredentialFixture(t, path, "#!/bin/sh\nprintf '%s\\n' "+message+"\n", 0700)
+		return path
+	}
+	ambient := filepath.Join(f.home, "ambient")
+	host := filepath.Join(f.home, "private-host-toolchain")
+	profile := filepath.Join(f.home, "private-profile-toolchain")
+	override := filepath.Join(f.home, "override")
+	oldTool := install(ambient, "ambient")
+	install(host, "host")
+	install(profile, "profile")
+	install(override, "override")
+	mise := filepath.Join(f.home, "fixture-mise")
+	t.Setenv("MISE_DATA_DIR", mise)
+	writeCredentialFixture(t, filepath.Join(mise, "shims", shimTool), "#!/bin/sh\nprintf 'shim\\n'\n", 0700)
+	t.Setenv("PATH", ambient+":"+os.Getenv("PATH"))
+	writeCredentialFixture(t, filepath.Join(root, "host.json"), `{
+		"min_free_bytes":0,"env_file":"host.env","default_profile":"shared",
+		"profiles":{"shared":{},"isolated":{"env_file":"profile.env"}}
+	}`, 0600)
+	writeCredentialFixture(t, filepath.Join(root, "host.env"), "PRIVATE_PATH="+host+"\nPATH=${PRIVATE_PATH}:${PATH}\nAPI_TOKEN=private-token-fixture\n", 0600)
+	writeCredentialFixture(t, filepath.Join(root, "profile.env"), "PATH="+profile+"\n", 0600)
+
+	for _, tc := range []struct {
+		tag, want  string
+		opts, argv []string
+	}{
+		{"host-direct", "host", nil, []string{tool}},
+		{"host-shell", "host", nil, []string{"/bin/sh", "-ec", tool}},
+		{"host-shim-expansion", "shim", nil, []string{shimTool}},
+		{"profile-direct", "profile", []string{"--profile", "isolated"}, []string{tool}},
+		{"override-direct", "override", []string{"--profile", "isolated", "--env", "PATH=" + override}, []string{tool}},
+		{"absolute-direct", "ambient", nil, []string{oldTool}},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			args := append([]string{"exec", "local", "--tag", tc.tag, "--wait", "--timeout", "10s"}, tc.opts...)
+			out, _ := credentialCLI(t, f, 0, append(append(args, "--"), tc.argv...)...)
+			if strings.TrimSpace(out) != tc.want {
+				t.Fatalf("stdout = %q, want %q", out, tc.want)
+			}
+		})
+	}
+	source := filepath.Join(f.home, "snapshot-input")
+	writeCredentialFixture(t, filepath.Join(source, "input.txt"), "snapshot payload\n", 0600)
+	for _, tc := range []struct {
+		tag, want string
+		opts      []string
+	}{
+		{"snapshot-default-path", "host", nil},
+		{"snapshot-override-path", "override", []string{"--env", "PATH=" + override, "--reuse"}},
+	} {
+		args := append([]string{"run", "local", source, tc.tag, "--cmd", "--timeout", "10s"}, tc.opts...)
+		credentialCLI(t, f, 0, append(args, "--", tool)...)
+		credentialCLI(t, f, 0, "wait", "p/"+tc.tag, "--timeout", "10s")
+		out := fixtureCLI(t, 10, "log", "--job", "p/"+tc.tag, "0")
+		if strings.TrimSpace(out) != tc.want {
+			t.Fatalf("%s stdout = %q, want %q", tc.tag, out, tc.want)
+		}
+	}
+	report, diag := credentialCLI(t, f, 0, "doctor", "local", "--lookup", tool, "--json")
+	if strings.Contains(report+diag, host) || strings.Contains(report+diag, profile) || strings.Contains(report+diag, "private-token-fixture") {
+		t.Fatal("doctor exposed a private environment value")
+	}
+	type row struct {
+		Source string
+		Lookup struct {
+			Name  string
+			Found bool
+			Entry int `json:"path_entry"`
+		}
+	}
+	var view map[string]struct {
+		Path struct {
+			row
+			Default  string `json:"default_profile"`
+			Base     row
+			Profiles map[string]row
+		} `json:"job_path"`
+	}
+	if err := json.Unmarshal([]byte(report), &view); err != nil {
+		t.Fatal(err)
+	}
+	path := view["local"].Path
+	if path.Default != "shared" || path.Profiles["shared"].Source != "host_env_file" || path.Profiles["isolated"].Source != "profile_env_file" {
+		t.Fatalf("unexpected job PATH sources: %+v", path)
+	}
+	for _, item := range []row{path.row, path.Profiles["shared"], path.Profiles["isolated"]} {
+		if item.Lookup.Name != tool || !item.Lookup.Found || item.Lookup.Entry != 1 {
+			t.Fatalf("unexpected tool lookup: %+v", item)
+		}
+	}
+	cfg, err := readHostConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited := os.Getenv("PATH")
+	shim := jobPathDoctor(root, cfg, shimTool)
+	if lookup := shim["lookup"].(fields); lookup["path_entry"] != 2 || os.Getenv("PATH") != inherited {
+		t.Fatalf("expanded toolchain lookup = %+v", lookup)
+	}
+	credentialCLI(t, f, 0, "host", "local", "--set", "default_profile=isolated")
+	report, _ = credentialCLI(t, f, 0, "doctor", "local", "--json")
+	if err := json.Unmarshal([]byte(report), &view); err != nil {
+		t.Fatal(err)
+	}
+	path = view["local"].Path
+	if path.Default != "isolated" || path.Source != "profile_env_file" || path.Base.Source != "host_env_file" {
+		t.Fatalf("default profile is not the primary job PATH: %+v", path)
+	}
+	for _, path := range []string{"", ".", "ambient"} {
+		if found, _ := lookupJobPath(tool, path, ""); found != "" {
+			t.Fatalf("PATH %q resolved %q outside its absolute entries", path, found)
+		}
+	}
+}
+
+func TestCommandEnvironmentUsesTargetCaseRules(t *testing.T) {
+	entries := []string{"Path=first", "PATHEXT=.FIRST", "PATH=last", "PathExt=.LAST"}
+	args := []string{"local", "--reuse"}
+	for _, entry := range entries {
+		args = append(args, "--env", entry)
+	}
+	args = append(args, "--", "fixture-tool")
+	parsed, err := parseCtl("exec", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		platform string
+		want     map[string]string
+	}{
+		{"windows/amd64", map[string]string{"PATH": "last", "PATHEXT": ".LAST"}},
+		{"linux/amd64", map[string]string{"Path": "first", "PATH": "last", "PATHEXT": ".FIRST", "PathExt": ".LAST"}},
+	} {
+		h := endpoint{SSH: "fixture", Platform: tc.platform}
+		got, lookupErr := reuseCommandEnv(t.Context(), h, parsed.env)
+		if lookupErr != nil {
+			t.Fatal(lookupErr)
+		}
+		if !maps.Equal(got, tc.want) {
+			t.Fatalf("%s overrides = %v, want %v", tc.platform, got, tc.want)
+		}
+	}
+}
+
 func TestCredentialProfilesCommandCLI(t *testing.T) {
 	f := newControllerFixture(t)
 	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "local_x")

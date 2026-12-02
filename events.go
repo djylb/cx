@@ -987,13 +987,15 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 	}
 	var note string
 	if !steer {
+		r.updateSnapshotProvenance()
 		note = r.outstandingRefreshNote()
 		if note != "" {
 			if err = r.writeProgress("refresh/baseline", note); err != nil {
 				return err
 			}
 		}
-		note = strings.TrimSpace(note + "\n\n" + r.contextPaths(r.refreshModuleNote))
+		parts := slices.DeleteFunc([]string{note, r.provenanceNote, r.contextPaths(r.refreshModuleNote)}, func(s string) bool { return s == "" })
+		note = strings.TrimSpace(strings.Join(parts, "\n\n"))
 	}
 	if note != "" {
 		part := fields{"type": "text", "text": note}
@@ -1012,6 +1014,7 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 		defer func() {
 			if err == nil {
 				r.refreshModuleNote = ""
+				r.provenanceNote = ""
 			}
 		}()
 	}

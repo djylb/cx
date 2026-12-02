@@ -27,6 +27,11 @@ func ignoreHangup()                        { signal.Ignore(syscall.SIGHUP) }
 func detachWorker(cmd *exec.Cmd)           { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 func shellCommand(script string) *exec.Cmd { return exec.Command("/bin/sh", "-c", script) }
 
+func jobExecutable(path, _ string) string {
+	match, _ := exec.LookPath(path)
+	return match
+}
+
 type commandTree struct{}
 
 func startCommand(cmd *exec.Cmd, _ string) (commandTree, error) {

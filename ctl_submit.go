@@ -261,6 +261,9 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 	if o.reuse && !o.command {
 		return errors.New("--reuse requires a command job")
 	}
+	if len(o.env) > 0 && !o.command {
+		return errors.New("--env requires a command job")
+	}
 	if o.contextWarn != "" && (o.command || o.previous != "") {
 		return ctlUsage(op, errors.New("--context-warn applies to a new agent job"))
 	}
@@ -422,7 +425,10 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		return e
 	}
 	if o.command {
-		req.ReuseKey = runReuseKey(req.Snapshot, src, req.Command)
+		for _, entry := range o.env {
+			req.Options = append(req.Options, "--env", entry)
+		}
+		req.ReuseKey = runReuseKey(req.Snapshot, src, req.Command, o.env)
 		if req.hasModuleWork() {
 			metadata, err := json.Marshal(req.moduleWork)
 			if err != nil {
@@ -516,6 +522,9 @@ func submissionTag(tag, project string) (string, string, error) {
 }
 
 func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
+	if len(o.env) > 0 {
+		return errors.New("--env requires a command job")
+	}
 	if len(o.pos) != 2 || o.command || o.inplace {
 		return errors.New("batch needs HOST DIR and snapshot jobs")
 	}

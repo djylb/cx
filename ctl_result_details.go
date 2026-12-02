@@ -5,12 +5,141 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
+
+type waitMessage struct {
+	ID           string `json:"id"`
+	Delivery     string `json:"delivery"`
+	Turn         string `json:"turn,omitempty"`
+	Activity     string `json:"activity,omitempty"`
+	FailureStage string `json:"failure_stage,omitempty"`
+}
+
+func (m waitMessage) print(host, job, runID string) {
+	line := fmt.Sprintf("message=%s run_id=%s receipt=received delivery=%s", m.ID, runID, m.Delivery)
+	if m.Turn != "" {
+		line += fmt.Sprintf(" turn=%s workspace_activity=%s", m.Turn, m.Activity)
+	}
+	if m.FailureStage != "" {
+		line += " failure_stage=" + m.FailureStage
+	}
+	diagnosticf("%s\n", line)
+	if m.FailureStage == "engine_turn" && m.Delivery == "delivered" {
+		diagnosticf("cx wait: inspect the retained workspace before continuing. For a new continuation use: cx say %s --op-id NEW_ID @CONTINUATION_FILE\n",
+			shellQuote(host+":"+job))
+	}
+}
+
+func observeWaitMessage(ctx context.Context, dir string, identity jobIdentity, s status, receipt stateRecord) (*waitMessage, error) {
+	if err := identity.check(dir, s); err != nil {
+		return nil, err
+	}
+	in, err := scanInbox(dir)
+	if err != nil {
+		return nil, err
+	}
+	m := &waitMessage{ID: receipt.ID, Delivery: "queued"}
+	if ack := in.acks[receipt.Seq]; ack.ID == receipt.ID {
+		m.Delivery = ack.Result
+	} else if claim := in.claims[receipt.Seq]; claim.ID == receipt.ID {
+		m.Delivery = "claimed"
+	}
+	// A current or later completion is unrelated unless the recorded
+	// engine acceptance names both the message and the selected turn.
+	if s.LastCompleted != "" {
+		bound, bindErr := messageAcceptedForTurn(ctx, dir, receipt.ID, s.LastCompleted)
+		if bindErr != nil {
+			return nil, bindErr
+		}
+		if bound {
+			m.Turn = s.LastCompleted
+			m.Activity, err = observedTurnActivity(ctx, dir, m.Turn)
+			if err != nil {
+				return nil, err
+			}
+			if s.CompletedStatus == "failed" {
+				m.FailureStage = "engine_turn"
+			}
+		}
+	}
+	current, _, err := loadJobStatus(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := identity.check(dir, current); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func messageAcceptedForTurn(ctx context.Context, dir, id, turnID string) (bool, error) {
+	f, err := openJobFile(filepath.Join(dir, "progress.log"), jobFileRead)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer closeBestEffort(f)
+	want := id + " → " + turnID
+	r := bufio.NewReader(f)
+	for ctx.Err() == nil {
+		line, err := r.ReadString('\n')
+		if err == io.EOF {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		kind, detail := progressRecord(line)
+		if (kind == "turn/start" || kind == "turn/steer") && detail == want {
+			return true, nil
+		}
+	}
+	return false, ctx.Err()
+}
+
+func observedTurnActivity(ctx context.Context, dir, turnID string) (string, error) {
+	f, err := openJobFile(filepath.Join(dir, "events.jsonl"), jobFileRead)
+	if os.IsNotExist(err) {
+		return "unobserved", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer closeBestEffort(f)
+	r := bufio.NewReader(f)
+	for ctx.Err() == nil {
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			return "unobserved", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		var ev struct {
+			Method string
+			Params struct {
+				TurnID string
+				Item   struct{ Type string }
+			}
+		}
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return "", err
+		}
+		if ev.Params.TurnID == turnID && (ev.Method == "item/started" || ev.Method == "item/completed") &&
+			(ev.Params.Item.Type == "commandExecution" || ev.Params.Item.Type == "fileChange") {
+			return "observed_in_turn", nil
+		}
+	}
+	return "", ctx.Err()
+}
 
 // ResultDetails records the engine state and log of a sealed turn.
 type ResultDetails struct {

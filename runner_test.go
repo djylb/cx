@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -271,6 +272,9 @@ func fixtureServer() error {
 			if os.Getenv("FIXMODE") == "resume-model" {
 				turns[0]["status"], turns[0]["error"] = "failed", fixtureQuotaError
 			}
+			if os.Getenv("FIXMODE") == "first-turn-timeout" {
+				turns[0]["items"] = []fields{{"type": "agentMessage", "text": "partial first turn"}}
+			}
 			if os.Getenv("FIXMODE") == "revert-empty" {
 				turns = []fields{}
 			}
@@ -399,6 +403,28 @@ func fixtureServer() error {
 			} else if p.SandboxPolicy.Type != "workspaceWrite" || !p.SandboxPolicy.NetworkAccess {
 				return fmt.Errorf("workspace turn policy mismatch: %s", m.Params)
 			}
+			if len(p.Input) == 2 && strings.Contains(p.Input[0].Text, "/"+snapshotProvenanceFilename) {
+				if expected := os.Getenv("FIXTURE_EXPECT_SNAPSHOT"); expected != "" {
+					quoted, _, _ := strings.Cut(strings.TrimPrefix(p.Input[0].Text, "Read "), " to verify the active snapshot ")
+					file, err := strconv.Unquote(quoted)
+					if err != nil {
+						return fmt.Errorf("invalid snapshot provenance hint %q: %w", p.Input[0].Text, err)
+					}
+					var view snapshotProvenance
+					if err := readJSON(file, &view); err != nil {
+						return fmt.Errorf("read agent snapshot provenance: %w", err)
+					}
+					if string(view.Snapshot) != expected {
+						return fmt.Errorf("initial prompt names snapshot %s, want %s", view.Snapshot, expected)
+					}
+					if filepath.Base(filepath.Dir(file)) != expected {
+						return fmt.Errorf("snapshot provenance path %q is not keyed by %s", file, expected)
+					}
+				}
+				p.Input = p.Input[1:]
+			} else if os.Getenv("FIXTURE_EXPECT_SNAPSHOT") != "" {
+				return errors.New("expected snapshot provenance in initial input")
+			}
 			if len(p.Input) != 1 {
 				return errors.New("expected text input")
 			}
@@ -469,6 +495,34 @@ func fixtureServer() error {
 					}
 				}
 				notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed", "items": []fields{{"type": "agentMessage", "text": "STATUS: DONE"}}}})
+			case "first-turn-timeout":
+				if turnID == "first" {
+					if err := writeFile("first-turn-edit"); err != nil {
+						return err
+					}
+				} else {
+					notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed", "items": []fields{{"type": "agentMessage", "text": "STATUS: DONE second round"}}}})
+				}
+			case "say-recovery":
+				completion := fields{"id": turnID, "status": "completed"}
+				switch turnID {
+				case "first":
+					if err := writeFile("retained-edit"); err != nil {
+						return err
+					}
+				case "second":
+					failure := fields{"message": "workspace routing discovery failed"}
+					notify("error", fields{"turnId": turnID, "willRetry": false, "error": failure})
+					completion["status"], completion["error"] = "failed", failure
+				case "continued":
+					if _, err := os.Stat("retained-edit"); err != nil {
+						return err
+					}
+					if err := writeFile("continued-edit"); err != nil {
+						return err
+					}
+				}
+				notify("turn/completed", fields{"turn": completion})
 			case "question":
 				text := "STATUS: QUESTION\nNext?"
 				if turnID == "second" {

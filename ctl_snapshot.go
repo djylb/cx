@@ -13,14 +13,11 @@ type snapshotReport struct {
 }
 
 type snapshotRepositoryInfo struct {
-	Path        string   `json:"path"`
+	snapshotRepositoryProvenance
 	Source      string   `json:"source"`
-	SourceHead  *string  `json:"source_head"`
-	FrozenOID   string   `json:"frozen_oid"`
 	SourceDirty *bool    `json:"source_dirty"`
 	FrozenDirty *bool    `json:"frozen_dirty"`
 	Include     []string `json:"include,omitempty"`
-	History     string   `json:"history"`
 	Shallow     []string `json:"shallow,omitempty"`
 }
 
@@ -38,9 +35,13 @@ func describeSnapshot(ctx context.Context, id SnapshotID, src string) (snapshotR
 		return snapshotReport{}, err
 	}
 	report := snapshotReport{Snapshot: id, Main: m.Main}
+	store, err := snapStore()
+	if err != nil {
+		return snapshotReport{}, err
+	}
 	for _, r := range m.Repositories {
 		source := snapGit{ctx: ctx, dir: filepath.Join(root, filepath.FromSlash(r.Path))}
-		row, describeErr := describeSnapshotRepository(source, r)
+		row, describeErr := describeSnapshotRepository(source, store, r)
 		if describeErr != nil {
 			return snapshotReport{}, fmt.Errorf("snapshot repository %s: %w", r.Path, describeErr)
 		}
@@ -49,15 +50,14 @@ func describeSnapshot(ctx context.Context, id SnapshotID, src string) (snapshotR
 	return report, nil
 }
 
-func describeSnapshotRepository(source snapGit, r SnapshotRepo) (snapshotRepositoryInfo, error) {
-	row := snapshotRepositoryInfo{
-		Path: r.Path, Source: source.dir, SourceHead: r.Head, FrozenOID: r.OID,
-		Include: r.Include, History: "none", Shallow: r.Shallow,
+func describeSnapshotRepository(source snapGit, store string, r SnapshotRepo) (snapshotRepositoryInfo, error) {
+	provenance, err := r.provenance(source.ctx, store)
+	if err != nil {
+		return snapshotRepositoryInfo{}, err
 	}
-	if len(r.Shallow) != 0 {
-		row.History = "limited"
-	} else if r.History {
-		row.History = "full"
+	row := snapshotRepositoryInfo{
+		snapshotRepositoryProvenance: provenance,
+		Source:                       source.dir, Include: r.Include, Shallow: r.Shallow,
 	}
 	// Use ordinary Git status and compare the entire frozen tree.
 	r.Include = nil

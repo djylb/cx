@@ -322,12 +322,17 @@ func readCheckoutManifest(job string) (Manifest, error) {
 	return m, m.validate()
 }
 
-// Resolve the checkout through its working directory so forks keep the same
-// repository roots as their source job.
-func snapshotMemberRoots(root, cwd string) ([]string, error) {
+type snapshotCheckout struct {
+	work, tree string
+	manifest   Manifest
+}
+
+// Resolve the checkout through its working directory so forks share the
+// snapshot and repository roots of their source job.
+func findSnapshotCheckout(root, cwd string) (snapshotCheckout, error) {
 	bound, err := bindWorkspace(root, cwd)
 	if err != nil {
-		return nil, err
+		return snapshotCheckout{}, err
 	}
 	for _, id := range bound.ids {
 		job := filepath.Join(root, ".work", id)
@@ -336,7 +341,7 @@ func snapshotMemberRoots(root, cwd string) ([]string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return snapshotCheckout{}, err
 		}
 		if !snapWithin(tree, bound.path) {
 			continue
@@ -346,26 +351,34 @@ func snapshotMemberRoots(root, cwd string) ([]string, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return snapshotCheckout{}, err
 		}
 		if bound.path != filepath.Join(tree, m.Main) {
 			continue
 		}
-		roots := make([]string, 0, len(m.Repositories))
-		for _, repo := range m.Repositories {
-			dir := filepath.Join(tree, repo.Path)
-			physical, err := filepath.EvalSymlinks(dir)
-			if err != nil {
-				return nil, err
-			}
-			if physical != dir {
-				return nil, fmt.Errorf("snapshot repository root changed: %s", repo.Path)
-			}
-			roots = append(roots, dir)
-		}
-		return roots, nil
+		return snapshotCheckout{work: job, tree: tree, manifest: m}, nil
 	}
-	return nil, nil
+	return snapshotCheckout{}, nil
+}
+
+func snapshotMemberRoots(root, cwd string) ([]string, error) {
+	checkout, err := findSnapshotCheckout(root, cwd)
+	if err != nil || checkout.work == "" {
+		return nil, err
+	}
+	roots := make([]string, 0, len(checkout.manifest.Repositories))
+	for _, repo := range checkout.manifest.Repositories {
+		dir := filepath.Join(checkout.tree, repo.Path)
+		physical, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return nil, err
+		}
+		if physical != dir {
+			return nil, fmt.Errorf("snapshot repository root changed: %s", repo.Path)
+		}
+		roots = append(roots, dir)
+	}
+	return roots, nil
 }
 
 func Collect(ctx context.Context, job string) (SnapshotResult, error) {
@@ -494,7 +507,7 @@ func collectSnapshotPatch(ctx context.Context, out *SnapshotResult, r SnapshotRe
 		if indexErr = writeJobBytes(filepath.Join(out.Dir, name), data); indexErr != nil {
 			return indexErr
 		}
-		baseTree, treeErr := g.get("rev-parse", r.OID+"^{tree}")
+		baseTree, treeErr := r.frozenTree(g)
 		if treeErr != nil {
 			return treeErr
 		}

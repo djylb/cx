@@ -705,6 +705,113 @@ func TestWaitAnyTerminalSeparatesInterruptedTurnFromResult(t *testing.T) {
 	}
 }
 
+func TestWaitAnyFirstTurnTimeoutKeepsWorkspaceForSay(t *testing.T) {
+	f := newControllerFixture(t)
+	root, work := os.Getenv("CXRUN_STATE"), t.TempDir()
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FIXMODE", "first-turn-timeout")
+	policy := t.TempDir()
+	t.Setenv("CX_POLICY_DIR", policy)
+	snapWriteTest(t, filepath.Join(policy, "preamble.md"), "")
+	t.Setenv("CX_SNAPSHOT_STORE", filepath.Join(f.home, "snapshots"))
+	if err := os.Symlink(f.cx, filepath.Join(f.home, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(f.home, "prompt")
+	snapWriteTest(t, prompt, "task")
+	cliOutput(t, 0, nil, "git", "-C", work, "init", "-q")
+	snapWriteTest(t, filepath.Join(work, "input.txt"), "input")
+
+	const id, addr = "p/first-limit", "local:p/first-limit"
+	dir := filepath.Join(root, filepath.FromSlash(id))
+	cliOutput(t, 0, nil, f.cx, "run", "local", work, "first-limit", prompt, "--engine", "codex", "--no-tools", "--context", "none", "--turn-timeout", "2s")
+	t.Cleanup(func() { cliOutput(t, 0, nil, f.cx, "close", addr) })
+	wait := func(code int) waitReport {
+		t.Helper()
+		out := cliOutput(t, code, nil, f.cx, "wait", "--any", "--from-start", "--job", addr, "--timeout", "15s")
+		var row waitReport
+		if err := json.Unmarshal(out, &row); err != nil {
+			t.Fatalf("decode event: %s (%v)", out, err)
+		}
+		return row
+	}
+	terminal := wait(1)
+	if terminal.Event != "terminal" || terminal.State != "failed" || terminal.Generation != 1 || terminal.Finished != 0 ||
+		terminal.InterruptedTurn != 1 || terminal.RecoverableTurn != 0 || terminal.ReportTurn != 0 || terminal.Next != "" ||
+		terminal.Current != nil || terminal.StatusCommand != "cx status "+addr {
+		t.Fatalf("first-turn terminal event: %+v", terminal)
+	}
+	var ended status
+	out := cliOutput(t, 0, nil, f.cx, strings.Fields(terminal.StatusCommand)[1:]...)
+	if err := json.Unmarshal(out, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if ended.Generation != terminal.Generation || ended.Thread == "" ||
+		ended.RunID == "" || ended.Finished != 0 || !strings.Contains(ended.Error, "turn first exceeded") {
+		t.Fatalf("terminal status: %s", out)
+	}
+	brief := cliOutput(t, 0, nil, f.cx, "ls", addr, "--brief", "--json")
+	var row struct{ Status, Phase string }
+	if err := json.Unmarshal(brief, &row); err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != "failed" || row.Phase != "ended" {
+		t.Fatalf("retry eligibility: %s", brief)
+	}
+	if result := cliOutput(t, 44, nil, f.cx, "result", addr, "--turn", "1", "--refresh"); len(result) != 0 {
+		t.Fatalf("first turn before recovery: %s", result)
+	}
+	var saved config
+	if err := readJobConfig(dir, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Dir == work {
+		t.Fatalf("expected an isolated checkout: %s", saved.Dir)
+	}
+	checkWorkspace := func() {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(saved.Dir, "first-turn-edit"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != "first-turn-edit" {
+			t.Fatalf("partial edit: %q", b)
+		}
+	}
+	checkWorkspace()
+	if receipt := cliOutput(t, 0, nil, f.cx, "say", addr, "second round"); !msgName.MatchString(strings.TrimSpace(string(receipt))) {
+		t.Fatalf("say receipt: %s", receipt)
+	}
+	if event := wait(1); event.Event != "completion" || event.Turn != 1 || event.Outcome != "interrupted" || event.EventID == terminal.EventID {
+		t.Fatalf("recovered first turn: %+v", event)
+	}
+	if event := wait(0); event.Event != "completion" || event.Turn != 2 || event.Outcome != "completed" {
+		t.Fatalf("new turn: %+v", event)
+	}
+	out = cliOutput(t, 0, nil, f.cx, "status", addr)
+	var resumed status
+	if err := json.Unmarshal(out, &resumed); err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Generation != 2 || resumed.Restarts != 1 || resumed.RunID != ended.RunID || resumed.Thread != ended.Thread {
+		t.Fatalf("resumed status: %s", out)
+	}
+	var resumedConfig config
+	if err := readJobConfig(dir, &resumedConfig); err != nil {
+		t.Fatal(err)
+	}
+	if resumedConfig.Dir != saved.Dir {
+		t.Fatalf("resumed checkout: %s, want %s", resumedConfig.Dir, saved.Dir)
+	}
+	checkWorkspace()
+	if result := cliOutput(t, 0, nil, f.cx, "result", addr, "--turn", "1", "--refresh", "--full"); !bytes.Contains(result, []byte("partial first turn")) {
+		t.Fatalf("recovered first-turn report: %s", result)
+	}
+	if patch := cliOutput(t, 0, nil, f.cx, "patch", addr, "--turn", "1", "--full"); !bytes.Contains(patch, []byte("+first-turn-edit")) {
+		t.Fatalf("first-turn patch: %s", patch)
+	}
+}
+
 func TestWaitAnyTerminalDistinguishesMissingAndUnsealedReports(t *testing.T) {
 	for _, tc := range []struct {
 		name, engine, next string

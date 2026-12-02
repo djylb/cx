@@ -22,6 +22,7 @@ func TestResultWaitPinsTurn(t *testing.T) {
 	}{
 		{name: "active", state: "running", want: "second report"},
 		{name: "explicit-future", state: "waiting", turn: "3", want: "third report"},
+		{name: "interrupted-followup", state: "orphaned"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newControllerFixture(t)
@@ -44,11 +45,21 @@ func TestResultWaitPinsTurn(t *testing.T) {
 				}
 			}
 			publish(1, "first", "first report")
+			if tc.state == "orphaned" {
+				r.s.State, r.s.Turn, r.s.TurnStatus = tc.state, "second", "inProgress"
+				if err := r.saveTerminal(); err != nil {
+					t.Fatal(err)
+				}
+				cliOutput(t, 0, nil, f.cx, "patch", "--since-turn", "1", "--full", "local:"+id)
+				cliOutput(t, 44, nil, f.cx, "patch", "--since-turn", "1", "--turn", "2", "local:"+id)
+				return
+			}
 			if tc.state == "running" {
 				r.s.State, r.s.Turn, r.s.TurnStatus = tc.state, "second", "inProgress"
 				if err := r.save(); err != nil {
 					t.Fatal(err)
 				}
+				cliOutput(t, 0, nil, f.cx, "patch", "--full", "--since-turn", "1", "local:"+id)
 				if out := cliOutput(t, 0, nil, f.cx, "result", "--wait", "--full", "--turn", "1", "local:"+id); !bytes.Contains(out, []byte("\nfirst report\n")) {
 					t.Fatalf("explicit historical result during the active turn: %q", out)
 				}

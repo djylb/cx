@@ -119,7 +119,7 @@ func writeProbe(dir string) bool {
 	}
 	return errors.Join(f.Close(), os.Remove(f.Name())) == nil
 }
-func doctorNode(ctx context.Context, root string) error {
+func doctorNode(ctx context.Context, root, lookup string) error {
 	f := hostFacts(ctx, root, true)
 	mux := "tmux"
 	if runtime.GOOS == "windows" {
@@ -176,6 +176,7 @@ func doctorNode(ctx context.Context, root string) error {
 	f["host_json"] = e == nil && cfgErr == nil
 	if cfgErr == nil {
 		addDiskStatus(f, root, host)
+		f["job_path"] = jobPathDoctor(root, host, lookup)
 	}
 	cache := os.Getenv("GOCACHE")
 	if cache == "" {
@@ -250,7 +251,7 @@ func nodeControl(ctx context.Context, a []string) error {
 			return streamLog(streamCtx, dir, pos)
 		}
 	case "observe-one":
-		if len(a) == 3 {
+		if len(a) == 3 || len(a) == 4 {
 			dir, e := jobDir(root, a[1])
 			if e != nil {
 				return e
@@ -261,8 +262,34 @@ func nodeControl(ctx context.Context, a []string) error {
 			}
 			waitCtx, stop := context.WithTimeout(ctx, limit)
 			defer stop()
-			s, err := waitJob(waitCtx, dir, false)
+			var receipt stateRecord
+			var identity jobIdentity
+			if len(a) == 4 {
+				if identity, _, _, e = captureJobIdentity(dir); e != nil {
+					return e
+				}
+				if receipt, e = inboxRecord(dir, a[3]); e != nil {
+					return e
+				}
+				if receipt.Kind != "msg" {
+					return fmt.Errorf("no say receipt %q in this job", a[3])
+				}
+				if e = identity.checkDir(dir); e != nil {
+					return e
+				}
+			}
+			s, err := waitJobMessage(waitCtx, dir, false, receipt.ID)
 			if err == nil || errors.As(err, new(stateFailure)) {
+				if receipt.Seq != 0 {
+					s.Message, e = observeWaitMessage(waitCtx, dir, identity, s.status, receipt)
+					if errors.Is(e, errJobReplaced) {
+						return e
+					}
+					if e != nil {
+						s.Message = &waitMessage{ID: receipt.ID, Delivery: "unknown"}
+						diagnosticf("cx wait: message evidence: %v\n", e)
+					}
+				}
 				if e = json.NewEncoder(os.Stdout).Encode(s.view(statusTime(ctx))); e != nil {
 					return e
 				}
@@ -304,7 +331,12 @@ func nodeControl(ctx context.Context, a []string) error {
 			return e
 		}
 	case "doctor":
-		return doctorNode(ctx, root)
+		if len(a) == 1 {
+			return doctorNode(ctx, root, "")
+		}
+		if len(a) == 2 && executableName(a[1]) {
+			return doctorNode(ctx, root, a[1])
+		}
 	case "overview":
 		if len(a) == 4 {
 			return nodeRows(ctx, root, a[1], a[2], a[3])
