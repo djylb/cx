@@ -127,6 +127,8 @@ type status struct {
 	turnSummary
 	Usage     json.RawMessage `json:"token_usage"`
 	Approvals []approval      `json:"pending_requests,omitempty"`
+	// Codex emits standalone compaction turns in history without a turn kind.
+	CompactTurns []string `json:"compact_turn_ids,omitempty"`
 
 	QueueGeneration      uint64 `json:"queue_generation,omitempty"`
 	Generation           uint64 `json:"generation,omitempty"`
@@ -414,7 +416,7 @@ func runNode(ctx context.Context, args []string, directSubmit bool) error {
 	return runNodeWithRegistration(ctx, args, directSubmit, registerJob)
 }
 
-func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bool, register func(context.Context, string, string, config, status, func(*stateWriter) error) (*os.File, error)) error {
+func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bool, register func(context.Context, string, string, config, status, func(*stateWriter) error) (*os.File, error)) (result error) {
 	if len(args) == 0 {
 		return errors.New("usage: cx node host [--state PATH] or cx node start|resume|status|say|interrupt|close|wait|tail --job ID [options]")
 	}
@@ -430,6 +432,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	fs.StringVar(&root, "state", root, "state root")
 	if op == "models" {
 		return modelsCLI(ctx, fs, &root, args[1:])
+	}
+	if op == "account-limits" {
+		return accountLimitsCLI(ctx, fs, &root, args[1:])
 	}
 	if op == "facts" || op == "notes" {
 		return hostInfoCLI(ctx, op, fs, &root, args[1:])
@@ -764,9 +769,19 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	var closing *closeConfirmation
 	if op == "close" {
 		closing, err = deliverClose(ctx, dir, nil, marker, fs.Args())
-		if err != nil || closing == nil {
+		if err != nil {
 			return err
 		}
+		if closing == nil {
+			return errors.New("close request withdrawn because its target turn changed. Check job status before issuing a new close request")
+		}
+		defer func() {
+			if errors.Is(result, errJobReplaced) {
+				result = fmt.Errorf("job changed before close cleanup. Check job status before retrying: %w", result)
+			} else if result != nil {
+				result = fmt.Errorf("job reached terminal state %q (generation %d). Close cleanup incomplete. Check job status (`cx status JOB`) before retrying cleanup on the same terminal job: %w", closing.status.State, closing.status.Generation, result)
+			}
+		}()
 		work, workErr := workDir(dir, closing.status)
 		if workErr != nil {
 			return workErr

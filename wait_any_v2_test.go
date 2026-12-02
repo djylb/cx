@@ -288,7 +288,9 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 			for warning := range warnings {
 				diag += warning
 			}
-			if strings.Count(diag, "first unavailable, retrying") != 1 ||
+			recoveries := strings.Count(diag, "first recovered after")
+			if strings.Count(diag, "first unavailable, retrying (attempt 0s)") != 1 ||
+				(mode == "recovery") != strings.Contains(diag, "first recovered after 3s") || recoveries > 1 ||
 				strings.Contains(diag, "all selected hosts unavailable") != (mode == "all-unreachable") {
 				t.Fatalf("unexpected warnings: %q", diag)
 			}
@@ -361,7 +363,7 @@ exec /bin/sh -c "$*"
 	}()
 	select {
 	case warning := <-warnings:
-		if !strings.Contains(warning, "worker unavailable, retrying") || !strings.Contains(warning, "fixture disconnected") {
+		if !strings.Contains(warning, "worker unavailable, retrying") || !strings.Contains(warning, "wait-poll") || !strings.Contains(warning, "connecting to node") || !strings.Contains(warning, "fixture disconnected") {
 			t.Fatal(warning)
 		}
 	case <-ctx.Done():
@@ -370,7 +372,10 @@ exec /bin/sh -c "$*"
 	if err := clock.WaitDeadline(ctx, start.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	r.s.State, r.s.Finished, r.s.LastCompleted, r.s.CompletedStatus = "done", 1, "1", "completed"
+	r.s.State, r.s.Finished, r.s.Turn, r.s.LastCompleted, r.s.CompletedStatus = "done", 1, "1", "1", "completed"
+	if err := r.publishTurnReport(r.s.Turn, []byte("command output")); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.saveTerminal(); err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +392,7 @@ exec /bin/sh -c "$*"
 		t.Fatal(ctx.Err())
 	}
 	var row waitReport
-	if err := json.Unmarshal(out.Bytes(), &row); err != nil || row.Next != "cx result worker:p/job --turn 1" {
+	if err := json.Unmarshal(out.Bytes(), &row); err != nil || row.ReportTurn != 1 || row.Next != "cx result worker:p/job --turn 1 --refresh" {
 		t.Fatalf("reconnected event: %s (%v)", &out, err)
 	}
 }
@@ -624,6 +629,182 @@ func TestWaitAnyTerminalStaysAcknowledgedInSameDirectory(t *testing.T) {
 	}
 }
 
+func TestWaitAnyTerminalSeparatesInterruptedTurnFromResult(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	const id = "p/turn-limit"
+	s := status{Project: "p", Job: "turn-limit", Session: "fixture", RunID: "run", Engine: "codex", Thread: "thread",
+		State: "waiting", Finished: 1, Turn: "one", LastCompleted: "one", CompletedStatus: "completed", Generation: 1}
+	r := waitFixture(t, root, id, s)
+	if err := r.publishTurnReport("one", []byte("first report")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sealTurn(t.Context(), r.dir, s, 1); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(code int) waitReport {
+		t.Helper()
+		out := cliOutput(t, code, nil, f.cx, "wait", "--any", "--from-start", "--job", "local:"+id, "--timeout", "5s")
+		var row waitReport
+		if err := json.Unmarshal(out, &row); err != nil {
+			t.Fatalf("decode event: %s (%v)", out, err)
+		}
+		return row
+	}
+	if row := wait(0); row.Event != "completion" || row.Turn != 1 {
+		t.Fatalf("first completion: %+v", row)
+	}
+	r.s.State, r.s.Turn, r.s.TurnStatus = "failed", "two", "inProgress"
+	if err := r.saveTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	identity, ended, _, err := captureJobIdentity(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := wait(1)
+	if terminal.Event != "terminal" || terminal.State != "failed" || terminal.Generation != 1 || terminal.Finished != 1 ||
+		terminal.Turn != 0 || terminal.InterruptedTurn != 2 || terminal.RecoverableTurn != 1 || terminal.Current != nil ||
+		terminal.Next != "cx result local:p/turn-limit --turn 1 --refresh" || terminal.StatusCommand != "cx status local:p/turn-limit" {
+		t.Fatalf("terminal event before recovery: %+v", terminal)
+	}
+	if result := cliOutput(t, 0, nil, f.cx, strings.Fields(terminal.Next)[1:]...); !bytes.Contains(result, []byte("first report")) {
+		t.Fatalf("advertised result: %s", result)
+	}
+
+	// Reproduce the state a resumed runner publishes after recovering turn two
+	// and starting queued work while a previously selected terminal event is sent.
+	r.s.State, r.s.TurnStatus, r.s.LastCompleted, r.s.CompletedStatus = "waiting", "interrupted", "two", "interrupted"
+	r.s.Finished, r.s.Generation, r.s.Restarts = 2, 2, 1
+	startFixtureWriter(t, r)
+	if err = r.publishTurnReport("two", []byte("recovered report")); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = sealTurn(t.Context(), r.dir, r.s, 2); err != nil {
+		t.Fatal(err)
+	}
+	r.s.State, r.s.Turn, r.s.TurnStatus = "running", "three", "inProgress"
+	if err = r.save(); err != nil {
+		t.Fatal(err)
+	}
+	terminal.describeTerminal(t.Context(), identity, r.dir, ended)
+	terminal.setNext("local")
+	if terminal.State != "failed" || terminal.Generation != 1 || terminal.Finished != 1 || terminal.RecoverableTurn != 2 ||
+		terminal.Current == nil || terminal.Current.State != "running" || terminal.Current.Generation != 2 || terminal.Current.Finished != 2 ||
+		terminal.Next != "cx result local:p/turn-limit --turn 2 --refresh" {
+		t.Fatalf("terminal event after recovery: %+v, current %+v", terminal, terminal.Current)
+	}
+	if result := cliOutput(t, 0, nil, f.cx, strings.Fields(terminal.Next)[1:]...); !bytes.Contains(result, []byte("recovered report")) {
+		t.Fatalf("advertised recovered result: %s", result)
+	}
+	if row := wait(1); row.Event != "completion" || row.Turn != 2 || row.EventID == terminal.EventID {
+		t.Fatalf("completion after terminal acknowledgement: %+v", row)
+	}
+}
+
+func TestWaitAnyTerminalDistinguishesMissingAndUnsealedReports(t *testing.T) {
+	for _, tc := range []struct {
+		name, engine, next string
+		completed, report  int64
+	}{
+		{name: "missing command report", engine: "cmd", completed: 1},
+		{name: "unsealed snapshot report", engine: "codex", report: 1, next: "cx result local:p/result --turn 1 --refresh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newControllerFixture(t)
+			root := os.Getenv("CXRUN_STATE")
+			s := status{Project: "p", Job: "result", Session: "fixture", Engine: tc.engine, RunID: "run",
+				State: "waiting", Finished: 1, Turn: "turn-one", LastCompleted: "turn-one", CompletedStatus: "completed"}
+			r := waitFixture(t, root, "p/result", s)
+			baseline, err := initialWaitBaseline(t.Context(), root, s.Session, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.report > 0 {
+				if err = r.publishTurnReport(s.Turn, []byte("published report")); err != nil {
+					t.Fatal(err)
+				}
+				if err = os.Mkdir(filepath.Join(r.dir, "input"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err = os.WriteFile(filepath.Join(r.dir, "input", "manifest.json"), []byte("bad manifest"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.s.State = "failed"
+			if err = r.saveTerminal(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := fixtureContext(t)
+			defer cancel()
+			row, err := pollWaitAny(ctx, root, nil, s.Session, baseline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row.setNext("local")
+			if row.Event != "terminal" || row.Turn != tc.completed || row.RecoverableTurn != 0 || row.ReportTurn != tc.report || row.Next != tc.next {
+				t.Fatalf("wrong terminal result hints: %+v", row)
+			}
+			if row.Next != "" {
+				cliOutput(t, 44, nil, f.cx, strings.Fields(row.Next)[1:]...)
+			}
+		})
+	}
+}
+
+func TestWaitAnyTerminalResultLooksUpReregisteredCommand(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	const id = "p/replace-result"
+	s := status{Project: "p", Job: "replace-result", Session: "fixture", Engine: "cmd", RunID: "old",
+		State: "done", Finished: 1, Turn: "1", LastCompleted: "1", CompletedStatus: "completed"}
+	old := waitFixture(t, root, id, s)
+	publish := func(r *runner, report string) {
+		t.Helper()
+		if err := r.publishTurnReport(s.Turn, []byte(report)); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.saveTerminal(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish(old, "old cached report")
+	identity, ended, cursor, err := captureJobIdentity(old.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliOutput(t, 0, nil, f.cx, "result", "local:"+id, "--turn", "1")
+	if err := os.Rename(old.dir, filepath.Join(root, ".old-result-job")); err != nil {
+		t.Fatal(err)
+	}
+	s.RunID = "replacement"
+	replacement := waitFixture(t, root, id, s)
+	publish(replacement, "current report")
+
+	oldEvent, _ := waitEvent(ended, waitCursor{}, stateCursor{}, cursor, 0, waitFloor{}, nil, nil)
+	oldEvent.describeTerminal(t.Context(), identity, old.dir, ended)
+	oldEvent.setNext("local")
+	if oldEvent.Turn != 1 || oldEvent.RecoverableTurn != 0 || oldEvent.ReportTurn != 0 || oldEvent.Next != "" {
+		t.Fatalf("old terminal advertised a replacement's result: %+v", oldEvent)
+	}
+
+	if cached := cliOutput(t, 0, nil, f.cx, "result", "local:"+id, "--turn", "1"); !bytes.Contains(cached, []byte("old cached report")) {
+		t.Fatalf("expected to reproduce the stale-cache shortcut: %s", cached)
+	}
+	var row waitReport
+	out := cliOutput(t, 0, nil, f.cx, "wait", "--any", "--from-start", "--job", "local:"+id, "--timeout", "5s")
+	if err := json.Unmarshal(out, &row); err != nil || row.Event != "terminal" || row.RecoverableTurn != 0 || row.ReportTurn != 1 ||
+		row.Next != "cx result local:p/replace-result --turn 1 --refresh" {
+		t.Fatalf("terminal command result: %s (%v)", out, err)
+	}
+	if result := cliOutput(t, 0, nil, f.cx, strings.Fields(row.Next)[1:]...); !bytes.Contains(result, []byte("current report")) {
+		t.Fatalf("refreshed result: %s", result)
+	}
+}
+
 func TestWaitAnyJobFiltersShareSessionCursor(t *testing.T) {
 	f := newControllerFixture(t)
 	root := os.Getenv("CXRUN_STATE")
@@ -705,6 +886,20 @@ exec /bin/sh -c "$*"
 	var row waitReport
 	if err := json.Unmarshal(out, &row); err != nil || row.Host != "worker" || row.Turn != 1 {
 		t.Fatalf("expected worker completion: %s (%v)", out, err)
+	}
+
+	// Lose only the first RPC for a new cursor. The initialization warning
+	// and the succeeding poll belong to the same outage.
+	t.Setenv("CX_FIXTURE_FIRST_CALL", filepath.Join(f.home, "first-call"))
+	script = strings.Replace(script, "shift 2", `shift 2
+if mkdir "$CX_FIXTURE_FIRST_CALL" 2>/dev/null; then exit 255; fi`, 1)
+	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	out, diagnostic := cliStreams(t, 0, nil, f.cx, "wait", "--any", "--host", "worker", "--cursor", "new", "--from-start", "--timeout", "20s")
+	if strings.Count(diagnostic, "worker unavailable, retrying (attempt ") != 1 || strings.Count(diagnostic, "worker recovered after ") != 1 ||
+		!strings.Contains(diagnostic, "connecting to node") || json.Unmarshal(out, &row) != nil || row.Host != "worker" {
+		t.Fatalf("first poll recovery: stdout=%s stderr=%s", out, diagnostic)
 	}
 }
 

@@ -35,7 +35,7 @@ type ctlOptions struct {
 	hosts, projects, channels, sets, argv, pos, images, own                         []string
 	interval                                                                        time.Duration
 	max                                                                             int
-	cleanBase, all, explicitSession, noSession                                      bool
+	cleanBase, all, explicitSession, noSession, cache                               bool
 	full, json, log, path, watch, any, wait, raw, refresh, fromStart                bool
 	inplace, interactive, web, hard, network, noNetwork                             bool
 	command, reuse, sync, force, noTools, messages, latest, now                     bool
@@ -50,6 +50,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"no-accept": &o.noAccept, "reads": &o.reads,
 		"incremental": &o.incremental, "allow-conflicts": &o.allowConflicts,
 		"all": &o.all, "clean-base": &o.cleanBase,
+		"cache":      &o.cache,
 		"no-session": &o.noSession,
 		"refresh":    &o.refresh, "cmd": &o.command, "reuse": &o.reuse,
 		"inplace": &o.inplace, "interactive": &o.interactive, "web-search": &o.web,
@@ -250,7 +251,7 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 		return o, errors.New("--since-turn and --turn are mutually exclusive")
 	}
 	if o.active && (o.explicitSession || len(o.pos) != 0 || o.changeset != "") {
-		return o, errors.New("--active lists all hosts and sessions and cannot be combined with a job, --session, or --changeset")
+		return o, errors.New("--active lists active jobs across sessions and cannot be combined with a job, --session, or --changeset")
 	}
 	if o.all && o.explicitSession {
 		return o, errors.New("--all and --session are mutually exclusive")
@@ -480,7 +481,14 @@ func controller(ctx context.Context, a []string) error {
 	case "setup":
 		return retryTransfer(ctx, func() error { return deployOnce(ctx, hs, name, true) })
 	case "host":
-		r, callErr := h.call(ctx, 30*time.Second, append([]string{"host-config"}, o.sets...)...)
+		args := append([]string{"host-config"}, o.sets...)
+		if o.cache {
+			if len(o.sets) > 0 {
+				return ctlUsage(op, errors.New("--cache and --set are mutually exclusive"))
+			}
+			args = []string{"host-cache"}
+		}
+		r, callErr := h.call(ctx, 30*time.Second, args...)
 		if callErr != nil {
 			return callErr
 		}
@@ -737,15 +745,14 @@ func cursorFile(parts ...string) (string, error) {
 	return p, os.MkdirAll(filepath.Dir(p), 0700)
 }
 
-var keyEvent = regexp.MustCompile("^(item/(started|completed) commandExecution|command/(start|exit|stop)|turn/(plan/updated|steer|start|completed|interrupt)|item/completed plan|error|stall|agent/(ask|send)|server/request|failed|restart)$")
+var keyEvent = regexp.MustCompile("^(item/(started|completed) commandExecution|command/(start|exit|stop)|turn/(plan/updated|steer|start|completed|interrupt)|compact/completed|item/completed plan|error|stall|agent/(ask|send)|server/request|failed|restart)$")
 
-func resolveJob(ctx context.Context, address string) (name, id string, e error) {
-	name = address
-	var ok bool
-	name, id, ok = strings.Cut(name, ":")
-	if !ok {
-		id = name
-		name = "local"
+func splitJobAddress(ctx context.Context, address string) (name, id string, e error) {
+	name, id, qualified := strings.Cut(address, ":")
+	if !qualified {
+		name, id = "", address
+	} else if name == "" {
+		return "", "", errors.New("job address requires a host before ':'")
 	}
 	if !strings.Contains(id, "/") {
 		p, err := defaultProject(ctx)
@@ -758,7 +765,12 @@ func resolveJob(ctx context.Context, address string) (name, id string, e error) 
 	if _, e = jobDir("", id); e != nil {
 		return "", "", e
 	}
-	if !strings.Contains(address, ":") {
+	return name, id, nil
+}
+
+func resolveJob(ctx context.Context, address string) (name, id string, e error) {
+	name, id, e = splitJobAddress(ctx, address)
+	if e == nil && name == "" {
 		name, e = lookupRoute(ctx, id)
 	}
 	return name, id, e

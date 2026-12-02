@@ -10,7 +10,7 @@ Before dispatching, set `CX_SESSION` or use a supported session environment. cx 
 
 - `cx run HOST DIR TAG PROMPTFILE` snapshots the source and prints `project/tag`. Add `--sync` to wait for registration. `cx agent --host HOST --dir DIR TEXT` submits, waits, and prints the report. It also takes `@FILE` or `-` for stdin and prints the job ID to stderr.
 - Choose `--engine`, `--sandbox`, `--queue-timeout`, and `--turn-timeout` for the task. Work that needs host privileges, such as network namespaces, TUN devices, the host process table or local sockets, needs `--sandbox danger-full-access`; command jobs (`cx exec`, `run --cmd`) run without the agent sandbox. Use `--profile NAME` to select a [configured execution account](agent-install.md#configure-execution-credentials). Keep secrets in that account's login or environment file.
-- Snapshots can include uncommitted work. Use `--clean-base` to require a clean Git source, `--with-history` to include commit history, or `--snapshot ID` to reuse the ID from `cx snapshot DIR`. Non-Git directories work too.
+- Snapshots can include uncommitted work. Use `--clean-base` to require a clean Git source, `--with-history` to include commit history, or `--snapshot ID` to reuse the ID from `cx snapshot DIR`. For a multi-worktree project, inspect `cx snapshot DIR --project NAME --json` and pass its `snapshot` ID to the job. Check each repository’s `source`, `source_head`, `frozen_dirty`, and `history` before assigning work that depends on a particular branch or ancestor. Git-clean CRLF files keep their worktree bytes in the snapshot. Non-Git directories work too.
 - For a new snapshot-backed agent, repeat `--own PATH` with `cx run` or `cx agent` to limit workspace writes to existing files or directories. Paths are relative to the main repository root. Use `../MEMBER/PATH` for a sibling snapshot repository. Managed caches and job temporary space remain writable.
 - Include needed files in the snapshot, attach them, or inline their contents in the prompt. Review inputs before sending work to an execution host or model service. Write deliverable files to `artifacts/` in the job checkout. `--inplace` uses the original directory on `local`; use snapshots for the patch workflow.
 - For another controller, or to disambiguate a job, use `HOST:project/tag`. A job ID without a host resolves through this controller's routes, then through cached listings and a short query of every configured host. One match is used and remembered. Several matches are an error that lists the qualified IDs.
@@ -36,6 +36,10 @@ cx models local
 cx models local --engine opencode --json
 cx models local --profile NAME --sandbox danger-full-access --json
 ```
+
+Use `cx models HOST --engine ENGINE` to see which models and effort levels the execution account offers. Set `--model` and `--effort` for each child agent. Routine edits and bounded checks usually need a smaller model or lower effort. Reserve deeper reasoning for uncertain design decisions, concurrency and cross-module review. Continue the same job when it already has the context for a follow-up. Use a command job for a deterministic test run.
+
+Before the first Codex job, `cx limits HOST --profile NAME` queries the account directly. Omit `--profile` for the host default. For an existing job, use `cx limits JOB`. If its tag matches a configured host name, use `PROJECT/TAG`. Use `cx ls --usage --active --host HOST` to inspect active job usage.
 
 `models` takes a configured **host**, without a job. It uses the node's default execution profile unless `--profile NAME` selects another one. Codex supplies `model/list`, including hidden models. OpenCode supplies model IDs and variants from one private server: its own `models` command waits for discovery, then the API reads the same server's catalogue. Claude Code reports installation/login with `status: unsupported` and `models: null`. Unknown values stay `null`; cx does not maintain its own model or effort list.
 
@@ -122,7 +126,7 @@ Read both `event` and `status` from the JSON line, even when the wait command ex
 | --- | --- |
 | `event: question`, `status: waiting_input` (exit 6) | For a question at the end of a turn, use `next` to fetch the report for that turn. Reply with `cx say JOB TEXT` once you have the answer. |
 | `event: completion` | A turn has finished. If its status is still `waiting_input`, leave the question pending. The same turn can emit both a question and a completion with distinct event IDs. |
-| `event: terminal` | Check the status and exit code for the job's final outcome. A successful command job reports `done` with code 0. |
+| `event: terminal` | The event describes the generation that ended. Run `status_command` before deciding whether to resume. If the node saw the runner advance, `current` shows the newer state. Use `next` to collect the sealed `recoverable_turn` or attempt collection of the unsealed `report_turn`. The command looks up the job currently registered on the host. Use `interrupted_turn` to track an incomplete turn that a later runner may recover. A successful command job reports `done` with code 0. |
 
 Rearm the same session and cursor after each event. Use `event_id` to recognize retries. The AI host must surface the background command's output to the managing session for it to act on an event.
 
@@ -173,7 +177,7 @@ cx wait --any --chat review              # job events and channel messages in on
 
 Use `cx ls --usage` to see token use by project, job and role. The view flags jobs with several turns and high context use. Set `--usage-top`, `--usage-turns` and `--usage-context` to tune it. The listing and sealed results show cached input, fresh input and output separately.
 
-When a turn reaches the context advisory threshold, `cx outbox JOB` and `cx result JOB` offer three choices. Continue, compact in place with `cx compact JOB` and continue the same job (recommended), or ask for a handoff summary and start a new job only when the task changes. Set `--context-warn N` on a new job to change the threshold. Use 0 to disable the advisory. See the [usage reference](reference.md#context-and-token-usage) for controller defaults.
+When a turn reaches the context advisory threshold, `cx outbox JOB` and `cx result JOB` offer three choices. Continue, compact in place with `cx compact JOB` and continue the same job (recommended), or ask for a handoff summary and start a new job only when the task changes. Set `--context-warn N` on a new job to change the threshold. Use 0 to disable the advisory. See the [usage reference](reference.md#context-and-token-usage) for controller defaults. A successful `cx compact JOB` receipt reports `accepted`. You can send `cx say JOB TEXT` immediately. cx keeps the message in the inbox until the compaction turn ends. Follow `cx tail JOB` for the `compact/completed` event and its outcome.
 
 Use `cx doctor HOST --json` to see the controller’s recent disconnects and reconnects alongside the current node status.
 
@@ -194,7 +198,7 @@ Use `cx doctor HOST --json` to see the controller’s recent disconnects and rec
 | Symptom | Cause and action |
 | --- | --- |
 | Submission or `wait` exits 13, or the job shows `queued` | Admission is blocked; read `queue_reason`. A disk below the node's minimum is the common case: free space on that host (`cx hosts HOST` shows free bytes). For urgent short work use `--now` or `cx admit JOB`; the disk minimum still applies. |
-| Status `running (pinned cache over budget)` | Information only: the shared Go caches this job uses exceed the node's cache budget. The job is unaffected. |
+| Pinned cache over budget | Run `cx host HOST --cache` to read the last scan’s sizes, protected entries, and pin sources. This host warning can appear alongside successful jobs. Check the individual job’s queue reason for admission delays. |
 | `privileged` after the status | The job runs with `--sandbox danger-full-access`. |
 | `runner_outdated` | The job still runs the cx that was installed when it started. `cx close JOB`, then `cx resume JOB`. |
 | No events for a long time | The stall watchdog acts after `--stall` (10 minutes) without engine progress: it queues or steers a nudge, then interrupts and continues, then restarts the engine, then stops with `stalled`. Activity the engine does not stream, such as OpenCode subagents, counts as progress. Check `cx ls JOB --brief` and `cx tail JOB` before intervening. |
@@ -216,7 +220,7 @@ Project definitions are kept in `~/.config/cx/projects/NAME.toml`. Remove defini
 
 ## Work while the manager is away
 
-Jobs run on their hosts without the controller and keep their state on the node. An agent that needs an answer ends its turn with `STATUS: QUESTION`. The job keeps its thread and continues when the manager replies with `cx say`. After reconnecting, reuse your `cx wait --any` cursor or run `cx ls --active --brief` to see running, queued, submitting, and waiting jobs across all hosts and sessions. Add `--json` for structured output. Changing host, project, or job filters keeps the same session cursor. A second wait on that cursor exits with code 2 and reports the active observer’s PID and start time. Stop it by PID or use `--cursor NAME` for an independent cursor.
+Jobs run on their hosts without the controller and keep their state on the node. An agent that needs an answer ends its turn with `STATUS: QUESTION`. The job keeps its thread and continues when the manager replies with `cx say`. After reconnecting, reuse your `cx wait --any` cursor or run `cx ls --active --brief` to see running, queued, submitting, and waiting jobs across all hosts and sessions. Repeat `--host HOST` to limit the listing and its usage totals to selected hosts. Add `--json` for structured output. Changing host, project, or job filters keeps the same session cursor. A second wait on that cursor exits with code 2 and reports the active observer’s PID and start time. Stop it by PID or use `--cursor NAME` for an independent cursor.
 
 When a host is unreachable, `cx ls` shows its cached jobs with the time of the last successful observation. In `cx ls --json`, check `stale` and `as_of` before acting on a cached job status.
 
@@ -227,6 +231,8 @@ When a host is unreachable, `cx ls` shows its cached jobs with the time of the l
 3. By default, `cx patch` and `cx apply` start after the last applied turn for each repository in the job run, or at the selected result’s baseline if there is no apply record for that repository on that baseline. Patch headers show each starting turn. Use `--since-turn 1` for the cumulative patch or `--since-turn N` to start at a specific turn. Run incremental operations from the submitting controller.
 
    Use `cx refresh JOB [DIR]` to update a running snapshot job when the source advances. The default is the job's original source directory. Check the snapshot ID and activation time in `cx ls`. If the next result says `STATUS: QUESTION`, review the listed conflicts and reply with `cx say JOB TEXT`. The checkout keeps the conflict markers. After refresh, new patches are cumulative from the new snapshot until you apply a turn on that baseline. Earlier sealed results keep their original baselines and turn numbers.
+
+   A preflight failure leaves the previous snapshot active. Follow-up input and reports show its ID alongside the requested snapshot until a refresh succeeds. Use `cx show JOB --turn N` or `cx patch JOB --turn N` to verify a sealed turn's changes. The live `changed_files` count comes from engine events and can miss shell edits.
 
 4. If any selected repository has a conflict, `cx apply` reports the repository and files and leaves all selected repositories untouched. To resolve a single repository locally, select it with `--repo PATH --allow-conflicts`. Or run `cx rebase JOB TEXT` from the submitting controller to dispatch a follow-up against a fresh snapshot. If the current turn is active, cx queues the rebase until the turn is sealed and prints the controller log path. Repeat the command to replace pending text before the child is claimed. After a claim, use `--turn N` to retrieve the same child ID or retry a failed submission. The previous result is available to the child at `$CX_CONTEXT/rebase/result.json`.
 

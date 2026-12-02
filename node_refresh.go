@@ -105,7 +105,7 @@ func (r *runner) refreshBeforeTurn() (bool, error) {
 			if r.ctx.Err() != nil || errors.Is(err, errApplyRollback) {
 				return false, err
 			}
-			question = "Baseline refresh failed.\n\n" + err.Error()
+			question = "Baseline refresh failed.\n\n" + r.refreshFailureNote(record) + "\n\n" + err.Error()
 		}
 		if question != "" {
 			id := "refresh-" + record.ID
@@ -222,6 +222,29 @@ func (r *runner) activateModuleWork(base jobBaseline) {
 			r.moduleContextVersion = base.Request
 		}
 	}
+}
+
+// Read the installed baseline independently of the request that failed.
+func (r *runner) refreshFailureNote(record stateRecord) string {
+	var req refreshRequest
+	_ = json.Unmarshal(record.Value, &req)
+	active := SnapshotID("unknown")
+	if work, err := workDir(r.dir, r.s); err == nil {
+		if base, readErr := currentJobBaseline(work); readErr == nil && base.Snapshot != "" {
+			active = base.Snapshot
+		}
+	}
+	return fmt.Sprintf("Active snapshot: %s. Refresh to %s failed. Retry cx refresh before validating that snapshot.", active, req.Snapshot)
+}
+
+func (r *runner) outstandingRefreshNote() string {
+	if r.inbox != nil {
+		record := r.inbox.lastRefresh
+		if record.Seq != 0 && r.inbox.acks[record.Seq].Result == "failed" {
+			return r.refreshFailureNote(record)
+		}
+	}
+	return ""
 }
 
 func refreshCheckout(ctx context.Context, work string, next jobBaseline) (string, error) {
@@ -342,7 +365,7 @@ func checkRefreshRepo(ctx context.Context, tree, store string, repo SnapshotRepo
 
 func planRefresh(ctx context.Context, src, scratch, result string, old, next SnapshotRepo, patch SnapshotPatch) (applyPlan, error) {
 	g := snapGit{ctx: ctx, dir: src}
-	p := applyPlan{src: src, git: g}
+	p := applyPlan{repo: next.Path, src: src, git: g}
 	var err error
 	p.index, err = g.get("rev-parse", "--path-format=absolute", "--git-path", "index")
 	if err != nil {
@@ -364,11 +387,16 @@ func planRefresh(ctx context.Context, src, scratch, result string, old, next Sna
 	}
 	p.work = g
 	p.work.env = []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "work-index")}
-	// Check the real index before reconstructing the cumulative worktree.
-	if _, err = g.get("write-tree"); err != nil {
+	// write-tree can update the cache-tree extension. Validate the captured
+	// bytes in the scratch index and leave the live index untouched.
+	index := filepath.Join(scratch, "index")
+	if err = os.WriteFile(index, p.original, 0600); err != nil {
 		return p, err
 	}
-	g.env = []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
+	g.env = []string{"GIT_INDEX_FILE=" + index}
+	if _, err = g.get("write-tree"); err != nil {
+		return p, p.checkoutError("validate captured index during preflight", err)
+	}
 	ours, err := resultTree(g, old.OID, result, turnPatch{SnapshotPatch: patch})
 	if err != nil {
 		return p, err

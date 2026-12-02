@@ -113,16 +113,9 @@ func (r *runner) prepareModuleContexts() (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	base, err := readJobBaseline(work)
+	base, err := currentJobBaseline(work)
 	if err != nil {
 		return nil, err
-	}
-	if base.Snapshot == "" {
-		var req jobSubmission
-		if err = readJSON(filepath.Join(work, "request.json"), &req); err != nil {
-			return nil, err
-		}
-		base.Snapshot = req.Snapshot
 	}
 	version := string(base.Snapshot)
 	if base.Request != "" {

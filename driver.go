@@ -88,9 +88,10 @@ func (d invalidDriver) restart(*runner) error  { return d.err }
 // interrupt stops the active turn.
 func (commandDriver) interrupt(*runner) error { return errors.New("command jobs have no turns") }
 func (codexDriver) interrupt(r *runner) error {
-	err := r.call("turn/interrupt", fields{"threadId": r.s.Thread, "turnId": r.s.Turn}, nil)
+	id := r.interruptTurnID()
+	err := r.call("turn/interrupt", fields{"threadId": r.s.Thread, "turnId": id}, nil)
 	var rejected *rpcError
-	if err != nil && (!errors.As(err, &rejected) || r.active()) {
+	if err != nil && (!errors.As(err, &rejected) || r.interruptTurnID() == id) {
 		return err
 	}
 	return nil

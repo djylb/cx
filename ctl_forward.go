@@ -45,6 +45,9 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		}
 	default:
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+			if op == "limits" {
+				return ctlUsage(op, errors.New("limits requires a HOST or JOB"))
+			}
 			return ctlUsage(op, fmt.Errorf("%s requires a job", op))
 		}
 		var e error
@@ -118,6 +121,16 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 	if op == "outbox" {
 		return ctlOutbox(ctx, hs, o)
 	}
+	if op == "limits" {
+		if h, ok := hs[args[0]]; ok {
+			return ctlHostLimits(ctx, h, argv)
+		}
+		for _, arg := range argv {
+			if strings.HasPrefix(arg, "--profile=") {
+				return ctlUsage(op, errors.New("--profile requires a configured HOST. A job uses its own account"))
+			}
+		}
+	}
 	name, id, e := resolveJob(ctx, args[0])
 	if e != nil {
 		return e
@@ -153,13 +166,16 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 	}
 	r, e := h.invoke(ctx, controlCallIdle, false, append(action, argv...)...)
 	if e != nil {
+		if op == "close" && errors.Is(e, ctlExit(9)) {
+			diagnosticf("cx: close outcome unknown for %q without a node response. Check job status (`cx status JOB`) before retrying and reuse the original --cmd-id if one was supplied.\n", args[0])
+		}
 		return e
 	}
 	return r.output()
 }
 
 func controlFlags(op string) *flag.FlagSet {
-	f := cliFlags(op)
+	f := ctlFlags(op, &ctlOptions{})
 	var o options
 	o.flags(f, op)
 	if op == "say" {

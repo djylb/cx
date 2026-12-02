@@ -17,7 +17,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		// These records are private cache maintenance metadata outside all job directories.
 		"build_cache.go": {"prepareCaches": 1, "prepareCacheEntry": 1, "scanCaches": 1, "startScopedCommand": 1},
 		"main.go":        {"atomicWrite": 1, "atomicWriteSync": 1, "writeJSON": 1, "detachCleanJob": 1},
-		"ctl_apply.go":   {"installPlans": 2, "applyTurn": 2},
+		"ctl_apply.go":   {"installPlans": 2, "applyTurn": 1, "writeApplyLog": 1},
 		"ctl_center.go":  {"freezeCompilerSource": 2, "compileSnapshot": 1},
 		"ctl_chat.go":    {"ctlChat": 1},
 		// Controller configuration mirrors, outside every job directory.
@@ -52,13 +52,13 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	// Every standard-library file open, including references through a
 	// function variable, must belong to one of these non-job scopes.
 	rawAllowed := map[string]map[string]int{
-		"ctl_apply.go":       {"planApply": 4, "installPlans": 2, "applyTurn": 1},
+		"ctl_apply.go":       {"planApply": 4, "sameIndex": 1, "installPlans": 3, "applyTurn": 1, "writeApplyLog": 1},
 		"ctl_baseline.go":    {"submitRebase": 1, "rebaseAttachments": 3}, // Controller-local sealed results and prompt file.
 		"ctl_center.go":      {"freezeCompilerSource": 2},
 		"ctl_cli.go":         {"preview": 1},
 		"ctl_deploy.go":      {"cacheArtifact": 1, "writeStream": 1, "copyFile": 1, "moduleDir": 1},
 		"ctl_incremental.go": {"incrementalResult": 1, "incrementalPatch": 1},
-		"node_refresh.go":    {"planRefresh": 2}, // Git index of the private checkout, as in planApply.
+		"node_refresh.go":    {"planRefresh": 3}, // Git index of the private checkout, as in planApply.
 		"ctl_journal.go":     {"journalDecision": 1},
 		"ctl_queue.go":       {"queueJob": 1},
 		"ctl_setup.go":       {"receive": 1, "fileHash": 1, "installNode": 2, "upload": 1},

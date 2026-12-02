@@ -186,6 +186,17 @@ func readJobBaseline(work string) (jobBaseline, error) {
 	return base, err
 }
 
+// Before the first installed refresh, the submission owns the active snapshot.
+func currentJobBaseline(work string) (jobBaseline, error) {
+	base, err := readJobBaseline(work)
+	if err == nil && base.Snapshot == "" {
+		var req jobSubmission
+		err = readJSON(filepath.Join(work, "request.json"), &req)
+		base.Snapshot = req.Snapshot
+	}
+	return base, err
+}
+
 func baselineColumn(row fields) any {
 	id, _ := row["baseline"].(string)
 	if len(id) < 12 {

@@ -331,6 +331,62 @@ func planApply(ctx context.Context, store, src, patch, scratch string, row turnP
 
 var errApplyRollback = errors.New("could not roll back checkout changes")
 
+// Compare the parts of the index that affect staging. Git may refresh the
+// filesystem stat cache and other derived extensions during preflight.
+func (p applyPlan) sameIndex(current []byte) (bool, error) {
+	if p.original == nil || current == nil {
+		return p.original == nil && current == nil, nil
+	}
+	if bytes.Equal(p.original, current) {
+		return true, nil
+	}
+
+	scratch, err := os.MkdirTemp("", "cx-apply-index-")
+	if err != nil {
+		return false, err
+	}
+	defer removeTreeBestEffort(scratch)
+	original := filepath.Join(scratch, "index")
+	if err = os.WriteFile(original, p.original, 0600); err != nil {
+		return false, err
+	}
+	before := p.git
+	before.env = append(slices.Clone(before.env), "GIT_INDEX_FILE="+original)
+
+	// ls-files includes modes, object IDs, stages, and resolve-undo entries.
+	// -v includes assume-unchanged and skip-worktree. Disable sparse checkout
+	// so Git doesn't clear skip-worktree based on what's on disk.
+	entries := []string{"-c", "core.sparseCheckout=false", "ls-files", "--stage", "-v", "--resolve-undo", "-z"}
+	want, err := before.input(nil, entries...)
+	if err != nil {
+		return false, err
+	}
+	have, err := p.git.input(nil, entries...)
+	if err != nil || !bytes.Equal(want, have) {
+		return false, err
+	}
+
+	// The same empty blob can be fully staged or merely intent-to-add.
+	// Treat intent-to-add entries as absent and compare the staged diff too.
+	diff := []string{"-c", "core.sparseCheckout=false", "diff", "--cached", "--ita-invisible-in-index",
+		"--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative", "--ignore-submodules=none",
+		"--raw", "--no-abbrev", "-z"}
+	if p.head != "" {
+		diff = append(diff, p.head)
+	}
+	diff = append(diff, "--")
+	want, err = before.input(nil, diff...)
+	if err != nil {
+		return false, err
+	}
+	have, err = p.git.input(nil, diff...)
+	return bytes.Equal(want, have), err
+}
+
+func (p applyPlan) checkoutError(phase string, err error) error {
+	return fmt.Errorf("%s for repository %q (index %q): %w", phase, p.repo, p.index, err)
+}
+
 func installPlans(plans []applyPlan, record func() error) (err error) {
 	var locks []string
 	defer func() {
@@ -348,49 +404,97 @@ func installPlans(plans []applyPlan, record func() error) (err error) {
 			}
 		}
 	}()
-	for _, p := range plans {
+	beforeInstall := make([][]byte, len(plans))
+	for i, p := range plans {
 		f, e := os.OpenFile(p.index+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if e != nil {
-			return e
+			return p.checkoutError("lock index during preflight", e)
 		}
 		_ = f.Close()
 		locks = append(locks, p.index+".lock")
 		current, e := os.ReadFile(p.index)
 		if e != nil && !os.IsNotExist(e) {
-			return e
+			return p.checkoutError("read index during preflight", e)
 		}
-		if !bytes.Equal(p.original, current) || (current == nil) != (p.original == nil) {
-			return errors.New("index changed during preflight")
+		same, e := p.sameIndex(current)
+		if e != nil {
+			return p.checkoutError("compare index during preflight", e)
+		}
+		if !same {
+			return p.checkoutError("preflight", errors.New("index changed during preflight"))
 		}
 		head, _ := p.git.get("rev-parse", "--verify", "HEAD")
 		if head != p.head {
-			return errors.New("HEAD changed during preflight")
+			return p.checkoutError("preflight", errors.New("HEAD changed during preflight"))
 		}
-
+		beforeInstall[i] = current
 	}
-	for _, p := range plans {
+	for i, p := range plans {
 		if len(p.pack) != 0 {
 			if _, e := p.git.input(p.pack, "unpack-objects", "-q"); e != nil {
-				return e
+				return p.checkoutError("install objects", e)
 			}
 		}
 		if len(p.delta) > 0 {
-			if _, e := p.work.input(p.delta, "apply", "--index", "-"); e != nil {
+			if e := p.work.ctx.Err(); e != nil {
 				return e
 			}
-			undo = append(undo, func() error { _, e := p.work.input(p.delta, "apply", "--index", "-R", "-"); return e })
-		}
-		if e := atomicWrite(p.index, p.final); e != nil {
-			return e
-		}
-		undo = append(undo, func() error {
-			if p.original == nil {
-				return os.Remove(p.index)
+			// Finish this bounded Git invocation before honoring cancellation,
+			// so cancellation can reverse a complete worktree update.
+			install := p.work
+			install.ctx = context.WithoutCancel(install.ctx)
+			if _, e := install.input(p.delta, "apply", "--index", "-"); e != nil {
+				return p.checkoutError("install worktree changes", e)
 			}
-			return atomicWrite(p.index, p.original)
+			undo = append(undo, func() error {
+				work := p.work
+				recovery, cancel := context.WithTimeout(context.WithoutCancel(work.ctx), 10*time.Second)
+				defer cancel()
+				work.ctx = recovery
+				if _, e := work.input(p.delta, "apply", "--index", "-R", "-"); e != nil {
+					return p.checkoutError("restore worktree during rollback", e)
+				}
+				return nil
+			})
+			if e := p.work.ctx.Err(); e != nil {
+				return e
+			}
+		}
+		// A directory sync can fail after atomicWrite replaced the index.
+		undo = append(undo, func() error {
+			previous := beforeInstall[i]
+			current, e := os.ReadFile(p.index)
+			if e == nil && previous != nil && bytes.Equal(current, previous) ||
+				os.IsNotExist(e) && previous == nil {
+				return nil
+			}
+			if previous == nil {
+				e = os.Remove(p.index)
+			} else {
+				e = atomicWrite(p.index, previous)
+			}
+			if e != nil {
+				return p.checkoutError("restore index during rollback", e)
+			}
+			return nil
 		})
+		if e := atomicWrite(p.index, p.final); e != nil {
+			return p.checkoutError("install index", e)
+		}
 	}
 	return record()
+}
+
+// The caller holds the project apply lock. A directory sync error can follow
+// a successful rename, so check whether the new receipt is already visible.
+func writeApplyLog(path string, data []byte, syncFile func(*os.File) error) error {
+	err := atomicWriteSync(path, data, syncFile)
+	if err != nil {
+		if current, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(current, data) {
+			return nil
+		}
+	}
+	return err
 }
 
 // merge-tree writes a result tree even when it reports conflicts. Its stage
@@ -449,8 +553,14 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 			changed++
 		}
 	}
-	if o.repo != "" && len(rows) != 1 || o.dir != "" && (changed > 1 || changed == 0 && len(rows) != 1) {
-		return errors.New("select exactly one changed repository")
+	if o.dir != "" && (changed > 1 || changed == 0 && len(rows) != 1) {
+		var paths []string
+		for _, row := range rows {
+			if changed == 0 || row.Patch != "" {
+				paths = append(paths, row.Path)
+			}
+		}
+		return fmt.Errorf("applying to a target DIR requires one repository. Select a snapshot path with --repo: %q", paths)
 	}
 	origin, store, manifest, e := applyOrigin(dir)
 	if e != nil {
@@ -459,9 +569,12 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 	if changed == 0 {
 		return nil
 	}
-	root, e := manifest.sourceRoot(ctx, origin.Source)
-	if e != nil {
-		return e
+	var root string
+	if o.dir == "" {
+		root, e = manifest.sourceRoot(ctx, origin.Source)
+		if e != nil {
+			return e
+		}
 	}
 	scratch, e := os.MkdirTemp("", "cx-preflight-")
 	if e != nil {
@@ -572,7 +685,7 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 			}
 			b = append(append(b, row...), '\n')
 		}
-		return atomicWrite(log, b)
+		return writeApplyLog(log, b, (*os.File).Sync)
 	}
 	if len(plans) > 0 {
 		if e = installPlans(plans, record); e != nil {

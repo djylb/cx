@@ -38,6 +38,12 @@ type hostModels struct {
 	Engines    map[string]engineModels `json:"engines"`
 }
 
+type hostLimits struct {
+	Host    string                     `json:"host"`
+	Profile string                     `json:"profile"`
+	Result  map[string]json.RawMessage `json:"result"`
+}
+
 // Stop querying after 30 seconds. The node call reserves a further minute for
 // managedCommand.finish: process/Job Object exit, marked descendants and pipes
 // are all joined before responding, including after cancellation.
@@ -58,6 +64,34 @@ func modelsCLI(ctx context.Context, fs *flag.FlagSet, root *string, args []strin
 	result, err := queryHostModels(ctx, *root, *engine, *profile, *sandbox)
 	if err != nil {
 		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
+func accountLimitsCLI(ctx context.Context, fs *flag.FlagSet, root *string, args []string) error {
+	profile := fs.String("profile", "", "credential profile (default host default_profile)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("account-limits accepts only --profile NAME")
+	}
+	ctx, cancel := context.WithTimeout(ctx, modelsQueryTimeout)
+	defer cancel()
+	name, account, err := selectedProfile(*root, *profile, true)
+	if err != nil {
+		return err
+	}
+	env, err := account.probeEnv(*root)
+	if err != nil {
+		return errors.New("cannot read host account query environment")
+	}
+	result := hostLimits{Host: "local", Profile: name}
+	if err = queryCodexAccount(ctx, env, aliases["limits"], fields{}, &result.Result); err != nil {
+		return err
+	}
+	if len(result.Result) == 0 {
+		return errors.New("account rate limits missing from Codex response")
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
@@ -238,27 +272,30 @@ func codexModels(ctx context.Context, c config) (models []modelInfo, err error) 
 func codexAuthenticationRequired(ctx context.Context, env []string) (*bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, engineLoginTimeout)
 	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	dir, err := os.MkdirTemp("", "cx-codex-account-")
-	if err != nil {
-		return nil, err
-	}
-	defer removeTreeBestEffort(dir)
 	var account struct {
 		RequiresOpenaiAuth *bool `json:"requiresOpenaiAuth"`
 	}
-	err = withCodexServer(ctx, config{Dir: dir, localEnv: env}, func(s *server) error {
-		return s.query(ctx, "account/read", fields{"refreshToken": false}, &account)
-	})
-	if err != nil {
+	if err := queryCodexAccount(ctx, env, "account/read", fields{"refreshToken": false}, &account); err != nil {
 		return nil, err
 	}
 	return account.RequiresOpenaiAuth, nil
 }
 
-// Both Codex observations share initialization, diagnostics and bounded cleanup.
+func queryCodexAccount(ctx context.Context, env []string, method string, params fields, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "cx-codex-account-")
+	if err != nil {
+		return err
+	}
+	defer removeTreeBestEffort(dir)
+	return withCodexServer(ctx, config{Dir: dir, localEnv: env}, func(s *server) error {
+		return s.query(ctx, method, params, result)
+	})
+}
+
+// Job-independent Codex observations share initialization, diagnostics and bounded cleanup.
 func withCodexServer(ctx context.Context, c config, query func(*server) error) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err

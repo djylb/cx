@@ -169,6 +169,7 @@ type inboxState struct {
 	claims      map[uint64]inboxClaim
 	receipts    map[string]receiptRecord
 	queue       []stateRecord
+	lastRefresh stateRecord
 	inboxSynced stateCursor
 	outbox      stateCursor
 }
@@ -298,6 +299,12 @@ func (in *inboxState) applyAck(ack inboxAck) {
 	delete(in.claims, ack.Seq)
 }
 
+func (in *inboxState) observeRefreshOutcome(record stateRecord, ack inboxAck) {
+	if record.Kind == refreshKind && record.Seq > in.lastRefresh.Seq && (ack.Result == "failed" || ack.Result == "delivered") {
+		in.lastRefresh = record
+	}
+}
+
 func (in *inboxState) checkInboxIdentity(record stateRecord) error {
 	if ack, ok := in.acks[record.Seq]; ok && ack.ID != record.ID {
 		return fmt.Errorf("%w: inbox ACK ID mismatch at %d", errLogDamage, record.Seq)
@@ -337,6 +344,7 @@ func (in *inboxState) observe(record stateRecord, publish func(inboxAck) error) 
 	if _, seen := in.first[record.ID]; !seen {
 		in.first[record.ID] = record.Seq
 	}
+	in.observeRefreshOutcome(record, in.acks[record.Seq])
 	in.queue = append(in.queue, record)
 	return nil
 }
@@ -516,6 +524,7 @@ func (r *runner) ackInbox(record stateRecord, result string) error {
 		return err
 	}
 	r.inbox.applyAck(ack)
+	r.inbox.observeRefreshOutcome(record, ack)
 	return nil
 }
 
@@ -776,7 +785,7 @@ func (r *runner) deliver(record stateRecord) error {
 	if !claimed || err != nil {
 		return err
 	}
-	steer := r.active()
+	steer, expectedTurn := r.active(), r.s.Turn
 	if len(msg.Input) > 0 {
 		err = r.sendInput(msg.Input, record.ID, steer)
 	} else {
@@ -787,6 +796,14 @@ func (r *runner) deliver(record stateRecord) error {
 	}
 	var rejection *rpcError
 	if steer && errors.As(err, &rejection) {
+		if compactSteerRejection(rejection) {
+			// This rejection guarantees the engine didn't consume the input.
+			// The compact turn may have finished while call pumped events.
+			if r.active() && r.s.Turn == expectedTurn {
+				r.compaction = &pendingCompaction{turn: expectedTurn, since: timeshim.Or(r.clock).Now()}
+			}
+			return r.claimInbox(record, "release")
+		}
 		// The completion event can arrive on either side of a rejected steer reply.
 		// Only an observed end of the expected turn permits sending it as a new turn.
 		if r.active() {
@@ -877,14 +894,25 @@ func (r *runner) withdrawQueued(interrupt stateRecord) error {
 	return r.ackInbox(interrupt, "delivered")
 }
 
+func (r *runner) interruptTurnID() string {
+	if c := r.compaction; c != nil && c.turn != "" {
+		return c.turn
+	}
+	if r.active() {
+		return r.s.Turn
+	}
+	return ""
+}
+
 func (r *runner) interrupt() error {
-	if !r.active() {
+	id := r.interruptTurnID()
+	if id == "" {
 		return r.note("turn/interrupt", "idle")
 	}
 	if err := r.c.driver().interrupt(r); err != nil {
 		return err
 	}
-	return r.writeProgress("turn/interrupt", r.s.Turn)
+	return r.writeProgress("turn/interrupt", id)
 }
 func (r *runner) pollAgent() (bool, error) {
 	if err := r.flushExpiredTurnFailure(); err != nil {
@@ -919,7 +947,7 @@ func (r *runner) poll() (bool, error) {
 				return false, err
 			}
 		}
-		if !r.active() {
+		if r.interruptTurnID() == "" {
 			return true, nil
 		}
 		if timeshim.Or(r.clock).Now().Sub(r.closing) > 10*time.Second {
@@ -927,7 +955,7 @@ func (r *runner) poll() (bool, error) {
 		}
 		return false, nil
 	}
-	if r.active() && timeshim.Or(r.clock).Now().Sub(r.turnSince) > r.c.TurnLimit {
+	if r.compaction == nil && r.active() && timeshim.Or(r.clock).Now().Sub(r.turnSince) > r.c.TurnLimit {
 		return false, fmt.Errorf("turn %s exceeded %s", r.s.Turn, r.c.TurnLimit)
 	}
 	if err = r.rpcFiles(false); err != nil {
@@ -943,6 +971,13 @@ func (r *runner) poll() (bool, error) {
 		if record.Kind == "interrupt" {
 			return false, r.processInterrupt(record)
 		}
+	}
+	if c := r.compaction; c != nil {
+		if timeshim.Or(r.clock).Now().Sub(c.since) > r.c.TurnLimit {
+			// Reconcile with a fresh app-server before attempting queued input.
+			return false, fmt.Errorf("thread compaction exceeded %s: %w", r.c.TurnLimit, errServerClosed)
+		}
+		return false, nil
 	}
 	if !r.active() && r.s.Finished > 0 {
 		if question, refreshErr := r.refreshBeforeTurn(); question || refreshErr != nil {

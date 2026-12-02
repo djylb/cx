@@ -109,10 +109,22 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 	if since != 0 {
 		since = max(first, since)
 	}
+	var available []string
 	matches := func(path, repoID string) bool {
-		return o.repo == "" || o.repo == path || o.repo == repoID
+		if o.repo == "" {
+			return true
+		}
+		available = append(available, path)
+		return o.repo == path || o.repo == repoID
 	}
 	var rows []selectedPatch
+	selection := func() ([]selectedPatch, error) {
+		if o.repo != "" && len(rows) != 1 {
+			slices.Sort(available)
+			return nil, fmt.Errorf("--repo %q must select one snapshot member. Available paths for this range: %q", o.repo, available)
+		}
+		return rows, nil
+	}
 	latestRows := make(map[string]turnPatch, len(current.Repositories))
 	for _, row := range current.Repositories {
 		latestRows[row.Path] = row
@@ -121,7 +133,7 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 		}
 	}
 	if since <= first && len(applied) == 0 {
-		return rows, nil
+		return selection()
 	}
 
 	_, store, manifest, err := applyOrigin(latest)
@@ -134,14 +146,11 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 	}
 	previous := map[int64]priorResult{}
 	for i, repo := range manifest.Repositories {
-		if !matches(repo.Path, repo.RepoID) {
-			continue
-		}
 		baseTurn := since - 1
 		if since == 0 {
 			baseTurn = applied[repo.Path].Turn
 		}
-		if baseTurn < first {
+		if baseTurn < first || !matches(repo.Path, repo.RepoID) {
 			continue
 		}
 		if baseTurn >= current.Turn {
@@ -185,7 +194,7 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 		rows = append(rows, selectedPatch{turnPatch: row, dir: scratch, since: baseTurn + 1})
 	}
 	slices.SortFunc(rows, func(a, b selectedPatch) int { return strings.Compare(a.Path, b.Path) })
-	return rows, nil
+	return selection()
 }
 
 func appliedToTargets(ctx context.Context, job appliedJob, resultDir, target string) (map[string]appliedRepo, error) {
@@ -282,9 +291,6 @@ func incrementalPatch(ctx context.Context, store, previous, latest, output strin
 }
 
 func writePatches(ctx context.Context, out io.Writer, rows []selectedPatch, o ctlOptions) error {
-	if o.repo != "" && len(rows) != 1 {
-		return errors.New("select a unique changed repository")
-	}
 	for _, row := range rows {
 		if _, e := fmt.Fprintf(out, "# repo: %s\n# since turn %d\n", row.Path, row.since); e != nil {
 			return e

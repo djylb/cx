@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/djylb/timeshim"
 )
@@ -136,6 +138,9 @@ func (r *runner) finishRPC(id string, env envelope, parseErr error) (receipt rec
 	if parseErr == nil {
 		receipt.Answer, parseErr = r.executeRPC(id, env, &receipt.AgentReply)
 	}
+	if parseErr == nil && env.Kind == "call" && env.Method == startCompaction {
+		receipt.Status = "accepted"
+	}
 	if len(receipt.Answer) != 0 {
 		filtered, err := r.c.secret.jsonOutput(receipt.Answer)
 		if err != nil {
@@ -165,8 +170,80 @@ func (r *runner) finishRPC(id string, env envelope, parseErr error) (receipt rec
 }
 
 const detachedReview = "cxrun/reviewDetached"
+const startCompaction = "thread/compact/start"
 
 var errRPCUncertain = errors.New("RPC outcome uncertain")
+
+// The request can be accepted before the app-server publishes the turn ID.
+// This fence is specific to the current app-server process.
+type pendingCompaction struct {
+	since      time.Time
+	op         string
+	beforeTurn string
+	turn       string
+}
+
+// The association is committed before a reconnect can interpret an untyped
+// history turn. ContextCompaction items can also occur in ordinary work turns.
+func (r *runner) compactionEvent(method string, e event) (bool, error) {
+	c := r.compaction
+	switch method {
+	case "turn/started":
+		id := e.Turn.ID
+		if slices.Contains(r.s.CompactTurns, id) {
+			return true, nil
+		}
+		if c == nil || c.op == "" || c.turn != "" || id == "" || id == c.beforeTurn || id == r.s.LastCompleted {
+			return false, nil
+		}
+		c.turn = id
+		r.s.CompactTurns = append(r.s.CompactTurns, id)
+		return true, r.save()
+	case "turn/completed":
+		if !slices.Contains(r.s.CompactTurns, e.Turn.ID) {
+			return false, nil
+		}
+		if f := r.turnFailure; f != nil && f.id == e.Turn.ID {
+			r.turnFailure = nil
+			e.Turn.Error = f.failure
+		}
+		outcome := e.Turn.Status
+		if e.Turn.Error != nil && outcome != "interrupted" {
+			outcome = "failed"
+		}
+		return true, r.finishCompaction(e.Turn.ID, outcome)
+	case "error":
+		// The normal error grace period still applies to the active compaction.
+		return slices.Contains(r.s.CompactTurns, e.TurnID) && (c == nil || c.turn != e.TurnID), nil
+	default:
+		return e.TurnID != "" && slices.Contains(r.s.CompactTurns, e.TurnID), nil
+	}
+}
+
+func (r *runner) finishCompaction(id, outcome string) error {
+	c := r.compaction
+	if c == nil || c.turn != id {
+		return nil
+	}
+	r.compaction = nil
+	r.idleSince = timeshim.Or(r.clock).Now()
+	return r.writeProgress("compact/completed", c.op+" "+id+" "+outcome)
+}
+
+func compactSteerRejection(e *rpcError) bool {
+	if e.Code != -32600 {
+		return false
+	}
+	if len(e.Data) == 0 || bytes.Equal(e.Data, []byte("null")) {
+		return e.Message == "cannot steer a compact turn"
+	}
+	var data struct {
+		CodexErrorInfo struct {
+			ActiveTurnNotSteerable struct{ TurnKind string }
+		}
+	}
+	return json.Unmarshal(e.Data, &data) == nil && data.CodexErrorInfo.ActiveTurnNotSteerable.TurnKind == "compact"
+}
 
 func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.RawMessage, error) {
 	if !r.c.driver().capabilities().RPC && !e.agentAskReply() {
@@ -211,13 +288,21 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 		if e.Method == "" {
 			return nil, errors.New("missing RPC method")
 		}
+		var target struct{ ThreadID string }
+		_ = json.Unmarshal(e.Params, &target)
+		var compact *pendingCompaction
 		var after int64
-		if e.Method == "thread/compact/start" {
+		if e.Method == startCompaction && target.ThreadID != "" && target.ThreadID == r.s.Thread {
+			if r.compaction != nil {
+				return nil, errors.New("thread compaction already pending")
+			}
 			fi, err := r.events.Stat()
 			if err != nil {
 				return nil, err
 			}
 			after = fi.Size()
+			compact = &pendingCompaction{op: id, beforeTurn: r.s.Turn, since: timeshim.Or(r.clock).Now()}
+			r.compaction = compact
 		}
 		var result json.RawMessage
 		method := e.Method
@@ -247,10 +332,13 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 			method = "review/start"
 		}
 		if err := r.call(method, e.Params, &result); err != nil {
+			if compact != nil && r.compaction == compact {
+				if _, rejected := errors.AsType[*rpcError](err); rejected {
+					r.compaction = nil
+				}
+			}
 			return nil, err
 		}
-		var target struct{ ThreadID string }
-		_ = json.Unmarshal(e.Params, &target)
 		switch method {
 		case "thread/revert":
 			if target.ThreadID == r.s.Thread {
@@ -268,8 +356,8 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 			}
 			r.s.ReviewThread = review.ReviewThreadID
 			r.s.ReviewTurn = review.Turn.ID
-		case "thread/compact/start":
-			if target.ThreadID == r.s.Thread {
+		case startCompaction:
+			if compact != nil {
 				r.s.CompactOp = id
 				r.s.CompactAfter = after
 			}
@@ -283,17 +371,40 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 	}
 }
 func (r *runner) refreshHistory() error {
-	var page struct{ Data []turn }
-	p := fields{"threadId": r.s.Thread, "sortDirection": "desc", "limit": 1, "itemsView": "full"}
-	if err := r.call("thread/turns/list", p, &page); err != nil {
+	latest, err := r.latestWorkTurn()
+	if err != nil {
 		return err
 	}
 	r.lastText = ""
-	if len(page.Data) > 0 {
-		return r.finish(page.Data[0])
+	if latest.ID != "" {
+		return r.finish(latest)
 	}
 	r.clearCurrentTurn()
 	return nil
+}
+
+func (r *runner) latestWorkTurn() (turn, error) {
+	params := fields{"threadId": r.s.Thread, "sortDirection": "desc", "limit": 1, "itemsView": "full"}
+	// Only known compact turns can consume an extra page.
+	for range len(r.s.CompactTurns) + 1 {
+		var page struct {
+			Data       []turn
+			NextCursor string
+		}
+		if err := r.call("thread/turns/list", params, &page); err != nil {
+			return turn{}, err
+		}
+		for _, t := range page.Data {
+			if !slices.Contains(r.s.CompactTurns, t.ID) {
+				return t, nil
+			}
+		}
+		if page.NextCursor == "" {
+			return turn{}, nil
+		}
+		params["cursor"] = page.NextCursor
+	}
+	return turn{}, errors.New("codex history did not advance past compact turns")
 }
 
 func (r *runner) clearCurrentTurn() {

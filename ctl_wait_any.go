@@ -29,6 +29,7 @@ type waitDelivery struct {
 
 type waitSource struct {
 	poll      func(context.Context) (waitDelivery, error)
+	outage    time.Time // start of the first failed observation, including cursor initialization
 	file      string
 	label     string
 	available atomic.Bool
@@ -49,10 +50,10 @@ func waitRPC(ctx context.Context, h endpoint, limit time.Duration, op string, re
 	defer cancel()
 	r, err := h.invokeWithDiagnostics(attempt, limit+2*time.Second, false, false, op, string(b))
 	if err != nil {
-		return reply{}, waitUnavailable{err}
+		return reply{}, waitUnavailable{fmt.Errorf("%s: %w", op, err)}
 	}
 	if r.code != 0 && r.code != 124 {
-		return reply{}, waitUnavailable{ctlExit(r.code)}
+		return reply{}, waitUnavailable{fmt.Errorf("%s node response: %w", op, ctlExit(r.code))}
 	}
 	return r, nil
 }
@@ -85,31 +86,38 @@ func initializeJobWaitCursor(ctx context.Context, h endpoint, file string, req w
 	return err
 }
 
-func initializeWaitHosts(ctx context.Context, hs endpoints, dir string, req waitPollRequest) error {
+func initializeWaitHosts(ctx context.Context, hs endpoints, dir string, req waitPollRequest, sources []*waitSource) error {
+	selected := make(map[string]*waitSource)
+	for _, s := range sources {
+		if s.jobHost {
+			selected[s.label] = s
+		}
+	}
 	names := slices.Sorted(maps.Keys(hs))
 	results := make([]error, len(names))
+	clock := timeshim.Or(contextClock(ctx))
 	var workers sync.WaitGroup
 	for i, name := range names {
 		workers.Go(func() {
 			file := filepath.Join(dir, name+".json")
 			saved, err := readWaitCursorFile(file)
 			if err == nil && saved == nil {
+				started := clock.Now()
 				err = initializeJobWaitCursor(ctx, hs[name], file, req)
+				if _, offline := errors.AsType[waitUnavailable](err); offline {
+					if s := selected[name]; s != nil {
+						s.warnOutage(started, clock.Now(), err, diagnosticf)
+					} else {
+						diagnosticf("cx wait --any: %s cursor initialization unavailable (attempt %s): %s\n", name, clock.Now().Sub(started).Round(time.Millisecond), brief(err.Error()))
+					}
+					return
+				}
 			}
 			results[i] = err
 		})
 	}
 	workers.Wait()
-	for i, err := range results {
-		if err == nil {
-			continue
-		}
-		if _, ok := errors.AsType[waitUnavailable](err); !ok {
-			return err
-		}
-		diagnosticf("cx wait --any: %s cursor initialization unavailable: %s\n", names[i], brief(err.Error()))
-	}
-	return nil
+	return errors.Join(results...)
 }
 
 func jobWaitPoll(h endpoint, name, file string, req waitPollRequest) func(context.Context) (waitDelivery, error) {
@@ -201,16 +209,28 @@ func chatWaitPoll(h endpoint, file, channel string, q channelQuery) func(context
 	}
 }
 
+func (s *waitSource) warnOutage(started, ended time.Time, err error, warn func(string, ...any)) {
+	if s.outage.IsZero() {
+		s.outage = started
+		warn("cx wait --any: %s unavailable, retrying (attempt %s): %s\n", s.label, ended.Sub(started).Round(time.Millisecond), brief(err.Error()))
+	}
+}
+
 func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (waitDelivery, error) {
 	clock := timeshim.Or(contextClock(ctx))
 	var delay time.Duration
 	for ctx.Err() == nil {
+		started := clock.Now()
 		event, err := s.poll(ctx)
 		if ctx.Err() != nil {
 			break
 		}
 		if err == nil {
 			s.available.Store(true)
+			if !s.outage.IsZero() {
+				warn("cx wait --any: %s recovered after %s\n", s.label, clock.Now().Sub(s.outage).Round(time.Millisecond))
+				s.outage = time.Time{}
+			}
 			delay = 0
 			if event.row != nil {
 				return event, nil
@@ -221,9 +241,7 @@ func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (wait
 			return waitDelivery{}, err
 		}
 		s.available.Store(false)
-		if delay == 0 {
-			warn("cx wait --any: %s unavailable, retrying: %s\n", s.label, brief(err.Error()))
-		}
+		s.warnOutage(started, clock.Now(), err, warn)
 		delay = min(max(time.Second, 2*delay), waitPollInterval)
 		if timeshim.Sleep(ctx, clock, delay) != nil {
 			break
@@ -339,17 +357,13 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 	if len(names) == 0 {
 		names = hs.names()
 	}
+	names, err = hs.selectedNames(names)
+	if err != nil {
+		return err
+	}
 	var sources []*waitSource
-	seen := make(map[string]bool)
 	for _, name := range names {
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		h, hostErr := hs.get(name)
-		if hostErr != nil {
-			return hostErr
-		}
+		h := hs[name]
 		jobs := o.waitJobsByHost[name]
 		if len(o.waitJobsByHost) > 0 && len(jobs) == 0 {
 			continue
@@ -371,6 +385,7 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 			}
 			projects = []string{p}
 		}
+		seen := make(map[string]bool)
 		for _, p := range projects {
 			for _, channel := range o.channels {
 				key := strings.TrimPrefix(channel, "#")
@@ -391,7 +406,7 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 		}
 	}
 	req := waitPollRequest{Session: o.session, Limit: waitPollInterval, FromStart: o.fromStart}
-	if err = initializeWaitHosts(ctx, hs, dir, req); err != nil && ctx.Err() == nil {
+	if err = initializeWaitHosts(ctx, hs, dir, req, sources); err != nil && ctx.Err() == nil {
 		return err
 	}
 	return waitForAny(ctx, sources, os.Stdout, diagnosticf)

@@ -65,6 +65,38 @@ func ctlModels(ctx context.Context, hs endpoints, o ctlOptions) error {
 	return printModels(os.Stdout, result)
 }
 
+func ctlHostLimits(ctx context.Context, h endpoint, args []string) error {
+	o, err := parseCtl("limits", args)
+	if err != nil {
+		return ctlUsage("limits", err)
+	}
+	if len(o.pos) != 0 {
+		return ctlUsage("limits", errors.New("limits accepts one HOST or JOB"))
+	}
+	node := []string{"account-limits"}
+	if o.profile != "" {
+		node = append(node, "--profile", o.profile)
+	}
+	ctx, cancel := context.WithTimeout(ctx, modelsNodeTimeout+5*time.Second)
+	defer cancel()
+	r, err := h.call(ctx, modelsNodeTimeout, node...)
+	if err != nil {
+		return err
+	}
+	if r.code != 0 {
+		return r.output()
+	}
+	var result hostLimits
+	if err = json.Unmarshal(r.data, &result); err != nil {
+		return err
+	}
+	if len(result.Result) == 0 {
+		return errors.New("missing host account rate limits")
+	}
+	result.Host = h.name
+	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
 func printModels(w io.Writer, result hostModels) error {
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	if _, err := fmt.Fprintln(table, "HOST\tPROFILE\tCONFIG\tENGINE\tSTATUS\tINSTALLED\tLOGIN\tMODEL\tEFFORTS\tDEFAULT EFFORT\tERROR"); err != nil {

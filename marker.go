@@ -52,6 +52,9 @@ func (c *closeConfirmation) check(dir string, s status, pos stateCursor) error {
 }
 
 func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt markerOptions, args []string) (*closeConfirmation, error) {
+	if len(args) != 0 {
+		return nil, errors.New("unexpected control arguments")
+	}
 	id, s, start, err := captureJobIdentity(dir)
 	if err != nil {
 		return nil, err
@@ -62,9 +65,21 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 	if s.final {
 		return &closeConfirmation{id, s, start}, nil
 	}
+	if opt.ID == "" {
+		opt.ID, err = newMarkerID()
+		if err != nil {
+			return nil, err
+		}
+	}
 	record, err := publishControlFor(ctx, dir, &id, "close", opt, args)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, closeRequestError(opt.ID, "publication unconfirmed", err)
+		}
 		return nil, err
+	}
+	if record.Seq == 0 {
+		record.ID = opt.ID // The job became terminal before a request was appended.
 	}
 	tail, err := openStateTail(dir, start)
 	if err != nil {
@@ -110,6 +125,9 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 		}
 		if clock.Now().After(probe) {
 			if _, err := projectJobStatus(ctx, dir, &s, id); err != nil {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+					return checkPendingClose(dir, id, record, err)
+				}
 				return nil, err
 			}
 			s, cursor, err := loadJobStatus(dir)
@@ -125,9 +143,46 @@ func deliverClose(ctx context.Context, dir string, expected *jobIdentity, opt ma
 			probe = clock.Now().Add(time.Second)
 		}
 		if err := timeshim.Sleep(ctx, clock, 50*time.Millisecond); err != nil {
-			return nil, fmt.Errorf("close completion pending: %w", err)
+			return checkPendingClose(dir, id, record, err)
 		}
 	}
+}
+
+// Re-read the retained receipts and then status when observation ends. A
+// matching claim records the runner's intent to shut down, and the final frame
+// establishes terminality even if the worker has yet to release ownership.
+func checkPendingClose(dir string, id jobIdentity, record stateRecord, cause error) (*closeConfirmation, error) {
+	in, receiptErr := readInboxState(dir)
+	s, cursor, err := loadJobStatus(dir)
+	if err != nil {
+		return nil, closeRequestError(record.ID, "job state unavailable", errors.Join(cause, err))
+	}
+	if err := id.check(dir, s); err != nil {
+		return nil, err
+	}
+	if s.final {
+		return &closeConfirmation{id, s, cursor}, nil
+	}
+	if record.Seq == 0 {
+		return nil, closeRequestError(record.ID, "terminal state changed before publication", cause)
+	}
+	if receiptErr != nil {
+		return nil, closeRequestError(record.ID, "was published but runner claim is unavailable", errors.Join(cause, receiptErr))
+	}
+	if err := in.checkInboxIdentity(record); err != nil {
+		return nil, err
+	}
+	if in.acks[record.Seq].Result == "withdrawn" {
+		return nil, nil
+	}
+	if in.claims[record.Seq].Action == "close" {
+		return nil, closeRequestError(record.ID, "was claimed by the runner and terminal state is pending", cause)
+	}
+	return nil, closeRequestError(record.ID, "was published and runner claim is unconfirmed. Job state is "+s.State, cause)
+}
+
+func closeRequestError(id, phase string, cause error) error {
+	return fmt.Errorf("close request %s (cmd-id %q). Check job status (`cx status JOB`) and reuse the same --cmd-id and target when retrying: %w", phase, id, cause)
 }
 
 func newMarkerID() (string, error) {
@@ -276,8 +331,11 @@ func (r *runner) processInterrupt(record stateRecord) error {
 			}
 			return r.withdrawQueued(record)
 		}
-	} else if err := r.claimInbox(record, "deliver"); err != nil {
-		return err
+	}
+	if r.interruptTurnID() != "" {
+		if err := r.claimInbox(record, "deliver"); err != nil {
+			return err
+		}
 	}
 	if err := r.interrupt(); err != nil {
 		return err

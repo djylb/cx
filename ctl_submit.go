@@ -94,12 +94,22 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		if e != nil {
 			return e
 		}
+		var report snapshotReport
+		if o.json {
+			report, e = describeSnapshot(ctx, id, o.pos[0])
+			if e != nil {
+				return e
+			}
+		}
 		h, e := hs.get(defaultSubmitHost())
 		if e != nil {
 			return e
 		}
 		if e = Publish(ctx, h, id, nil); e != nil {
 			return e
+		}
+		if o.json {
+			return json.NewEncoder(os.Stdout).Encode(report)
 		}
 		fmt.Println(id)
 		return nil
@@ -779,27 +789,28 @@ func verifySourceBase(ctx context.Context, src string, req *jobSubmission, o ctl
 		if o.snapshot == "" && head != *r.Head {
 			return fmt.Errorf("HEAD moved: %s", r.Path)
 		}
-		dirty, e := g.get(r.excludeIncludes([]string{"status", "--porcelain", "-z", "--untracked-files=all", "--", "."})...)
+		dirty, e := r.sourceStatus(g)
 		if e != nil {
 			return e
 		}
-		if dirty == "" && r.Base != "" {
-			store, e := snapStore()
-			if e != nil {
-				return e
-			}
-			g.dir = r.bare(store)
-			dirty, e = g.get(r.excludeIncludes([]string{"diff", "--name-only", r.Base, r.OID, "--"})...)
-			if e != nil {
-				return e
-			}
-		}
 		if dirty != "" {
 			if o.cleanBase {
-				return fmt.Errorf("dirty source: %s", r.Path)
+				first, _, _ := strings.Cut(dirty, "\x00")
+				return fmt.Errorf("dirty source: %s: Git status %q", r.Path, first)
 			}
 			diagnosticf("cx: uncommitted changes in %s; using frozen worktree\n", r.Path)
 			reportUntrackedIncluded(r.Path, dirty)
+			continue
+		}
+		path, e := r.frozenChange(g)
+		if e != nil {
+			return e
+		}
+		if path != "" {
+			if o.cleanBase {
+				return fmt.Errorf("dirty source: %s: frozen snapshot differs from its Git base at %q", r.Path, path)
+			}
+			diagnosticf("cx: frozen snapshot of %s differs from its Git base at %q\n", r.Path, path)
 		}
 	}
 	return nil

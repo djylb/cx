@@ -218,6 +218,20 @@ var errSSHMasterUnsupported = fmt.Errorf("%w: SSH multiplexing unsupported", ctl
 func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFunc, connect, idle time.Duration, out, diag io.Writer, onReady func()) (ready bool, err error) {
 	activity := make(chan struct{}, 1)
 	var active, final atomic.Bool
+	// Only the controller can distinguish a silent relay from an acknowledged node.
+	// Preserve the error chain used for exit codes, retry and transport history.
+	defer func() {
+		if err == nil {
+			return
+		}
+		phase := "connecting to node"
+		if final.Load() {
+			phase = "waiting for node response"
+		} else if active.Load() {
+			phase = "relay ready, waiting for node"
+		}
+		err = fmt.Errorf("%s: %w", phase, err)
+	}()
 	cmd.Stdout = &progressWriter{dst: out, activity: activity, active: &active, final: &final}
 	cmd.Stderr = &progressWriter{dst: diag, activity: activity, active: &active, final: &final, stderr: true}
 	if cmd.WaitDelay == 0 {
@@ -297,6 +311,9 @@ func (p *transportProcess) run(ctx context.Context, cancel context.CancelFunc, o
 		}
 	}()
 	if cause := ctx.Err(); cause != nil {
+		if errors.Is(e, cause) {
+			return e
+		}
 		return cause
 	}
 	if e == nil || p.master.state == "" {

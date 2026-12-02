@@ -1,11 +1,20 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+type refreshTurnCapture struct{ input []fields }
+
+func (c *refreshTurnCapture) start(r *runner, input any, id string) error {
+	c.input = input.([]fields)
+	return r.begin(id)
+}
+func (*refreshTurnCapture) interrupt(*runner) {}
 
 func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	f := newControllerFixture(t)
@@ -51,6 +60,19 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapWriteTest(t, filepath.Join(prep.Source, "job"), "job change\n")
+	checkFileCount := func(command string, want int, source string) {
+		t.Helper()
+		var view struct {
+			Files  int    `json:"changed_files"`
+			Source string `json:"changed_files_source"`
+		}
+		out := cliOutput(t, 0, nil, f.cx, command, "local:"+id)
+		if decodeErr := json.Unmarshal(out, &view); decodeErr != nil || view.Files != want || view.Source != source {
+			t.Fatalf("%s after an unreported worktree edit: %s (%v)", command, out, decodeErr)
+		}
+	}
+	checkFileCount("status", 0, "engine_events")
+	checkFileCount("show", 0, "engine_events")
 	snapWriteTest(t, filepath.Join(source, "upstream"), "new baseline\n")
 	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id)
 	if base, readErr := readJobBaseline(work); readErr != nil || base.Snapshot != "" {
@@ -59,6 +81,7 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	if err = r.finish(turn{ID: "first", Status: "completed"}); err != nil {
 		t.Fatal(err)
 	}
+	checkFileCount("show", 1, "sealed_patch")
 	// Seed an apply receipt for the old baseline without applying the job
 	// change to the source snapshot already queued above.
 	project, err := outputProject("p")
@@ -136,12 +159,17 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapWriteTest(t, filepath.Join(source, "upstream"), "later upstream\n")
+	wanted, _, err := Freeze(ctx, source, FreezeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id, source)
 	if question, refreshErr := r.refreshBeforeTurn(); !question || refreshErr != nil {
 		t.Fatalf("unresolved refresh: question=%v, error=%v", question, refreshErr)
 	}
 	report, err = readTurnReport(ctx, r.dir, r.s.LastCompleted)
-	if err != nil || !strings.Contains(string(report), "Baseline refresh failed") {
+	note := "Active snapshot: " + string(conflicted.Snapshot) + ". Refresh to " + string(wanted) + " failed."
+	if err != nil || !strings.Contains(string(report), note) || !strings.Contains(string(report), "validate captured index during preflight") {
 		t.Fatalf("failed refresh report = %q, %v", report, err)
 	}
 	after, err := readJobBaseline(work)
@@ -151,5 +179,41 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	unchanged, err := os.ReadFile(filepath.Join(prep.Source, "conflict"))
 	if err != nil || string(unchanged) != string(data) {
 		t.Fatalf("failed refresh changed conflict markers: %q, %v", unchanged, err)
+	}
+	// Recover the inbox from disk before sending fresh instructions.
+	closeBestEffort(r.inbox.tail)
+	r.inbox = nil
+	capture := new(refreshTurnCapture)
+	r.turns = capture
+	r.slot, err = os.CreateTemp(t.TempDir(), "slot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.releaseSlot)
+	if err = r.input("inspect the previous baseline", "followup", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(capture.input) != 2 || !strings.Contains(capture.input[0]["text"].(string), note) || capture.input[1]["text"] != "inspect the previous baseline" {
+		t.Fatalf("follow-up input = %v", capture.input)
+	}
+	if err = r.finish(turn{ID: "followup", Status: "completed", Items: []item{{Type: "agentMessage", Text: "STATUS: DONE\n\ninspected"}}}); err != nil {
+		t.Fatal(err)
+	}
+	report, err = readTurnReport(ctx, r.dir, "followup")
+	if err != nil || !strings.HasPrefix(string(report), "STATUS: DONE\n\n"+note) || !strings.Contains(string(report), "inspected") {
+		t.Fatalf("follow-up report = %q, %v", report, err)
+	}
+	progress, err := os.ReadFile(filepath.Join(r.dir, "progress.log"))
+	if err != nil || !strings.Contains(string(progress), "refresh/baseline\t"+note) {
+		t.Fatalf("missing baseline at turn start: %q, %v", progress, err)
+	}
+	snapWriteTest(t, filepath.Join(prep.Source, "conflict"), "upstream version\n")
+	cliOutput(t, 0, nil, "git", "-C", prep.Source, "add", "conflict")
+	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id, source)
+	if question, retryErr := r.refreshBeforeTurn(); question || retryErr != nil {
+		t.Fatalf("retry after resolving conflict: question=%v, error=%v", question, retryErr)
+	}
+	if active, activeErr := currentJobBaseline(work); activeErr != nil || active.Snapshot != wanted || r.outstandingRefreshNote() != "" {
+		t.Fatalf("retried baseline = %s, note = %q, error = %v", active.Snapshot, r.outstandingRefreshNote(), activeErr)
 	}
 }

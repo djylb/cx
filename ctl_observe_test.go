@@ -498,7 +498,7 @@ func TestListActiveAcrossHostsAndSessions(t *testing.T) {
 	defer closeBestEffort(lock)
 	snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), "[hosts.worker]\nssh = \"worker\"\nplatform = \"linux/amd64\"\n")
 	fake := "#!/bin/sh\nprintf 'cx-wire: ready\\n' >&2\nprintf '%s\\n' '[{\"project\":\"p\",\"job\":\"remote-queued\",\"status\":\"queued\",\"session\":\"remote\"},{\"project\":\"p\",\"job\":\"remote-failed\",\"status\":\"failed\"},{\"project\":\"p\",\"job\":\"remote-approval\",\"status\":\"waiting_approval\"}]'\n"
-	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(fake), 0700); err != nil {
+	if err = os.WriteFile(filepath.Join(f.home, "ssh"), []byte(fake), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -514,5 +514,74 @@ func TestListActiveAcrossHostsAndSessions(t *testing.T) {
 				t.Errorf("%v included %s: %s", args, job, out)
 			}
 		}
+	}
+	// The explicit selection overrides the default scope. A repeated host is
+	// contacted once, even when computing the usage board or filtering by job.
+	marker := filepath.Join(f.home, "ssh-calls")
+	t.Setenv("CX_FIXTURE_SSH_CALLS", marker)
+	fake = strings.Replace(fake, "#!/bin/sh\n", "#!/bin/sh\necho call >> \"$CX_FIXTURE_SSH_CALLS\"\n", 1)
+	if err = os.WriteFile(filepath.Join(f.home, "ssh"), []byte(fake), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CX_HOSTS", "local")
+	out := string(cliOutput(t, 0, nil, f.cx, "ls", "--active", "--brief", "--host", "worker", "--host", "worker"))
+	if strings.Count(out, "remote-queued") != 1 || strings.Contains(out, "local-running") {
+		t.Fatalf("filtered listing: %s", out)
+	}
+	cliOutput(t, 0, nil, f.cx, "ls", "--active", "--usage", "--brief", "--host", "local")
+	cliOutput(t, 0, nil, f.cx, "ls", "--all", "--host", "local", "p/local-running")
+	cliOutput(t, 2, nil, f.cx, "ls", "--host", "worker", "--host", "missing")
+	cliOutput(t, 2, nil, f.cx, "ls", "--host", "worker", "local:p/local-running")
+	t.Setenv("CX_HOSTS", "local,local")
+	out = string(cliOutput(t, 0, nil, f.cx, "ls", "--all", "--brief"))
+	if strings.Count(out, "p/local-running") != 1 {
+		t.Fatalf("duplicate default host: %s", out)
+	}
+	t.Setenv("CX_HOSTS", "worker,missing")
+	cliOutput(t, 2, nil, f.cx, "ls", "--all")
+	if calls, readErr := os.ReadFile(marker); readErr != nil || string(calls) != "call\n" {
+		t.Fatalf("selected SSH calls: %q (%v)", calls, readErr)
+	}
+}
+
+func TestBriefListReportsCacheWarningOncePerHost(t *testing.T) {
+	f := newControllerFixture(t)
+	root := filepath.Join(f.home, "state")
+	cliOutput(t, 0, nil, f.cx, "host", "local", "--set", "cache_max_bytes=1")
+	guard, err := lockCaches(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBestEffort(guard)
+	if err = writeJSON(cacheScanPath(root), cacheScanStamp{PinnedBytes: 2}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []status{
+		{Project: "p", Job: "one", State: "done", RunID: "one"},
+		{Project: "p", Job: "two", State: "done", RunID: "two"},
+		{Project: "p", Job: "three", State: "queued", QueueReason: "test slots full", RunID: "three"},
+	} {
+		waitFixture(t, root, "p/"+s.Job, s)
+	}
+	snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), "[hosts.worker]\nssh = \"worker\"\nplatform = \"linux/amd64\"\n")
+	fake := "#!/bin/sh\nprintf 'cx-wire: ready\\n' >&2\nprintf '%s\\n' '[{\"project\":\"p\",\"job\":\"four\",\"status\":\"done\"}]'\n"
+	if err = os.WriteFile(filepath.Join(f.home, "ssh"), []byte(fake), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CX_HOSTS", "local,worker")
+	out, diag := cliStreams(t, 0, nil, f.cx, "ls", "--brief", "--all")
+	if strings.Count(diag, "pinned cache exceeds") != 1 || !strings.Contains(diag, "cx host local --cache") ||
+		strings.Contains(diag, "worker") || strings.Contains(string(out), "cache over budget") {
+		t.Fatalf("cache diagnostic: stdout=%s stderr=%s", out, diag)
+	}
+	for _, row := range []string{"p/one\tlocal\tdone\t", "p/two\tlocal\tdone\t", "p/three\tlocal\tqueued (test slots full)\t", "p/four\tworker\tdone\t"} {
+		if !strings.Contains(string(out), row) {
+			t.Errorf("missing %q: %s", row, out)
+		}
+	}
+	jsonRows, diag := cliStreams(t, 0, nil, f.cx, "ls", "--brief", "--all", "--json")
+	if strings.Count(string(jsonRows), "\"cache_warning\"") != 3 || strings.Contains(diag, "cx host local --cache") {
+		t.Fatalf("structured rows: %s, stderr=%s", jsonRows, diag)
 	}
 }

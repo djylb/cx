@@ -197,6 +197,7 @@ func fixtureServer() error {
 		return nil
 	}
 	started := false
+	compacting := false
 	var steerID json.RawMessage
 	wantNudge := "No progress detected. Report status, abandon any stuck command, and continue the task."
 	wantContinue := "Continue the unfinished task."
@@ -254,6 +255,8 @@ func fixtureServer() error {
 		case "initialize":
 		case "account/read":
 			result = fields{"requiresOpenaiAuth": true}
+		case "account/rateLimits/read":
+			result = fields{"params": m.Params}
 		case "initialized":
 			continue
 		case "thread/resume":
@@ -261,7 +264,7 @@ func fixtureServer() error {
 				return errors.New("wrong resumed thread")
 			}
 			outcome := "interrupted"
-			if os.Getenv("FIXMODE") == "wait-enospc" {
+			if mode := os.Getenv("FIXMODE"); mode == "wait-enospc" || mode == "compact" {
 				outcome = "completed"
 			}
 			turns := []fields{{"id": "first", "status": outcome}}
@@ -272,6 +275,9 @@ func fixtureServer() error {
 				turns = []fields{}
 			}
 			result = fields{"thread": fields{"id": "thread", "turns": turns}}
+			if os.Getenv("FIXTURE_COMPACT_REPLAY") != "" {
+				result = fields{"thread": fields{"id": "thread", "historyMode": "paginated"}}
+			}
 		case "thread/fork":
 			var params struct{ ThreadID, LastTurnID string }
 			if err := json.Unmarshal(m.Params, &params); err != nil || params.ThreadID != "thread" || params.LastTurnID != "first" {
@@ -294,13 +300,53 @@ func fixtureServer() error {
 				turns = []fields{}
 			}
 			result = fields{"data": turns}
+			if os.Getenv("FIXTURE_COMPACT_REPLAY") != "" {
+				var page struct{ Cursor string }
+				if err := json.Unmarshal(m.Params, &page); err != nil {
+					return err
+				}
+				switch page.Cursor {
+				case "":
+					result = fields{"data": []fields{{"id": "compact", "status": "inProgress"}}, "nextCursor": "before-compact"}
+				case "before-compact":
+					result = fields{"data": []fields{{"id": "first", "status": "completed"}}}
+				}
+			}
 		case "fixture/noop":
 		case "fixture/disconnect":
 			return nil
 		case "fixture/complete":
 			notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed"}})
 		case "thread/compact/start":
-			notify("item/completed", fields{"turnId": turnID, "item": fields{"type": "contextCompaction"}})
+			if os.Getenv("FIXMODE") == "compact-rejected" {
+				send(fields{"id": m.ID, "error": fields{"code": -32600, "message": "compaction rejected"}})
+				continue
+			}
+			compacting = true
+			if os.Getenv("FIXMODE") == "compact" {
+				break
+			}
+			notify("turn/started", fields{"turn": fields{"id": "compact", "status": "inProgress"}})
+			notify("item/completed", fields{"turnId": "compact", "item": fields{"type": "contextCompaction"}})
+			notify("turn/completed", fields{"turn": fields{"id": "compact", "status": "completed"}})
+			compacting = false
+		case "fixture/compact-begin":
+			compacting = true
+			notify("turn/started", fields{"turn": fields{"id": "compact", "status": "inProgress"}})
+			notify("item/started", fields{"turnId": "compact", "item": fields{"type": "contextCompaction"}})
+		case "fixture/auto-compact":
+			notify("item/started", fields{"turnId": turnID, "item": fields{"type": "contextCompaction"}})
+		case "fixture/compact-item-completed":
+			notify("item/completed", fields{"turnId": "compact", "item": fields{"type": "contextCompaction"}})
+		case "fixture/compact-end":
+			compacting = false
+			notify("turn/completed", fields{"turn": fields{"id": "compact", "status": "completed"}})
+		case "fixture/compact-failed":
+			compacting = false
+			notify("turn/completed", fields{"turn": fields{"id": "compact", "status": "failed", "error": fields{"message": "compaction failed"}}})
+		case "fixture/compact-error":
+			compacting = false
+			notify("error", fields{"turnId": "compact", "willRetry": false, "error": fields{"message": "compaction failed"}})
 		case "fixture/requests":
 			for i, method := range fixtureRequests {
 				send(fields{"id": i, "method": method, "params": fields{"questions": []fields{{"id": "q"}}}})
@@ -338,6 +384,10 @@ func fixtureServer() error {
 			started = true
 			result = fields{"thread": fields{"id": id}}
 		case "turn/start":
+			if compacting {
+				send(fields{"id": m.ID, "error": fields{"code": -32600, "message": "active turn already exists"}})
+				continue
+			}
 			if p.ThreadID != "thread" || p.ApprovalPolicy != "never" {
 				return fmt.Errorf("turn policy mismatch: %s", m.Params)
 			}
@@ -500,6 +550,9 @@ func fixtureServer() error {
 			case "credential":
 				itemEvent(fields{"type": "agentMessage", "text": os.Getenv("AUTH_VALUE")})
 				notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed"}})
+			case "compact", "compact-rejected":
+				report := fields{"type": "agentMessage", "text": "STATUS: DONE " + turnID}
+				notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed", "items": []fields{report}}})
 			case "complete", "revert-empty":
 				notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed"}})
 			default:
@@ -513,6 +566,11 @@ func fixtureServer() error {
 				}
 			}
 		case "turn/steer":
+			if compacting {
+				data := fields{"codexErrorInfo": fields{"activeTurnNotSteerable": fields{"turnKind": "compact"}}}
+				send(fields{"id": m.ID, "error": fields{"code": -32600, "message": "cannot steer a compact turn", "data": data}})
+				continue
+			}
 			if os.Getenv("FIXMODE") == "manual" {
 				switch p.Input[0].Text {
 				case "hello":
@@ -572,7 +630,15 @@ func fixtureServer() error {
 				return fmt.Errorf("unexpected reply: %s", m.ID)
 			}
 		case "turn/interrupt":
-			notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "interrupted"}})
+			id := turnID
+			if compacting {
+				var target struct{ TurnID string }
+				if err := json.Unmarshal(m.Params, &target); err != nil || target.TurnID != "compact" {
+					return fmt.Errorf("interrupt must target compact turn: %s", m.Params)
+				}
+				id, compacting = "compact", false
+			}
+			notify("turn/completed", fields{"turn": fields{"id": id, "status": "interrupted"}})
 		default:
 			return fmt.Errorf("unexpected method %s", m.Method)
 		}

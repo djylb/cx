@@ -79,11 +79,13 @@ func TestWaitAnyConsumers(t *testing.T) {
 		}
 		return out.String()
 	}
-	check(call(a, "p", "s"), waitReport{Project: "p", Job: "z", State: "queue_timeout", Outcome: "", Finished: 0, Code: 4})
+	check(call(a, "p", "s"), waitReport{Project: "p", Job: "z", State: "queue_timeout", Code: 4,
+		StatusCommand: "cx status local:p/z"})
 	check(call(b, "p", "s"), failedTurn)
-	check(call(b, "q", "s"), waitReport{Project: "q", Job: "work", State: "stalled", Outcome: "", Finished: 0, Code: 3})
+	check(call(b, "q", "s"), waitReport{Project: "q", Job: "work", State: "stalled", Code: 3,
+		StatusCommand: "cx status local:q/work"})
 	check(fixtureCLI(t, 0, "wait", "--any", "--project", "p", "--session", "other", "--since-file", a),
-		waitReport{Project: "p", Job: "other", State: "done", Outcome: "", Finished: 0, Code: 0})
+		waitReport{Project: "p", Job: "other", State: "done", StatusCommand: "cx status local:p/other"})
 	if line := fixtureCLI(t, 124, "wait", "--any", "--project", "p", "--session", "s", "--since-file", a, "--timeout", "60ms"); line != "" {
 		t.Fatal(line)
 	}
@@ -125,7 +127,7 @@ func TestScaleStatusFromAppServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &brief); err != nil {
 		t.Fatal(line, err)
 	}
-	keys := []string{"project", "job", "session", "status", "phase", "turn_id", "completed_turns", "plan_step", "changed_files", "failed_command", "last_event_time", "rate_limit"}
+	keys := []string{"project", "job", "session", "status", "phase", "turn_id", "completed_turns", "plan_step", "changed_files", "changed_files_source", "failed_command", "last_event_time", "rate_limit"}
 	for _, key := range keys {
 		if brief[key] == nil {
 			t.Fatalf("missing %s in %s", key, line)

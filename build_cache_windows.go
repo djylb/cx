@@ -22,7 +22,7 @@ func cacheMountID(f *os.File) (uint64, error) {
 
 func cacheProcessGroup(*exec.Cmd) int { return 0 }
 
-func cacheRunAlive(run string, _ []int) bool {
+func cacheRunProtection(run string, _ []int) string {
 	job, err := openTrackedJob(run, jobQuery)
 	if err == nil {
 		var counts struct {
@@ -35,11 +35,14 @@ func cacheRunAlive(run string, _ []int) bool {
 		err = windows.QueryInformationJobObject(job, windows.JobObjectBasicAccountingInformation,
 			uintptr(unsafe.Pointer(&counts)), uint32(unsafe.Sizeof(counts)), nil)
 		_ = windows.CloseHandle(job)
-		if err != nil || counts.Active != 0 {
-			return true
+		if err != nil {
+			return "process_visibility_unknown"
+		}
+		if counts.Active != 0 {
+			return "payload"
 		}
 	} else if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-		return true
+		return "process_visibility_unknown"
 	}
 
 	// Closing the last handle removes the job's name even while members
@@ -47,10 +50,13 @@ func cacheRunAlive(run string, _ []int) bool {
 	view := inventory{}
 	for _, p := range scanProcesses(run, &view) {
 		if p.Marked {
-			return true
+			return "payload"
 		}
 	}
-	return view.scanErr != nil
+	if view.scanErr != nil {
+		return "process_visibility_unknown"
+	}
+	return ""
 }
 
 // LockFileEx locks belong to the locking process. The named job object

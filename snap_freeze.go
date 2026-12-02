@@ -150,6 +150,19 @@ func (e nestedGitMetadata) Error() string {
 	return fmt.Sprintf("nested Git metadata: %q", string(e))
 }
 
+func checkSnapshotFilters(g snapGit, names []byte) error {
+	attrs, err := g.input(names, "check-attr", "-z", "--stdin", "filter")
+	if err != nil {
+		return err
+	}
+	for i, v := range snapList(string(attrs)) {
+		if i%3 == 2 && v != "unspecified" && v != "unset" {
+			return errors.New("unsupported active clean filter")
+		}
+	}
+	return nil
+}
+
 func snapStage(source, stage snapGit, head, tmp string, isGit bool, include []string) (string, error) {
 	modes := map[string]string{}
 	tracked := map[string]bool{}
@@ -222,14 +235,8 @@ func snapStage(source, stage snapGit, head, tmp string, isGit bool, include []st
 			names.WriteString(n)
 			names.WriteByte(0)
 		}
-		attrs, e := source.input(names.Bytes(), "check-attr", "-z", "--stdin", "filter")
-		if e != nil {
+		if e := checkSnapshotFilters(source, names.Bytes()); e != nil {
 			return "", e
-		}
-		for i, v := range snapList(string(attrs)) {
-			if i%3 == 2 && v != "unspecified" && v != "unset" {
-				return "", errors.New("unsupported active clean filter")
-			}
 		}
 	} else {
 		e := filepath.WalkDir(source.dir, func(p string, d fs.DirEntry, e error) error {

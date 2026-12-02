@@ -283,6 +283,21 @@ func nodeControl(ctx context.Context, a []string) error {
 		}
 	case "host-config":
 		return hostSettings(ctx, root, a[1:], false)
+	case "host-cache":
+		if len(a) == 1 {
+			var stamp cacheScanStamp
+			err := readJSON(cacheScanPath(root), &stamp)
+			if os.IsNotExist(err) {
+				return json.NewEncoder(os.Stdout).Encode(fields{"status": "never_scanned", "measurement": nil})
+			}
+			if err != nil {
+				return err
+			}
+			if stamp.Status == "" {
+				stamp.Status = "legacy"
+			}
+			return json.NewEncoder(os.Stdout).Encode(stamp)
+		}
 	case "check-profile":
 		if len(a) == 2 {
 			_, _, e := selectedProfile(root, a[1], true)

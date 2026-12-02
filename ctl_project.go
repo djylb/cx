@@ -144,14 +144,18 @@ func ctlProject(ctx context.Context, a []string) error {
 	if len(a) == 0 {
 		return ctlUsage("project", errors.New("project requires an action"))
 	}
-	op := "project-" + a[0]
+	action := a[0]
+	if action == "list" {
+		action = "ls"
+	}
+	op := "project-" + action
 	if _, ok := ctlCommands[op]; !ok {
 		return ctlUsage("project", fmt.Errorf("unknown project action %q", a[0]))
 	}
 	if len(a) > 1 && isHelp(a[1]) {
 		return ctlUsage(op, flag.ErrHelp)
 	}
-	if a[0] == "ls" {
+	if action == "ls" {
 		if len(a) != 1 {
 			return ctlUsage(op, errors.New("unexpected project arguments"))
 		}
@@ -174,14 +178,14 @@ func ctlProject(ctx context.Context, a []string) error {
 	if strings.HasPrefix(a[1], "-") {
 		return ctlUsage(op, errors.New("unexpected project arguments"))
 	}
-	if a[0] == "show" && len(a) == 3 && isHelp(a[2]) {
+	if action == "show" && len(a) == 3 && isHelp(a[2]) {
 		return ctlUsage(op, flag.ErrHelp)
 	}
 	name := a[1]
 	if _, e := jobDir("", name+"/project"); e != nil {
 		return e
 	}
-	if a[0] == "show" {
+	if action == "show" {
 		if len(a) != 2 {
 			return ctlUsage(op, errors.New("unexpected project arguments"))
 		}

@@ -519,7 +519,7 @@ func TestGoModuleCacheEvictionRestoresWritePermission(t *testing.T) {
 	probe := func() diskStatus { return diskStatus{} }
 	disk, err := trimCaches(t.Context(), root, 0, probe)
 	closeBestEffort(lease)
-	if err != nil || disk.pinnedBytes == 0 {
+	if err != nil || disk.cacheMeasurement == nil || len(disk.cacheMeasurement.PinnedEntries) != 1 || disk.cacheMeasurement.PinnedEntries[0].Bytes == 0 {
 		t.Fatalf("leased module cache: %+v, %v", disk, err)
 	}
 	if _, err := os.Stat(module); err != nil {
@@ -607,7 +607,10 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 	probe := func() diskStatus { return diskStatus{free: 100, minimum: 10} }
 	clock := timeshim.NewFake(time.Unix(1000, 0))
 	ctx := clockContext(t.Context(), clock)
-	if err := writeJSON(cacheScanPath(root), cacheScanStamp{PinnedBytes: 30}); err != nil {
+	previous := clock.Now().Add(-time.Hour)
+	if err := writeJSON(cacheScanPath(root), cacheScanStamp{PinnedBytes: 30, Measurement: &cacheMeasurement{
+		AsOf: previous, PinnedEntries: []pinnedCacheEntry{{Path: "cargo-target/p/pinned", Bytes: 30, Source: "held_lease"}},
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	faults := 0
@@ -631,8 +634,13 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 	}
 	f := fields{}
 	addCacheWarning(f, root, limit)
-	if got := f["cache_warning"]; got != "pinned cache exceeds cache_max_bytes (30 > 10 bytes at last scan)" {
+	if got := f["cache_warning"]; got != "pinned cache exceeds cache_max_bytes (30 > 10 bytes at "+previous.UTC().Format(time.RFC3339Nano)+")" {
 		t.Errorf("partial scan should preserve the previous warning, got %v", got)
+	}
+	var stamp cacheScanStamp
+	if err := readJSON(cacheScanPath(root), &stamp); err != nil || stamp.Status != "partial" ||
+		stamp.Measurement == nil || !stamp.Measurement.AsOf.Equal(previous) || stamp.PinnedBytes != 30 {
+		t.Fatalf("partial scan replaced the earlier measurement: %+v, %v", stamp, err)
 	}
 
 	if err := os.Remove(filepath.Join(base, "m-vanished")); err != nil {
@@ -647,5 +655,142 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 	addCacheWarning(f, root, limit)
 	if f["cache_warning"] != nil {
 		t.Fatalf("complete scan should clear the warning after eviction: %v", f)
+	}
+}
+
+func TestCacheScanKeepsMeasurementWhenRootIsSkipped(t *testing.T) {
+	for _, kind := range []string{"symlink", "other-mount"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			cache := filepath.Join(root, "cache")
+			if kind == "symlink" {
+				if err := os.Symlink(t.TempDir(), cache); err != nil {
+					if runtime.GOOS == "windows" {
+						t.Skipf("cannot create a directory symlink: %v", err)
+					}
+					t.Fatal(err)
+				}
+			} else if err := os.Mkdir(cache, 0700); err != nil {
+				t.Fatal(err)
+			}
+			clock := timeshim.NewFake(time.Unix(2000, 0))
+			previous := clock.Now().Add(-time.Hour)
+			stampPath := filepath.Join(root, "scan.json")
+			if err := writeJSON(stampPath, cacheScanStamp{Finished: previous, Status: "complete", PinnedBytes: 17,
+				Measurement: &cacheMeasurement{AsOf: previous, CategoryBytes: map[string]uint64{"cargo-target": 19}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := clockContext(t.Context(), clock)
+			trim := func(ctx context.Context, root string, limit uint64, probe func() diskStatus) (diskStatus, error) {
+				return trimCacheTrees(ctx, root, limit, probe, func(f *os.File) (uint64, error) {
+					if kind == "symlink" {
+						t.Fatal("scan followed a symlink root")
+					}
+					if filepath.Clean(f.Name()) == cache {
+						return 2, nil
+					}
+					return 1, nil
+				})
+			}
+			if _, err := scanCaches(ctx, root, stampPath, 1, false, clock.Now(), func() diskStatus { return diskStatus{} }, trim); err != nil {
+				t.Fatal(err)
+			}
+			var stamp cacheScanStamp
+			if err := readJSON(stampPath, &stamp); err != nil || stamp.Status != "partial" || !stamp.Finished.Equal(clock.Now()) ||
+				stamp.PinnedBytes != 17 || stamp.Measurement == nil || !stamp.Measurement.AsOf.Equal(previous) ||
+				stamp.Measurement.CategoryBytes["cargo-target"] != 19 {
+				t.Fatalf("skipped root replaced previous measurement: %+v, %v", stamp, err)
+			}
+		})
+	}
+}
+
+func TestHostCacheScanReport(t *testing.T) {
+	f := newControllerFixture(t)
+	root := filepath.Join(f.home, "state")
+	report := func() cacheScanStamp {
+		t.Helper()
+		var stamp cacheScanStamp
+		if err := json.Unmarshal(cliOutput(t, 0, nil, f.cx, "host", "local", "--cache"), &stamp); err != nil {
+			t.Fatal(err)
+		}
+		return stamp
+	}
+	if stamp := report(); stamp.Status != "never_scanned" || stamp.Measurement != nil {
+		t.Fatalf("absent stamp: %+v", stamp)
+	}
+	if _, err := os.Stat(filepath.Join(root, "cache")); !os.IsNotExist(err) {
+		t.Fatalf("cache query created cache storage: %v", err)
+	}
+	other := prepareCacheFixture(t, root, "p", "other")
+	shared := prepareCacheFixture(t, root, "p", "shared")
+	r := runner{root: root, ctx: t.Context(), s: status{Project: "p", Job: "first", PID: os.Getpid(), RunnerStart: processStart(os.Getpid())},
+		c: config{Dir: shared, RunID: "first-run"}}
+	if err := r.prepareCaches(); err != nil {
+		t.Fatal(err)
+	}
+	defer r.releaseCaches()
+	lease, err := shareCache(cargoTargetLease(root, "p/"+filepath.Base(other)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeBestEffort(lease)
+	for rel, size := range map[string]int{"cargo-target/p/other": 26, "cargo-target/p/shared": 10, "packages/go-mod": 12} {
+		if err = os.WriteFile(filepath.Join(root, "cache", rel, "data"), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = writeJSON(cacheScanPath(root), fields{"pinned_bytes": 91}); err != nil {
+		t.Fatal(err)
+	}
+	if stamp := report(); stamp.Status != "legacy" || stamp.PinnedBytes != 91 || stamp.Measurement != nil {
+		t.Fatalf("old stamp: %+v", stamp)
+	}
+	clock := timeshim.NewFake(time.Unix(1000, 0))
+	ctx := clockContext(t.Context(), clock)
+	if err = coordinateCacheScan(ctx, root, 1, false, func() diskStatus { return diskStatus{} }, trimCaches); err != nil {
+		t.Fatal(err)
+	}
+	stamp := report()
+	m := stamp.Measurement
+	if stamp.Status != "complete" || stamp.PinnedBytes != 48 || m == nil || !m.AsOf.Equal(clock.Now()) ||
+		m.CategoryBytes["cargo-target"] != 36 || m.CategoryBytes["packages/go-mod"] != 12 || !m.CheckedPins ||
+		len(m.RunPins) != 1 || m.RunPins[0] != (cacheRunPin{Run: "first-run", Job: "p/first", Target: "p/shared", Reason: "runner"}) ||
+		len(m.PinnedEntries) != 3 || !slices.Contains(m.PinnedEntries, pinnedCacheEntry{"cargo-target/p/other", 26, "held_lease"}) ||
+		!slices.Contains(m.PinnedEntries, pinnedCacheEntry{"cargo-target/p/shared", 10, "run_pin"}) ||
+		!slices.Contains(m.PinnedEntries, pinnedCacheEntry{"packages/go-mod", 12, "run_pin"}) {
+		t.Fatalf("unexpected scan attribution: %+v, %+v", stamp, m)
+	}
+	clock.Advance(diskRecoveryInterval)
+	failure := errors.New("fixture scan failed")
+	err = coordinateCacheScan(ctx, root, 1, false, func() diskStatus { return diskStatus{} },
+		func(context.Context, string, uint64, func() diskStatus) (diskStatus, error) {
+			return diskStatus{}, failure
+		})
+	if !errors.Is(err, failure) {
+		t.Fatalf("expected scan failure, got %v", err)
+	}
+	stamp = report()
+	if stamp.Status != "failed" || !stamp.Finished.Equal(clock.Now()) || stamp.Measurement == nil ||
+		!stamp.Measurement.AsOf.Equal(m.AsOf) || stamp.PinnedBytes != 48 {
+		t.Fatalf("failed attempt changed measurement or times: %+v", stamp)
+	}
+	cliOutput(t, 2, nil, f.cx, "host", "local", "--cache", "--set", "cache_max_bytes=1")
+}
+
+func TestCacheReportKeepsLargestEntriesAndCompleteTotal(t *testing.T) {
+	m := &cacheMeasurement{}
+	var want uint64
+	for i := range cacheReportRows + 3 {
+		size := uint64(i + 1)
+		want += size
+		m.PinnedEntries = append(m.PinnedEntries, pinnedCacheEntry{Bytes: size})
+		m.RunPins = append(m.RunPins, cacheRunPin{})
+	}
+	if got := m.finish(time.Unix(100, 0)); got != want || len(m.PinnedEntries) != cacheReportRows || m.OmittedEntries != 3 ||
+		len(m.RunPins) != cacheReportRows || m.OmittedRuns != 3 || m.PinnedEntries[0].Bytes != cacheReportRows+3 ||
+		m.PinnedEntries[cacheReportRows-1].Bytes != 4 {
+		t.Fatalf("retained %d entries, %d runs, %d of %d bytes", len(m.PinnedEntries), len(m.RunPins), got, want)
 	}
 }

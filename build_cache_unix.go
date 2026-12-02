@@ -13,23 +13,23 @@ func cacheDirectory(info os.FileInfo) bool { return info.IsDir() }
 
 func cacheProcessGroup(cmd *exec.Cmd) int { return cmd.Process.Pid }
 
-func cacheRunAlive(run string, groups []int) bool {
+func cacheRunProtection(run string, groups []int) string {
 	view := inventory{}
 	procs := scanProcesses(run, &view)
 	if view.scanErr != nil {
-		return true // Process visibility is required before a pin can expire.
+		return "process_visibility_unknown" // Keep protection until process visibility returns.
 	}
 	for _, p := range procs {
 		if p.Marked {
-			return true
+			return "payload"
 		}
 		if len(groups) > 0 {
 			if group, err := syscall.Getpgid(p.PID); err == nil && slices.Contains(groups, group) {
-				return true
+				return "payload"
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 // flock follows the open file description shared by a runner and its child.

@@ -37,21 +37,35 @@ type waitCursor struct {
 }
 
 type waitReport struct {
-	ResetAt     *int64 `json:"reset_at"`
-	Host        string `json:"host,omitempty"`
-	Project     string `json:"project"`
-	Job         string `json:"job"`
-	State       string `json:"status"`
-	QueueReason string `json:"queue_reason,omitempty"`
-	Outcome     string `json:"outcome"`
-	Event       string `json:"event"`
-	EventID     string `json:"event_id"`
-	Next        string `json:"next"`
-	OutboxSeq   uint64 `json:"outbox_seq,omitempty"`
-	Finished    int64  `json:"completed_turns"`
-	Turn        int64  `json:"turn"`
-	Code        int    `json:"code"`
-	RateLimited bool   `json:"rate_limited"`
+	ResetAt         *int64         `json:"reset_at"`
+	Current         *waitJobStatus `json:"current,omitempty"`
+	Host            string         `json:"host,omitempty"`
+	Project         string         `json:"project"`
+	Job             string         `json:"job"`
+	State           string         `json:"status"`
+	QueueReason     string         `json:"queue_reason,omitempty"`
+	Outcome         string         `json:"outcome"`
+	Event           string         `json:"event"`
+	EventID         string         `json:"event_id"`
+	Next            string         `json:"next"`
+	StatusCommand   string         `json:"status_command,omitempty"`
+	OutboxSeq       uint64         `json:"outbox_seq,omitempty"`
+	Generation      uint64         `json:"generation,omitempty"`
+	Restarts        int            `json:"restarts,omitempty"`
+	Finished        int64          `json:"completed_turns"`
+	Turn            int64          `json:"turn"`
+	InterruptedTurn int64          `json:"interrupted_turn,omitempty"`
+	RecoverableTurn int64          `json:"recoverable_turn,omitempty"`
+	ReportTurn      int64          `json:"report_turn,omitempty"`
+	Code            int            `json:"code"`
+	RateLimited     bool           `json:"rate_limited"`
+}
+
+type waitJobStatus struct {
+	State      string `json:"status"`
+	Generation uint64 `json:"generation,omitempty"`
+	Restarts   int    `json:"restarts,omitempty"`
+	Finished   int64  `json:"completed_turns"`
 }
 
 type waitPollRequest struct {
@@ -209,8 +223,21 @@ func waitJobID(project, job string) string {
 }
 
 func (r *waitReport) setNext(host string) {
+	target := host + ":" + r.Project + "/" + r.Job
+	if r.Event == "terminal" {
+		r.StatusCommand = "cx status " + target
+		r.Next = ""
+		turn := r.RecoverableTurn
+		if turn == 0 {
+			turn = r.ReportTurn
+		}
+		if turn > 0 {
+			r.Next = fmt.Sprintf("cx result %s --turn %d --refresh", target, turn)
+		}
+		return
+	}
 	if r.Turn > 0 {
-		r.Next = fmt.Sprintf("cx result %s:%s/%s --turn %d", host, r.Project, r.Job, r.Turn)
+		r.Next = fmt.Sprintf("cx result %s --turn %d", target, r.Turn)
 	}
 }
 
@@ -544,6 +571,9 @@ func selectWaitAny(ctx context.Context, root string, projects []string, session 
 				if report == nil {
 					return true, false, nil
 				}
+				if report.Event == "terminal" {
+					report.describeTerminal(ctx, job.identity, dir, s)
+				}
 				if baseline != nil {
 					if report.Event == "outbox" {
 						next.OutboxCursor = job.mail.Cursor().String()
@@ -687,6 +717,52 @@ func waitEvent(s status, before waitCursor, anchor, cursor stateCursor, outbox u
 		return report, next
 	}
 	return nil, before
+}
+
+func (r *waitReport) describeTerminal(ctx context.Context, identity jobIdentity, dir string, ended status) {
+	r.Generation, r.Restarts = ended.Generation, ended.Restarts
+	if ended.Engine != "cmd" && ended.Thread != "" && ended.Turn != "" && ended.Turn != ended.LastCompleted &&
+		(ended.TurnStatus == "inProgress" || ended.TurnStatus == "interrupted") && !slices.Contains(ended.CompactTurns, ended.Turn) {
+		r.InterruptedTurn = ended.Finished + 1
+	}
+	// Keep the terminal snapshot and cursor fixed. A restart may already have
+	// published a new snapshot while the node was preparing this event.
+	current, _, err := loadJobStatus(dir)
+	if err != nil || identity.check(dir, current) != nil {
+		return
+	}
+	if current.Generation > ended.Generation || current.Restarts > ended.Restarts {
+		r.Current = &waitJobStatus{State: current.State, Generation: current.Generation, Restarts: current.Restarts, Finished: current.Finished}
+	}
+	work, err := workDir(dir, current)
+	if err != nil {
+		return
+	}
+	var sealedTurn, reportTurn int64
+	for _, turn := range [...]observedResult{
+		{Number: r.InterruptedTurn, TurnID: ended.Turn},
+		{Number: ended.Finished, TurnID: ended.LastCompleted},
+	} {
+		if turn.Number <= 0 || turn.Number > current.Finished || turn.TurnID == "" {
+			continue
+		}
+		sealed := filepath.Join(work, "result", fmt.Sprintf("turn-%d", turn.Number))
+		if err := validateResultTurn(sealed, turn); err == nil {
+			if checkResultReport(filepath.Join(sealed, "last.md")) == nil {
+				sealedTurn = turn.Number
+				break
+			}
+		} else if os.IsNotExist(err) && turn.Number == current.Finished && turn.TurnID == current.LastCompleted && canSealResult(current) {
+			// A published report permits a collection attempt. Sealing can
+			// still fail while collecting the worktree and other artifacts.
+			if report, err := readTurnReport(ctx, dir, turn.TurnID); err == nil && report != nil {
+				reportTurn = turn.Number
+			}
+		}
+	}
+	if identity.checkDir(dir) == nil {
+		r.RecoverableTurn, r.ReportTurn = sealedTurn, reportTurn
+	}
 }
 
 func waitTerminalKey(s status) string {

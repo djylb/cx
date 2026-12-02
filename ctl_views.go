@@ -308,6 +308,7 @@ func showNode(ctx context.Context, dir, raw string, full bool) error {
 	var manifest struct {
 		TurnID       string `json:"turn_id"`
 		Repositories []struct{ Files int }
+		Baseline     struct{ Snapshot SnapshotID }
 	}
 	var sealed bool
 	currentID := currentTurnID(s)
@@ -450,7 +451,9 @@ func showNode(ctx context.Context, dir, raw string, full bool) error {
 		commands = append(commands, cmd)
 	}
 	changed = max(changed, len(paths))
-	if len(manifest.Repositories) > 0 {
+	source := engineFileCountSource
+	if sealed && (manifest.Baseline.Snapshot != "" || len(manifest.Repositories) > 0) {
+		source = "sealed_patch"
 		changed = 0
 		for _, r := range manifest.Repositories {
 			changed += r.Files
@@ -467,7 +470,7 @@ func showNode(ctx context.Context, dir, raw string, full bool) error {
 	if s.Engine == "cmd" {
 		report = clip(report)
 	}
-	out := fields{"turn": n, "report": report, "decisions": decisions, "plan": plan, "commands": commands, "changed_files": changed, "token_usage": s.Usage}
+	out := fields{"turn": n, "report": report, "decisions": decisions, "plan": plan, "commands": commands, "changed_files": changed, "changed_files_source": source, "token_usage": s.Usage}
 	if s.Profile != "" {
 		out["profile"] = s.Profile
 	}

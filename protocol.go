@@ -63,6 +63,7 @@ type frame struct {
 }
 type server struct {
 	clock           timeshim.Clock
+	secret          *secretFilter // protects provider diagnostics on job-independent queries
 	cmd             *exec.Cmd
 	managed         *managedCommand // non-nil for a short-lived, job-independent query
 	finishLog       func() error
@@ -137,6 +138,7 @@ func startServer(c config, cmd *exec.Cmd, scoped bool) (*server, error) {
 	}
 	s := &server{writes: make(chan writeRequest, 16), expired: make(map[string]bool), writeTimeout: 10 * time.Second, cmd: cmd, in: in, out: out, frames: make(chan frame, 32), stop: make(chan struct{})}
 	if scoped {
+		s.secret = c.secret
 		s.managed, err = startManagedCommand(cmd, &c, true)
 	} else {
 		s.tree, err = c.startCachedCommand(cmd)
@@ -438,6 +440,7 @@ type runner struct {
 	inbox                     *inboxState
 	srv                       *server
 	turnFailure               *pendingTurnFailure
+	compaction                *pendingCompaction
 	cmdOpen                   map[string]time.Time // command items in progress
 	follow                    *followAdmission
 
@@ -596,15 +599,16 @@ func statusTime(ctx context.Context) int64 {
 	return timeshim.Or(contextClock(ctx)).Now().Unix()
 }
 
-// statusView adds time-dependent fields only at the CLI output boundary.
+// statusView adds derived information at the CLI output boundary.
 type statusView struct {
 	rateLimitProjection
 	status
 	modelOptions
+	ChangedFilesSource string `json:"changed_files_source"`
 }
 
 func (s status) view(now int64) statusView {
-	return statusView{rateLimitProjection: s.rateLimit(now), status: s}
+	return statusView{rateLimitProjection: s.rateLimit(now), status: s, ChangedFilesSource: engineFileCountSource}
 }
 
 func (s status) phase(ctx context.Context, dir string, limited bool) string {
@@ -726,6 +730,12 @@ func (r *runner) serveAgent(session func() error) (err error) {
 	if base.Work != nil {
 		r.c.Work = base.Work
 	}
+	// Engine recovery can seal an interrupted turn before its first inbox poll.
+	if r.s.Finished > 0 {
+		if err = r.refreshInbox(); err != nil {
+			return err
+		}
+	}
 	auxiliary, cancelAuxiliary := context.WithCancel(r.baseContext())
 	r.auxiliaryCtx = auxiliary
 	defer func() {
@@ -794,7 +804,7 @@ func (r *runner) serveCodex() (err error) {
 				r.s.CompletedStatus = "interrupted"
 				return nil
 			}
-			if errors.Is(err, errServerClosed) && !r.active() && r.slot == nil && r.follow == nil && r.s.CompletedStatus == "failed" {
+			if errors.Is(err, errServerClosed) && r.compaction == nil && !r.active() && r.slot == nil && r.follow == nil && r.s.CompletedStatus == "failed" {
 				return nil
 			}
 			if !errors.Is(err, errServerClosed) || r.s.EngineRestarts >= r.c.RestartLimit || !r.closing.IsZero() {
@@ -807,7 +817,8 @@ func (r *runner) serveCodex() (err error) {
 			if noteErr := r.note("restart", r.s.LastAction); noteErr != nil {
 				return noteErr
 			}
-			unfinished := r.active() || r.s.Finished == 0
+			interruptedCompact := r.compaction != nil && r.compaction.turn != "" && r.compaction.turn == r.s.Turn
+			unfinished := !interruptedCompact && (r.active() || r.s.Finished == 0)
 			if unfinished && r.s.Thread != "" {
 				r.pending = r.c.nudgeText(defaultContinue)
 			}
@@ -836,6 +847,7 @@ func (r *runner) serveCodex() (err error) {
 }
 
 func (r *runner) initializeThread() error {
+	r.compaction = nil
 	r.s.Generation++
 	if err := r.recoverRPC(); err != nil {
 		return err
@@ -892,9 +904,10 @@ func (s *server) query(ctx context.Context, method string, params, result any) e
 				continue
 			}
 			if string(m.ID) != strconv.Itoa(id) {
-				return fmt.Errorf("%s: unexpected response id %s", method, m.ID)
+				return fmt.Errorf("%s: unexpected response id %s", method, s.secret.text(string(m.ID)))
 			}
 			if m.Error != nil {
+				m.Error.Message = s.secret.text(m.Error.Message)
 				return fmt.Errorf("%s: %w", method, m.Error)
 			}
 			if result != nil {

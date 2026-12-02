@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -68,27 +67,7 @@ func readChangesetApplications(changeset, project string) (map[appliedGroup]*cha
 	return applications, nil
 }
 
-func displayChangeset(ctx context.Context, hs endpoints, o ctlOptions) error {
-	var filterHost, filterJob string
-	if len(o.pos) > 1 {
-		return errors.New("unexpected arguments")
-	}
-	if len(o.pos) == 1 {
-		address := o.pos[0]
-		var qualified bool
-		filterHost, filterJob, qualified = strings.Cut(address, ":")
-		if !qualified {
-			filterHost, filterJob = "", address
-		}
-		if !strings.Contains(filterJob, "/") {
-			project, err := defaultProject(ctx)
-			if err != nil {
-				return err
-			}
-			filterJob = project + "/" + filterJob
-		}
-		o.project = applyLogProject(filterJob)
-	}
+func displayChangeset(ctx context.Context, hs endpoints, o ctlOptions, names []string, filterJob string) error {
 	header := true
 	previous := make(map[appliedGroup]string)
 	for {
@@ -100,7 +79,7 @@ func displayChangeset(ctx context.Context, hs endpoints, o ctlOptions) error {
 		ch := make(chan hostReply, len(hs))
 		count := 0
 		for host, h := range hs {
-			if filterHost != "" && filterHost != host {
+			if len(names) > 0 && !slices.Contains(names, host) {
 				continue
 			}
 			count++
@@ -129,7 +108,7 @@ func displayChangeset(ctx context.Context, hs endpoints, o ctlOptions) error {
 		enc := json.NewEncoder(&out)
 		for _, group := range groups {
 			a := applications[group]
-			if filterJob != "" && group.Job != filterJob || filterHost != "" && group.Host != filterHost {
+			if filterJob != "" && group.Job != filterJob || len(names) > 0 && !slices.Contains(names, group.Host) {
 				continue
 			}
 			p, j, _ := strings.Cut(group.Job, "/")

@@ -99,7 +99,7 @@ func (o *options) inputParts(text string) ([]json.RawMessage, error) {
 }
 
 var aliases = map[string]string{
-	"compact":        "thread/compact/start",
+	"compact":        startCompaction,
 	"undo":           "thread/revert",
 	"review":         "review/start",
 	"limits":         "account/rateLimits/read",

@@ -128,6 +128,23 @@ func (hs endpoints) names() []string {
 	sort.Strings(names)
 	return names
 }
+
+// Validate the full selection before contacting any host. Preserve the caller's display order.
+func (hs endpoints) selectedNames(names []string) ([]string, error) {
+	var unique []string
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if _, err := hs.get(name); err != nil {
+			return nil, err
+		}
+		if !seen[name] {
+			unique = append(unique, name)
+			seen[name] = true
+		}
+	}
+	return unique, nil
+}
+
 func (hs endpoints) get(n string) (endpoint, error) {
 	h, ok := hs[n]
 	if !ok {
@@ -371,7 +388,7 @@ func nodeCLI(ctx context.Context, args []string) error {
 			return cacheNode(ctx, args)
 		case "recv":
 			return receive(ctx, args[1:])
-		case "adopt-job", "follow", "observe-one", "wait-ack", "install", "host-config", "check-profile", "doctor", "show", "overview", "rows", "wait-poll", "submit-command":
+		case "adopt-job", "follow", "observe-one", "wait-ack", "install", "host-config", "host-cache", "check-profile", "doctor", "show", "overview", "rows", "wait-poll", "submit-command":
 			return nodeControl(ctx, args)
 		}
 	}
@@ -457,9 +474,8 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 	for len(watch) > 2 && watch[0] == "forward" {
 		watch = watch[2:]
 	}
-	models := len(watch) > 0 && watch[0] == "models"
-	engineFacts := len(watch) > 0 && (watch[0] == "facts" || watch[0] == "doctor")
-	live := models || engineFacts || len(watch) > 0 && (watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "follow")
+	engineQuery := len(watch) > 0 && (watch[0] == "models" || watch[0] == "account-limits" || watch[0] == "facts" || watch[0] == "doctor")
+	live := engineQuery || len(watch) > 0 && (watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "follow")
 	if live {
 		argv[1] = "watch-wire"
 	}
@@ -498,7 +514,7 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 		// EOF cancels watch-wire on the node. Start and Wait own the child end.
 		cmd.Cancel = wr.Close
 		cmd.WaitDelay = time.Second
-		if models || engineFacts {
+		if engineQuery {
 			// Let the node reap its private engine/server before the transport
 			// kills it, including when cancellation arrives during startup.
 			cmd.WaitDelay = modelsCleanupTimeout
@@ -617,6 +633,9 @@ func (h endpoint) invokeWithDiagnostics(parent context.Context, per time.Duratio
 			return reply{b, code}, nil
 		}
 		if cause := parent.Err(); cause != nil {
+			if !diagnose && errors.Is(err, cause) {
+				return reply{}, fmt.Errorf("%w: %w", ctlExit(9), err)
+			}
 			return reply{}, errors.Join(ctlExit(9), cause)
 		}
 		if !replay || i == 3 || ctx.Err() != nil || h.SSH == "" {

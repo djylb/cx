@@ -246,8 +246,8 @@ func TestWindowsModelsGracefulExit(t *testing.T) {
 	}
 }
 
-func TestWindowsModelsControllerWaitDelay(t *testing.T) {
-	for _, args := range [][]string{{"models"}, {"forward", "fixture-target", "models"}} {
+func TestWindowsEngineQueryControllerWaitDelay(t *testing.T) {
+	for _, args := range [][]string{{"models"}, {"forward", "fixture-target", "models"}, {"account-limits"}, {"forward", "fixture-target", "account-limits"}} {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		h := endpoint{name: "local", State: t.TempDir()}
 		cmd, err := h.transportCommand(ctx, args, time.Second)

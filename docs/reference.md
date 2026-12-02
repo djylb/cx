@@ -36,13 +36,15 @@ Use `cx hosts [HOST]` or `cx node facts` for host facts. `engines.<name>` report
 
 ## Projects and multi-repository snapshots
 
-Put repositories that a job needs to mount together in the same project. `cx project init NAME --repo DIR [DIR ...]` writes their primary checkouts to `~/.config/cx/projects/NAME.toml`. Use `cx project show NAME` to inspect the configuration.
+Put repositories that a job needs to mount together in the same project. `cx project init NAME --repo DIR [DIR ...]` writes their primary checkouts to `~/.config/cx/projects/NAME.toml`. Use `cx project ls` or `cx project list` to list projects, and `cx project show NAME` to inspect the configuration.
 
 `cx run`, `cx agent`, and `cx snapshot` accept `--project NAME`. Without an explicit selection, cx uses `CX_PROJECT` or matches the source Git repository to a project. When the source belongs to a multi-repository project, cx snapshots all its members relative to their common parent. The source repository root becomes the job working directory, so sibling repositories are available at paths such as `../library`. With `workspace-write`, the job can edit every snapshot member. A source outside the selected project uses its ordinary snapshot layout. Go workspace discovery also runs and adds any additional repositories.
 
 For local inputs such as an ignored build configuration, add `include = [".cargo/config.toml"]` to the appropriate `[[repositories]]` entry. At initialization, repeat `--include REPO:PATH` for each path or glob. `REPO` can be a checkout path or a unique repository directory name. Quote globs to pass them to cx and use paths relative to the repository root with `/` separators. Each entry must match a file. cx reports missing entries and stops the snapshot. Matched files travel with the snapshot and are excluded from collected patches. Keep credentials out of `include`.
 
-Use `cx patch JOB` to inspect all changed repositories and `cx apply JOB` to apply their changes together. Add `--repo PATH` to select one repository. `PATH` is relative to the snapshot's common parent. Both commands start after the last applied turn for each repository in the job run. They use the dispatch snapshot when there is no apply record. Patch headers show each starting turn. Pass `--since-turn 1` for the cumulative patch. Run `cx ls` on the controller that ran `apply` to see the latest applied turn per repository.
+Before starting an agent, run `cx snapshot DIR --project NAME --json` and inspect `repositories`. Each row names the actual local worktree (`source`), the source HEAD captured at freeze time (`source_head`), and the snapshot commit (`frozen_oid`). `source_dirty` reflects the index and worktree when observed after freezing. `frozen_dirty` compares the captured files against their Git base with the source repository's Git rules. The frozen comparison includes all captured paths. The `include` list names files explicitly requested by the project. Submission's `--clean-base` check exempts these paths. A missing Git baseline gives null for these checks. `history` is `none`, `full`, or `limited`. A limited history lists its shallow boundary commits in `shallow`. Use the top-level `snapshot` ID with `cx run … --snapshot ID` to dispatch the inspected input. Omitting `--json` prints only the ID.
+
+Use `cx patch JOB` to inspect all changed repositories and `cx apply JOB` to apply their changes together. Select a member with the `# repo:` path printed by `cx patch JOB`. For example, `cx apply JOB /path/to/worktree --repo libs/core` applies the snapshot member `libs/core` to the local target worktree. Both commands start after the last applied turn for each repository in the job run. They use the dispatch snapshot when there is no apply record. Patch headers show each starting turn. Pass `--since-turn 1` for the cumulative patch. Run `cx ls` on the controller that ran `apply` to see the latest applied turn per repository.
 
 Run `cx rebase JOB TEXT` from the submitting controller to dispatch a follow-up against a fresh snapshot. For an active turn, cx queues the request until the turn is sealed and prints the controller log path. A new request for that turn replaces the pending request until cx claims a child job. After the claim, repeat the command with `--turn N` to retrieve the same child ID or retry a failed submission. The child receives the sealed report and patches under `$CX_CONTEXT/rebase/`.
 
@@ -51,6 +53,10 @@ Use `cx rebase JOB TEXT --host H [--profile P]` to continue on another host with
 Run `cx refresh JOB [DIR]` from the submitting controller to freeze a new baseline for a running snapshot job. `DIR` defaults to the original source directory. After the current turn seals, cx rebases the checkout before starting another turn. A conflict produces a `STATUS: QUESTION` result with the affected paths and leaves the merge state in the checkout. Use `cx say JOB TEXT` to give resolution instructions. If a follow-up was already queued, send it again after deciding how to resolve the conflict.
 
 `cx ls` shows the current snapshot ID and its activation time. Sealed results keep their original baselines. New results use the refreshed snapshot, and the applied-turn tracker starts empty for that baseline. Turn numbers continue to increase.
+
+If a refresh fails before installing the new snapshot, its question identifies the active and requested snapshot IDs. Subsequent turns can inspect or repair the active checkout. Their input, progress log, and report identify both snapshots until a refresh succeeds. Retry `cx refresh JOB [DIR]` before using that job to verify the requested snapshot.
+
+`cx status` and live `cx show` label `changed_files` with `changed_files_source: "engine_events"`. This counts files reported by the engine, so shell edits can leave the number at zero. After a snapshot turn seals, `cx show JOB --turn N` uses `sealed_patch` for its count, including an empty patch. Use `cx patch JOB --turn N` to inspect the changes.
 
 
 ### Module configuration
@@ -134,13 +140,19 @@ The default state root is `~/.local/share/cx/state` on Unix and `%LOCALAPPDATA%\
 
 cx shares Cargo build output at `cache/cargo-target/PROJECT/REPO` for jobs in the same project and source repository, and uses a job's own target directory when it supplies `--env CARGO_TARGET_DIR=PATH`.
 
-cx provides shared, writable defaults for `GOCACHE`, `GOMODCACHE`, `GOPATH`, `STATICCHECK_CACHE`, and `GOLANGCI_LINT_CACHE` under `cache/packages/`. Use `--env KEY=PATH` to select a different directory for a job. cx checks the cache budget and free-space threshold while jobs run and reclaims unused entries in least-recently-used order. Look for `cache_warning` in `cx hosts` and `cx ls --json` when leased caches alone exceeded the budget at the last scan.
+cx provides shared, writable defaults for `GOCACHE`, `GOMODCACHE`, `GOPATH`, `STATICCHECK_CACHE`, and `GOLANGCI_LINT_CACHE` under `cache/packages/`. Use `--env KEY=PATH` to select a different directory for a job. cx checks the cache budget and free-space threshold while jobs run and reclaims unused entries in least-recently-used order. Look for `cache_warning` in `cx hosts` and `cx ls --json` when pinned caches exceeded the budget. Read the saved scan with `cx host HOST --cache`. Its `status`, `started`, and `finished` describe the latest scan attempt. `measurement.as_of` dates the most recent complete measurement. Older stamps may supply only `pinned_bytes`. Category sizes describe registered cache entries before reclamation. When maintenance examined pins, the report shows protected paths and sizes, active run records and their reasons, or a held lease with an unknown owner. The detailed lists retain up to 128 runs and the 128 largest observed pinned entries, with omitted counts and full totals. `cx ls --brief` prints a cache warning once per affected host on stderr and keeps queue reasons in the job rows.
 
 Use cx to query and manage state. For direct access on an execution host, use `cx node status --job PROJECT/JOB`, `cx node list`, or `cx node wait --job PROJECT/JOB --timeout 20s`. Node `list` and `wait --any` accept project and session filters. Run `cx result JOB` on the controller to collect the sealed turn and preview its report. Use `--path` to print the absolute path to the local report, `--json` for metadata and artifact paths, or `--log` to stream the log. Use `--wait` to wait for the selected turn to seal. The overall result deadline defaults to `CXRUN_MONITOR_TIMEOUT` or 24 hours. Each collected turn is also subject to `CX_COLLECT_LIMIT` (30 minutes by default). `--timeout DURATION` sets the overall deadline and overrides the per-turn collection limit. Result node calls use a progress-based idle timeout (`CX_TRANSFER_IDLE` in seconds, default 120). Observation deadlines exit 124, and collection failures, including download deadlines, exit 44. `--path` can reuse either cached archive and fetches the standard archive on a cache miss.
 
+## Close a job
+
+`cx close JOB` waits for terminal state and reclaims job-owned processes, temporary files, and any unused private checkout. If the command reports that the runner claimed the close request, the runner recorded its intent to shut down and the job can still be active. If it reports that the job reached terminal state but cleanup is incomplete, the terminal status is already saved. The runner can still hold `owner.lock` while releasing resources or running host cache maintenance.
+
+After an incomplete or unconfirmed close, check `cx status JOB`. If the same job is still terminal, retry `cx close JOB` to finish cleanup. For a pending request on an active job, reuse its `--cmd-id` and target turn to retry the same request. A close request withdrawn after a turn change requires a fresh decision about closing the current turn.
+
 ## List jobs
 
-`cx ls` shows job status for the current session. Use `--all` for all sessions or `--session ID` to select one. `cx ls --active --brief` lists running, queued, submitting, and waiting jobs across all configured hosts and sessions. Add `--json` for the same selection in JSON. When a host is unreachable, cx uses its last successful listing from the controller cache and shows the snapshot time. With `--json`, cached job rows include `host`, `stale: true`, and `as_of` in UTC. A one-shot listing exits with code 1 if any host query fails, even when cached rows are available.
+`cx ls` shows job status for the current session. Use `--all` for all sessions or `--session ID` to select one. `cx ls --active --brief` lists running, queued, submitting, and waiting jobs across all configured hosts and sessions. Repeat `--host HOST` to select the execution hosts, including with `--usage`. Add `--json` for the same selection in JSON. When a host is unreachable, cx uses its last successful listing from the controller cache and shows the snapshot time. With `--json`, cached job rows include `host`, `stale: true`, and `as_of` in UTC. A one-shot listing exits with code 1 if any host query fails, even when cached rows are available.
 
 `cx ls --json` and `cx status JOB` show the job's configured `model` and `effort` when set.
 
@@ -150,7 +162,7 @@ Use `cx ls --usage` for top token consumers by project, job and role. The defaul
 
 The full `ls` table, usage view and sealed results show cached input, fresh input, and output tokens when reported by the engine. Fresh input is input minus cache hits. Listing JSON uses `cached_tokens`, `fresh_input_tokens`, `output_tokens` and `tokens` (total). Results bind a measurement to the engine turn and keep the latest known cumulative job counters separately. A null value identifies an unavailable measurement. Usage rankings show the number of known samples for each metric.
 
-At turn completion, a job with context usage at or above the configured threshold records a `context_warning` in its result and its outbox to `parent`. In order, it suggests continuing, compacting in place and continuing in the same job (recommended), or writing a handoff summary and starting a new job only when the task changes. The default is 60%, and `run`, `submit` and `agent --context-warn N` select a per-job threshold. Set it to 0 to disable the advisory. Context percentages are available when the engine reports both current use and its context window.
+At turn completion, a job with context usage at or above the configured threshold records a `context_warning` in its result and its outbox to `parent`. In order, it suggests continuing, compacting in place and continuing in the same job (recommended), or writing a handoff summary and starting a new job only when the task changes. The default is 60%, and `run`, `submit` and `agent --context-warn N` select a per-job threshold. Set it to 0 to disable the advisory. Context percentages are available when the engine reports both current use and its context window. For manual Codex compaction, `cx compact JOB` returns an `accepted` receipt when the engine accepts the request. `cx say JOB TEXT` during compaction queues the message for a regular turn. `cx tail JOB` shows `compact/completed` with the operation ID, turn ID and outcome when the runner observes the compaction turn end. A standalone compaction leaves the job’s last work result and acceptance checks at the preceding work turn.
 
 Set controller defaults in `$XDG_CONFIG_HOME/cx/usage.toml`. The default location is `~/.config/cx/usage.toml`.
 
@@ -199,6 +211,8 @@ For an idle or ended job, use `cx resume JOB` with one or more of these options.
 | `--profile NAME` | Require the job's recorded execution profile. |
 
 ### Model discovery and submission checks
+
+`cx limits HOST [--profile NAME]` asks the selected Codex account for its rate limits before any job exists. A bare configured host name selects the host. Use `PROJECT/TAG` or `HOST:PROJECT/TAG` to query a job whose tag matches a host name. `cx ls --usage` reports token consumption for jobs in the selected scope.
 
 `cx models HOST [--engine E] [--profile P] [--sandbox S] [--json]` forwards to `cx node models` using the same transport as `cx hosts`. It does not create a job. The selected execution profile defaults to the host's default; sandbox defaults to `workspace-write`. Codex uses a bounded, short-lived app-server and requests hidden models too. OpenCode uses one password-protected, private `serve --stdio` process. Queries close stdin, allow a bounded graceful shutdown, then reap the process tree if needed. Filtered stderr tails accompany failures. Cached model and effort mismatches generate submission notices.
 
@@ -257,11 +271,19 @@ Job events include these fields.
 | Field | Meaning |
 | --- | --- |
 | `turn` | Number of the completed turn associated with this event, or `0` when the event has no completed turn. |
-| `next` | Suggested command such as `cx result worker:alpha/check --turn 2`, or an empty string when the event has no result. |
+| `next` | Suggested command such as `cx result worker:alpha/check --turn 2`. An empty string means the event has no result command. |
 | `rate_limited` | Boolean set when a usage or rate limit ended the selected turn. The existing outcome and exit code still describe the turn result. |
 | `reset_at` | Blocking quota window reset recorded when the turn completed, in Unix seconds, or `null` when unknown or inapplicable. |
+| `generation`, `restarts` | Generation and restart count of a terminal event's snapshot, when recorded. The event's `status`, `completed_turns`, and `code` describe that snapshot. |
+| `current` | The node's later `status`, `generation`, `restarts`, and `completed_turns` if it observed a newer generation or restart while preparing the terminal event. |
+| `interrupted_turn` | Work turn left incomplete at the terminal snapshot. A later runner may recover it from the saved thread. |
+| `recoverable_turn` | Turn whose sealed result manifest and report the node verified. It can be the last completed turn or an interrupted turn recovered by a newer runner. |
+| `report_turn` | Turn with a published report that still needs to be sealed during collection. Collection can fail if the worktree or other artifacts are unavailable. |
+| `status_command` | Status command for a terminal event. Run it before deciding whether to resume. The job can advance after the node sends the event, including when `current` is absent. |
 
-When a host disconnects, cx reports the outage on stderr and backs off independently while it watches the other hosts. A previously initialized host resumes from its saved position when it reconnects. The command exits 124 when its deadline expires without an event, with a stderr message if every selected host is unavailable. `--chat CHANNEL` includes channel messages for the selected projects (or the current project when no project is specified).
+For a terminal event, `next` selects `recoverable_turn` first and offers an attempt to collect `report_turn` when only the report is available. The command uses `--refresh` to resolve the job address on the host when it runs, so a replacement under the same name can change which job is selected.
+
+When a poll fails, cx reports the host, elapsed attempt time, and available transport diagnostics on stderr. It retries independently while watching the other hosts and prints one recovery line with the elapsed outage time when polling succeeds. A previously initialized host resumes from its saved position when it reconnects. The command exits 124 when its deadline expires without an event, with a stderr message if every selected host is unavailable. `--chat CHANNEL` includes channel messages for the selected projects (or the current project when no project is specified).
 
 ## Environment variables
 

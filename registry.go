@@ -365,20 +365,23 @@ func listJobs(ctx context.Context, root, project, session string, briefOnly bool
 func briefStatus(ctx context.Context, dir string, s status, now int64) any {
 	rate := s.rateLimitView(now)
 	return struct {
-		LastEvent time.Time     `json:"last_event_time"`
-		RateLimit rateLimitView `json:"rate_limit"`
-		Project   string        `json:"project"`
-		Job       string        `json:"job"`
-		Session   string        `json:"session"`
-		Profile   string        `json:"profile,omitempty"`
-		State     string        `json:"status"`
-		Phase     string        `json:"phase"`
-		Turn      string        `json:"turn_id"`
+		LastEvent          time.Time     `json:"last_event_time"`
+		RateLimit          rateLimitView `json:"rate_limit"`
+		Project            string        `json:"project"`
+		Job                string        `json:"job"`
+		Session            string        `json:"session"`
+		Profile            string        `json:"profile,omitempty"`
+		State              string        `json:"status"`
+		QueueReason        string        `json:"queue_reason,omitempty"`
+		Phase              string        `json:"phase"`
+		ChangedFilesSource string        `json:"changed_files_source"`
+		Turn               string        `json:"turn_id"`
 		turnSummary
 		Finished int64 `json:"completed_turns"`
 	}{
 		Project: s.Project, Job: s.Job, Session: s.Session, Profile: s.Profile, State: s.State, Phase: s.phase(ctx, dir, rate.RateLimited),
 		Turn: s.Turn, Finished: s.Finished, LastEvent: s.LastEvent,
+		QueueReason: s.QueueReason, ChangedFilesSource: engineFileCountSource,
 		turnSummary: s.turnSummary, RateLimit: rate,
 	}
 }

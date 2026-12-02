@@ -147,26 +147,49 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 			return err
 		}
 	}
-	if op == "ls" && o.changeset != "" {
-		return displayChangeset(ctx, hs, o)
-	}
-	names := hs.names()
-	if o.active {
-		names = slices.Sorted(maps.Keys(hs))
+	names, selectionErr := hs.selectedNames(o.hosts)
+	if selectionErr != nil {
+		return selectionErr
 	}
 	filter := ""
 	if op == "doctor" && len(o.pos) > 0 {
 		names = o.pos
 	} else if op == "ls" && len(o.pos) == 1 {
-		host, id, err := resolveJob(ctx, o.pos[0])
+		host, id, err := splitJobAddress(ctx, o.pos[0])
 		if err != nil {
 			return err
 		}
-		names = []string{host}
+		if host == "" && len(o.hosts) == 0 && o.changeset == "" {
+			host, err = lookupRoute(ctx, id)
+			if err != nil {
+				return err
+			}
+		}
+		if host != "" {
+			if len(o.hosts) > 0 && !slices.Contains(o.hosts, host) {
+				return fmt.Errorf("job host %q is outside the --host selection", host)
+			}
+			names = []string{host}
+		}
 		filter = id
-		o.project, _, _ = strings.Cut(id, "/")
+		o.project = applyLogProject(id)
 	} else if len(o.pos) > 0 {
 		return errors.New("unexpected arguments")
+	}
+	// Applied rows can outlive their configured host. Keep them visible unless
+	// the caller supplied a host filter or a qualified job address.
+	if o.changeset != "" {
+		return displayChangeset(ctx, hs, o, names, filter)
+	}
+	if len(names) == 0 {
+		if o.active {
+			names = slices.Sorted(maps.Keys(hs))
+		} else {
+			names, selectionErr = hs.selectedNames(hs.names())
+			if selectionErr != nil {
+				return selectionErr
+			}
+		}
 	}
 	chatProject := o.project
 	if op == "overview" && chatProject == "" {
@@ -177,6 +200,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 		}
 	}
 	prev := map[string]string{}
+	reportedCacheWarning := map[string]bool{}
 	header := true
 	for ctx.Err() == nil {
 		ch := make(chan hostReply, len(names))
@@ -322,6 +346,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 			if e != nil {
 				return e
 			}
+			var hostWarning string
 			for _, row := range rows {
 				id := listingJobID(row)
 				if (o.active && !activeListState(row["status"])) || filter != "" && id != filter || !matchesModuleListing(row, o) {
@@ -360,6 +385,12 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				delete(row, "role")
 				priv := row["privileged"]
 				delete(row, "privileged")
+				if o.brief && !o.json {
+					if warning, ok := row["cache_warning"].(string); ok {
+						hostWarning = warning
+						delete(row, "cache_warning")
+					}
+				}
 				if o.watch {
 					fp, _ := json.Marshal([]any{row, role, priv, runID})
 					current[key] = string(fp)
@@ -374,6 +405,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					}
 				} else {
 					state := fmt.Sprint(row["status"])
+					if reason, ok := row["queue_reason"].(string); state == "queued" && ok && reason != "" {
+						state += " (" + reason + ")"
+					}
 					if row["cache_warning"] != nil {
 						state += " (pinned cache over budget)"
 					}
@@ -389,6 +423,10 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					renderLSRow(&output, &header, o.brief, id, name, role, state, row)
 				}
 			}
+			if hostWarning != "" && !reportedCacheWarning[name] {
+				diagnosticf("cx ls: %s: %s. See cx host %s --cache\n", name, hostWarning, name)
+			}
+			reportedCacheWarning[name] = hostWarning != ""
 		}
 		if board != nil {
 			if err := board.write(&output, o.json); err != nil {
@@ -497,7 +535,7 @@ func renderLSRow(output *bytes.Buffer, header *bool, brief bool, id, name string
 		{appliedTurnColumn(row), appliedTurnHeading, true},
 		{baselineColumn(row), "BASELINE", true},
 		{row["plan_step"], "PLAN", true},
-		{row["changed_files"], "FILES", false},
+		{row["changed_files"], "OBSERVED FILES", false},
 		{failure, "FAILED COMMAND", false},
 		{rate, "RATE LIMIT", true},
 		{row["cached_tokens"], "CACHED", false},

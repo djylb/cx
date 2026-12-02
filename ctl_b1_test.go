@@ -473,7 +473,7 @@ IFS= read -r finish || exit 2
 			}
 			err = <-done
 			if scenario == "silence" {
-				if !errors.Is(err, errWireSilence) {
+				if !errors.Is(err, errWireSilence) || !strings.Contains(err.Error(), "waiting for node response") {
 					t.Fatal(err)
 				}
 			} else if err != nil {
@@ -488,6 +488,37 @@ IFS= read -r finish || exit 2
 		if unsupportedDiagnostic(tc.platform, tc.diag) != tc.fallback {
 			t.Fatal(tc)
 		}
+	}
+}
+
+func TestWaitRPCDeadlineAfterRelayHandshake(t *testing.T) {
+	f := newControllerFixture(t)
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The upstream link is healthy. EOF on watch-wire stdin cancels the relay
+	// before the downstream node has acknowledged the call.
+	script := "#!/bin/sh\nprintf 'cx-wire: hop-ready\\n' >&2\ncat >/dev/null\n"
+	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	start := time.Now()
+	clock := timeshim.NewFake(start)
+	ctx, stop := timeshim.WithTimeout(clockContext(ctx, clock), clock, time.Second)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		_, err := waitRPC(ctx, endpoint{SSH: "fixture", CX: f.cx}, time.Second, "wait-poll", waitPollRequest{})
+		done <- err
+	}()
+	if err := clock.WaitDeadline(ctx, start.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// The request deadline fires while the relay's three-second wire timer is armed.
+	clock.Advance(time.Second)
+	err := <-done
+	if err == nil || !strings.Contains(err.Error(), "relay ready, waiting for node") {
+		t.Fatalf("lost the transport phase: %v", err)
 	}
 }
 

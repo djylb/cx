@@ -30,9 +30,12 @@ func TestB3ControllerContract(t *testing.T) {
 		t.Fatal(string(got))
 	}
 	invoke(2, "project", "init", "demo", "--repo", repo)
-	if got := invoke(0, "project", "ls"); string(got) != "demo\n" {
-		t.Fatal(string(got))
+	for _, action := range []string{"ls", "list"} {
+		if got := invoke(0, "project", action); string(got) != "demo\n" {
+			t.Fatal(string(got))
+		}
 	}
+	invoke(2, "project", "list", "unexpected")
 	var def fields
 	if err := json.Unmarshal(invoke(0, "project", "show", "demo"), &def); err != nil || def["default_host"] != "local" {
 		t.Fatalf("project definition: %v (%v)", def, err)
@@ -82,6 +85,8 @@ func TestProjectSnapshotCLI(t *testing.T) {
 	t.Setenv("CX_DEFAULT_HOST", "local")
 	t.Setenv("GOWORK", "off")
 	src, dep := filepath.Join(f.home, "worker"), filepath.Join(f.home, "dependency")
+	snapWriteTest(t, filepath.Join(dep, ".gitattributes"), "*.cmd text eol=crlf\n")
+	snapWriteTest(t, filepath.Join(dep, "wrapper.cmd"), "base\r\n")
 	for _, repo := range []string{src, dep} {
 		snapWriteTest(t, filepath.Join(repo, "content"), "base\n")
 		snapWriteTest(t, filepath.Join(repo, ".gitignore"), ".cargo/\n")
@@ -143,6 +148,28 @@ func TestProjectSnapshotCLI(t *testing.T) {
 		!reflect.DeepEqual(m.Repositories[1].Include, []string{".cargo/config.toml"}) {
 		t.Fatalf("unexpected project snapshot: %+v", m)
 	}
+	if status := cliOutput(t, 0, nil, "git", "-C", dep, "status", "--porcelain", "--", "wrapper.cmd"); len(status) != 0 {
+		t.Fatalf("CRLF fixture is dirty: %s", status)
+	}
+	depRepo := m.Repositories[0]
+	bare := depRepo.bare(os.Getenv("CX_SNAPSHOT_STORE"))
+	for oid, want := range map[string]string{depRepo.Base: "base\n", depRepo.OID: "base\r\n"} {
+		if got := string(cliOutput(t, 0, nil, "git", "-C", bare, "cat-file", "blob", oid+":wrapper.cmd")); got != want {
+			t.Fatalf("wrapper.cmd = %q, want %q", got, want)
+		}
+	}
+	snapWriteTest(t, filepath.Join(dep, "wrapper.cmd"), "changed\r\n")
+	modified := freeze("--project", "demo")
+	checkRejected := func(id SnapshotID, reason string) {
+		t.Helper()
+		_, msg := cliStreams(t, 2, nil, f.cx, "run", "local", input, "reject", "--project", "demo", "--clean-base", "--snapshot", string(id), "--cmd", "--", "git", "--version")
+		if !strings.Contains(msg, reason) || !strings.Contains(msg, "wrapper.cmd") || !strings.Contains(msg, "dependency") {
+			t.Fatalf("expected path and %s diagnostic: %s", reason, msg)
+		}
+	}
+	checkRejected(explicit, "Git status")
+	cliOutput(t, 0, nil, "git", "-C", dep, "restore", "--", "wrapper.cmd")
+	checkRejected(modified, "frozen snapshot")
 	cliOutput(t, 0, nil, f.cx, "project", "init", "other", "--repo", dep)
 	single, e := loadSnapshot(freeze("--project", "other"))
 	if e != nil || single.Main != "worker/subdir" || len(single.Repositories) != 1 || len(single.Repositories[0].Include) != 0 {
@@ -173,6 +200,18 @@ echo dependency-edit > ../dependency/content`
 			t.Fatalf("%s = %q (%v), want %q", path, b, e, want)
 		}
 	}
+	for _, args := range [][]string{
+		{"patch", job, "--full", "--repo", src},
+		{"apply", job, src, "--repo", src},
+		{"apply", job, src},
+	} {
+		_, diagnostic := cliStreams(t, 2, nil, f.cx, args...)
+		if !strings.Contains(diagnostic, "--repo") || !strings.Contains(diagnostic, `"worker"`) || !strings.Contains(diagnostic, `"dependency"`) {
+			t.Fatalf("missing snapshot paths for %v: %s", args, diagnostic)
+		}
+	}
+	assertFile(filepath.Join(src, "content"), "base\n")
+	assertFile(filepath.Join(dep, "content"), "base\n")
 	cliOutput(t, 0, nil, f.cx, "apply", job, "--repo", "dependency")
 	assertFile(filepath.Join(src, "content"), "base\n")
 	assertFile(filepath.Join(dep, "content"), "dependency-edit\n")
@@ -186,6 +225,16 @@ echo dependency-edit > ../dependency/content`
 	assertFile(filepath.Join(dep, "content"), "dependency-edit\n")
 	assertFile(filepath.Join(src, ".cargo", "config.toml"), "explicit\n")
 	assertFile(filepath.Join(dep, "input.local"), "local\n")
+	// The source path may belong to a retired worktree. Applying to an
+	// explicitly named target only needs the sealed snapshot and that target.
+	if err := os.Rename(input, input+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	cliOutput(t, 0, nil, f.cx, "apply", job, linked, "--repo", "dependency", "--turn", "1")
+	assertFile(filepath.Join(linked, "content"), "dependency-edit\n")
+	if err := os.Rename(input+"-moved", input); err != nil {
+		t.Fatal(err)
+	}
 	cliOutput(t, 0, nil, f.cx, "close", job)
 	cliOutput(t, 0, nil, f.cx, "clean", job)
 

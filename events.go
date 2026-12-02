@@ -331,6 +331,10 @@ type pendingTurnFailure struct {
 
 func (r *runner) flushTurnFailure() error {
 	if f := r.turnFailure; f != nil {
+		if slices.Contains(r.s.CompactTurns, f.id) {
+			r.turnFailure = nil
+			return r.finishCompaction(f.id, "failed")
+		}
 		return r.finish(turn{ID: f.id, Error: f.failure})
 	}
 	return nil
@@ -353,6 +357,8 @@ type turnSummary struct {
 	PlanStep      string         `json:"plan_step"`
 	ChangedFiles  int            `json:"changed_files"`
 }
+
+const engineFileCountSource = "engine_events"
 
 func brief(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
@@ -446,6 +452,16 @@ func (r *runner) finishTurn(t turn, live bool) error {
 		}
 		report = r.describeFailure(t.Error) + report
 	}
+	if !strings.HasPrefix(t.ID, refreshRequestPrefix) {
+		if note := r.outstandingRefreshNote(); note != "" {
+			first, rest, _ := strings.Cut(report, "\n")
+			if reportStatus(first) != "" {
+				report = first + "\n\n" + note + "\n\n" + rest
+			} else {
+				report = note + "\n\n" + report
+			}
+		}
+	}
 	var usage *usageSummary
 	if live && r.usageTurn == t.ID && r.usageGeneration == r.s.Generation {
 		usage = readUsage(r.s.Usage)
@@ -535,8 +551,14 @@ func (r *runner) notify(m message) error {
 	if e.ThreadID != "" && e.ThreadID != r.s.Thread {
 		return nil
 	}
+	if e.ThreadID == r.s.Thread {
+		if handled, err := r.compactionEvent(m.Method, e); handled {
+			return err
+		}
+	}
 	if e.TurnID != "" && r.s.Turn != "" && e.TurnID != r.s.Turn {
-		if m.Method != "error" || r.active() || r.slot == nil {
+		canReportError := m.Method == "error" && (slices.Contains(r.s.CompactTurns, e.TurnID) || !r.active() && r.slot != nil)
+		if !canReportError {
 			return nil
 		}
 	}
@@ -553,7 +575,13 @@ func (r *runner) notify(m message) error {
 		}
 		return r.begin(e.Turn.ID)
 	case "turn/completed":
-		return r.finishTurn(e.Turn, r.startingTurn || r.liveTurn == e.Turn.ID)
+		if err := r.finishTurn(e.Turn, r.startingTurn || r.liveTurn == e.Turn.ID); err != nil {
+			return err
+		}
+		if c := r.compaction; c != nil && c.op == "" && e.ThreadID == r.s.Thread && c.turn == e.Turn.ID {
+			r.compaction = nil
+			r.idleSince = timeshim.Or(r.clock).Now()
+		}
 	case "thread/tokenUsage/updated":
 		if e.TurnID != "" {
 			sameTurn := r.usageTurn == e.TurnID && r.usageGeneration == r.s.Generation
@@ -816,22 +844,25 @@ func (r *runner) connectThread() error {
 		return fmt.Errorf("%s returned inconsistent thread id", method)
 	}
 	r.s.Thread = th.ID
-	if err := r.save(); err != nil {
+	if err = r.save(); err != nil {
 		return err
 	}
-	if err := r.writeProgress(method, th.ID); err != nil {
+	if err = r.writeProgress(method, th.ID); err != nil {
 		return err
-	}
-	if (previous != "" || method == "thread/fork") && th.HistoryMode == "paginated" {
-		var page struct{ Data []turn }
-		if err := r.call("thread/turns/list", fields{"threadId": th.ID, "sortDirection": "desc", "limit": 1, "itemsView": "full"}, &page); err != nil {
-			return err
-		}
-		th.Turns = page.Data
 	}
 	var latest turn
-	if len(th.Turns) > 0 {
-		latest = th.Turns[len(th.Turns)-1]
+	if (previous != "" || method == "thread/fork") && th.HistoryMode == "paginated" {
+		latest, err = r.latestWorkTurn()
+		if err != nil {
+			return err
+		}
+	} else {
+		for i := len(th.Turns) - 1; i >= 0; i-- {
+			if !slices.Contains(r.s.CompactTurns, th.Turns[i].ID) {
+				latest = th.Turns[i]
+				break
+			}
+		}
 	}
 	// The engine's history omits the node-generated refresh question.
 	if strings.HasPrefix(r.s.LastCompleted, "refresh-") && (latest.Status != "inProgress" || th.Status.Type != "active") {
@@ -954,8 +985,18 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 	if !steer && r.closeRequest != 0 {
 		return errQueuedClose
 	}
-	if !steer && r.refreshModuleNote != "" {
-		part := fields{"type": "text", "text": r.contextPaths(r.refreshModuleNote)}
+	var note string
+	if !steer {
+		note = r.outstandingRefreshNote()
+		if note != "" {
+			if err = r.writeProgress("refresh/baseline", note); err != nil {
+				return err
+			}
+		}
+		note = strings.TrimSpace(note + "\n\n" + r.contextPaths(r.refreshModuleNote))
+	}
+	if note != "" {
+		part := fields{"type": "text", "text": note}
 		switch items := input.(type) {
 		case []fields:
 			input = append([]fields{part}, items...)

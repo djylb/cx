@@ -309,6 +309,14 @@ for line in sys.stdin:
             sys.exit(3)
         result = {} if mode == "account-unknown" else {"requiresOpenaiAuth": mode != "account-free"}
         emit({"id": message["id"], "result": result})
+    elif method == "account/rateLimits/read":
+        assert message["params"] == {}
+        if mode == "limits-error":
+            emit({"id": message["id"], "error": {"code": -32600, "message": "account unavailable " + os.environ["FIXTURE_TOKEN"]}})
+        else:
+            home = os.path.basename(os.environ["CODEX_HOME"])
+            result = {"rateLimits": {"primary": {"usedPercent": 12}, "secondary": None, "limitId": home}}
+            emit({"id": message["id"], "result": result})
     elif method is None:
         assert message["id"] == "interactive" and "error" in message
     else:
@@ -503,6 +511,79 @@ func TestModelsCLIHostRouting(t *testing.T) {
 	out = cliOutput(t, 0, nil, f.cx, "models", "--help")
 	if bytes.Contains(out, []byte("JOB")) || bytes.Contains(out, []byte("default codex")) || !bytes.Contains(out, []byte("HOST")) {
 		t.Fatalf("old help: %s", out)
+	}
+}
+
+func TestHostAccountLimitsCLI(t *testing.T) {
+	f, record := modelFixtures(t)
+	root := os.Getenv("CXRUN_STATE")
+	writeCredentialFixture(t, filepath.Join(root, "host.json"), `{
+		"default_profile":"first",
+		"profiles":{"first":{"engine_homes":{"codex":"first-home"}},
+			"second":{"engine_homes":{"codex":"second-home"},"env_file":"second.env"}}
+	}`, 0600)
+	const token = "fixture-account-secret"
+	writeCredentialFixture(t, filepath.Join(root, "second.env"), "CODEX_HOME=overridden\nFIXTURE_TOKEN="+token+"\n", 0600)
+	for _, profile := range []string{"first", "second"} {
+		args := []string{"limits", "local"}
+		if profile == "second" {
+			args = append(args, "--profile", profile)
+		}
+		out := cliOutput(t, 0, nil, f.cx, args...)
+		var result hostLimits
+		if err := json.Unmarshal(out, &result); err != nil || result.Host != "local" || result.Profile != profile ||
+			!bytes.Contains(result.Result["rateLimits"], []byte(`"limitId":"`+profile+`-home"`)) ||
+			!bytes.Contains(result.Result["rateLimits"], []byte(`"secondary":null`)) {
+			t.Fatalf("wrong account limits for %s: %s (%v)", profile, out, err)
+		}
+		assertModelProcessesReaped(t, record, "codex")
+	}
+	t.Setenv("CX_MODELS_MODE", "limits-error")
+	out, diag := cliStreams(t, 1, nil, f.cx, "limits", "local", "--profile", "second")
+	if len(out) != 0 || strings.Contains(diag, token) || !strings.Contains(diag, "account unavailable "+hiddenValue) {
+		t.Fatalf("unexpected account failure: %q %q", out, diag)
+	}
+	assertModelProcessesReaped(t, record, "codex")
+	_, diag = cliStreams(t, 1, nil, f.cx, "limits", "local", "--profile", "missing")
+	if !strings.Contains(diag, "unknown profile") {
+		t.Fatalf("unexpected profile diagnostic: %q", diag)
+	}
+	cliOutput(t, 2, nil, f.cx, "limits", "local", "--op-id", "job-only")
+	_, diag = cliStreams(t, 2, nil, f.cx, "limits", "local:p/local", "--profile", "first")
+	if !strings.Contains(diag, "--profile requires a configured HOST") {
+		t.Fatalf("qualified job was treated as a host: %s", diag)
+	}
+	if err := scanJobs(t.Context(), root, "", "", func(s status) (bool, error) {
+		return true, fmt.Errorf("unexpected job %s/%s", s.Project, s.Job)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLimitsJobRPCAndHelp(t *testing.T) {
+	f := newControllerFixture(t)
+	h := newRuns(t, "silent")
+	const job = "p/work"
+	h.start(job)
+	h.await(job, func(s status) bool { return s.Turn == "first" })
+	params := filepath.Join(f.home, "params.json")
+	writeCredentialFixture(t, params, `{"meter":"fixture"}`, 0600)
+	for _, address := range []string{"work", "local:p/work"} {
+		out := cliOutput(t, 0, nil, f.cx, "limits", address, "--op-id", "read-meter", "--params", "@"+params)
+		var r rpcReceipt
+		if err := json.Unmarshal(out, &r); err != nil || r.Op != "read-meter" ||
+			!bytes.Contains(r.Result, []byte(`"meter":"fixture"`)) {
+			t.Fatalf("job RPC or receipt changed: %s (%v)", out, err)
+		}
+	}
+	if err := h.ctl("close", job); err != nil {
+		t.Fatal(err)
+	}
+	help := string(cliOutput(t, 0, nil, f.cx, "limits", "--help"))
+	for _, flag := range []string{"HOST", "JOB", "-profile", "-op-id", "-params"} {
+		if !strings.Contains(help, flag) {
+			t.Fatalf("help missing %s: %s", flag, help)
+		}
 	}
 }
 

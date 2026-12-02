@@ -27,7 +27,7 @@ func isTerminal(state string) bool {
 // is in progress): 1 steer, 2 interrupt + new turn, 3 kill the app-server tree, resume the thread + new turn,
 // 4 stop with status stalled. Progress after an action resets the count. Every step is logged and in the state log.
 func (r *runner) watchdog() error {
-	if r.c.Stall <= 0 || !r.active() || len(r.s.Approvals) > 0 {
+	if r.c.Stall <= 0 || !r.active() || len(r.s.Approvals) > 0 || r.compaction != nil {
 		return nil
 	}
 	limit := r.c.Stall

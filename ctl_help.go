@@ -22,7 +22,7 @@ const projectInitUsage = "NAME --repo DIR [DIR ...] [--include REPO:PATH ...] [-
 var ctlCommands = map[string]ctlCommand{
 	"adopt":        {"JOB [--session NAME]", "Move an existing job into a session.", "session"},
 	"agent":        {"[--host HOST] [--dir DIR] TEXT|@FILE|-\n  cx agent --continue JOB TEXT|@FILE|-", "Submit or continue an agent and read its report.", submitFlags + " dir host tag continue full"},
-	"apply":        {"JOB [DIR]", "Check and apply a collected patch.", "turn since-turn allow-conflicts repo max-bytes"},
+	"apply":        {"JOB [DIR]", "Apply selected snapshot patches to their source worktrees, or one repository to target DIR.", "turn since-turn allow-conflicts repo max-bytes"},
 	"approve":      {"JOB", "Approve a pending request.", ""},
 	"chat":         {"post|read|wait|forward ...", "Post, read, wait for, or forward project messages.", ""},
 	"chat-forward": {"JOB SEQ CHANNEL", "Forward an outbox message to a channel.", "max-bytes"},
@@ -31,7 +31,7 @@ var ctlCommands = map[string]ctlCommand{
 	"chat-wait":    {"CHANNEL", "Wait for matching channel messages.", "since cursor timeout mention max-bytes"},
 	"clean":        {"JOB", "Remove a terminal job's private state.", ""},
 	"close":        {"JOB", "Close a job and release its private checkout when unused.", ""},
-	"compact":      {"JOB", "Compact the agent thread.", ""},
+	"compact":      {"JOB", "Request thread compaction. The receipt reports acceptance. Follow the result with cx tail JOB.", ""},
 	"deny":         {"JOB", "Deny a pending request.", ""},
 	"diff":         {"JOB", "Read recorded diff events.", ""},
 	"doctor":       {"[HOST ...]", "Check execution hosts.", "json"},
@@ -40,13 +40,13 @@ var ctlCommands = map[string]ctlCommand{
 	"fork":         {"JOB --job CHILD [--through TURN] [--profile NAME]", "Fork an agent thread on its current host.", "job through profile module-override " + submissionSessionFlags},
 	"gate":         {"DIR [GATE-ARGS ...]", "Run the source directory's scripts/gate.sh.", ""},
 	"history":      {"JOB [read|turns|items]", "Read agent thread history.", ""},
-	"host":         {"HOST", "Read or update node configuration.", "set"},
+	"host":         {"HOST", "Inspect the last cache scan or read and update node configuration.", "set cache"},
 	"hosts":        {"[HOST]", "Print current execution host facts.", ""},
 	"context":      {"push HOST", "Copy this controller's context layers to HOST for a manager running there.", ""},
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
 	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue and the load check.", ""},
-	"limits":       {"JOB", "Read the engine account's rate limits.", ""},
-	"ls":           {"[JOB]", "List jobs.", "active brief json watch interval project session role module changeset usage usage-top usage-turns usage-context all max-bytes"},
+	"limits":       {"HOST [--profile NAME]\n  cx limits JOB [options]", "Read the Codex account's rate limits.", "profile"},
+	"ls":           {"[JOB]", "List jobs.", "active brief json watch interval host project session role module changeset usage usage-top usage-turns usage-context all max-bytes"},
 	"mcp":          {"JOB list|reload|login|resource|call", "Call an engine MCP operation.", ""},
 	"mirror":       {"[DIR | --project PROJECT]", "Publish a source baseline.", "project"},
 	"models":       {"HOST [--engine ENGINE] [--profile NAME] [--sandbox MODE] [--json]", "List models and reasoning efforts reported by an execution host's engines.", "engine profile sandbox json"},
@@ -55,7 +55,7 @@ var ctlCommands = map[string]ctlCommand{
 	"overview":     {"", "Summarize jobs and project channels.", "json project session all max-bytes"},
 	"patch":        {"JOB", "Show collected patch statistics or contents.", "turn since-turn incremental full repo max-bytes"},
 	"plan":         {"JOB", "Read recorded plan events.", ""},
-	"project":      {"ls | show NAME | init " + projectInitUsage, "List, inspect, or initialize projects.", ""},
+	"project":      {"ls | list | show NAME | init " + projectInitUsage, "List, inspect, or initialize projects.", ""},
 	"project-init": {projectInitUsage, "Initialize a project.", ""},
 	"project-ls":   {"", "List configured projects.", ""},
 	"project-show": {"NAME", "Print project configuration.", ""},
@@ -73,7 +73,7 @@ var ctlCommands = map[string]ctlCommand{
 	"settings":     {"JOB --scope turn|thread [--model MODEL] [--effort EFFORT]", "Update agent turn or thread settings.", ""},
 	"setup":        {"HOST", "Install or update cx on an execution host.", ""},
 	"show":         {"JOB", "Show a job or turn summary.", "full json turn max-bytes"},
-	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history"},
+	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history json"},
 	"status":       {"JOB", "Print the current job status.", "json"},
 	"tail":         {"JOB", "Follow job progress, agent messages or raw output.", "raw messages cursor since from-start timeout"},
 	"test":         {"[TEST-ARGS ...]", "Run the executable configured by CX_TEST_COMMAND.", ""},
@@ -138,6 +138,8 @@ func printCtlHelp(w io.Writer, op string) {
 	f.PrintDefaults()
 
 	switch op {
+	case "limits":
+		_, _ = fmt.Fprintln(w, "\nHOST queries the configured host's default_profile or the named profile, before any job is submitted. JSON includes the actual profile and the account response in result. JOB queries the running job's account and accepts --op-id and --params. A bare configured host name selects the host. Use PROJECT/TAG for a job with the same tag. For job token totals use cx ls --usage.")
 	case "models":
 		_, _ = fmt.Fprintln(w, "\nNo job is needed. Uses the host's default_profile unless --profile is supplied. The default sandbox is workspace-write; read-only/workspace-write use isolated configuration, danger-full-access uses global configuration. Unknown model lists, efforts and defaults are null in JSON (unknown in text). Login is reported separately; unsupported means the engine has no model discovery API.")
 	case "chat", "project":
@@ -248,6 +250,7 @@ var ctlFlagDescriptions = map[string]string{
 	"accept-timeout":  "timeout per acceptance command (`DURATION`, default 20m)",
 	"no-accept":       "skip acceptance commands",
 	"reads":           "show best-effort paths read during the selected turn",
+	"cache":           "show the last managed-cache scan, measured sizes and pin sources",
 
 	"since-turn":      "start at turn `N` (1 for cumulative)",
 	"incremental":     "show changes since the preceding sealed turn",
@@ -276,7 +279,7 @@ var ctlFlagDescriptions = map[string]string{
 	"own":        "limit writes to snapshot `PATH` (repeatable, relative to the main repository root)",
 	"parent":     "parent `JOB` or session (defaults to CX_PARENT, then current session)",
 	"project":    "select `PROJECT`", "raw": "show raw job output", "refresh": "refresh the cached result",
-	"repo": "select repository `PATH`", "reuse": "reuse matching successful command output",
+	"repo": "select the member by its `SNAPSHOT_PATH` shown by cx patch (or its repository ID)", "reuse": "reuse matching successful command output",
 	"profile": "execution host credential profile `NAME`", "role": "agent `ROLE` (defaults to worker)", "sandbox": "sandbox `MODE`: read-only (review, research), workspace-write (default; edits inside the checkout), danger-full-access (needs the execution account's full access; recorded as privileged)",
 	"script": "upload and run `FILE`", "session": "select `SESSION` (defaults to the detected session where applicable)",
 	"set": "update a node setting with `NAME=VALUE` (repeatable)", "snapshot": "reuse snapshot `ID`",
@@ -289,6 +292,10 @@ var ctlFlagDescriptions = map[string]string{
 
 func ctlFlagHelp(op, key string) string {
 	switch key {
+	case "json":
+		if op == "snapshot" {
+			return "emit the snapshot ID and repository sources, frozen contents, and history as JSON"
+		}
 	case "model":
 		if op == "resume" {
 			return "persist agent `MODEL` for this and future resumes (defaults to the recorded model)"
@@ -302,7 +309,7 @@ func ctlFlagHelp(op, key string) string {
 			return "query one `ENGINE`: " + strings.Join(engineNames(), " or ") + " (defaults to all)"
 		}
 	case "active":
-		return "list running, queued, submitting and waiting jobs across all hosts and sessions"
+		return "list running, queued, submitting and waiting jobs (all hosts and sessions by default)"
 	case "from-start":
 		if op == "wait" {
 			return "replay retained turn completions and pending events for a new --any cursor"
