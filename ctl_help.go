@@ -46,7 +46,7 @@ var ctlCommands = map[string]ctlCommand{
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
 	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue and the load check.", ""},
 	"limits":       {"HOST [--profile NAME]\n  cx limits JOB [options]", "Read the Codex account's rate limits.", "profile"},
-	"ls":           {"[JOB]", "List jobs.", "active brief json watch interval host project session role module changeset usage usage-top usage-turns usage-context all max-bytes"},
+	"ls":           {"[JOB]", "List jobs.", "job active brief json watch interval host project session role module changeset usage usage-top usage-turns usage-context all max-bytes"},
 	"mcp":          {"JOB list|reload|login|resource|call", "Call an engine MCP operation.", ""},
 	"mirror":       {"[DIR | --project PROJECT]", "Publish a source baseline.", "project"},
 	"models":       {"HOST [--engine ENGINE] [--profile NAME] [--sandbox MODE] [--json]", "List models and reasoning efforts reported by an execution host's engines.", "engine profile sandbox json"},
@@ -265,7 +265,7 @@ var ctlFlagDescriptions = map[string]string{
 	"incremental":     "select only the --turn or latest sealed turn, relative to its predecessor",
 	"allow-conflicts": "write merge results with conflicts and exit nonzero",
 	"all":             "include every session", "any": "select multiple jobs",
-	"batch": "read tagged prompt paths from `FILE`", "chat": "watch `CHANNEL` (repeatable)",
+	"batch": "read TSV `FILE` with tag, prompt file, and optional JSON module array", "chat": "watch `CHANNEL` (repeatable)",
 	"clean-base": "require a clean Git baseline", "cmd": "run command arguments after --",
 	"continue": "continue an existing `JOB`", "cwd": "remote working `DIR` (node default when unset)",
 	"dir": "source `DIR` (defaults to the current directory)", "effort": "reasoning `LEVEL` (engine default, or high with --hard)",
@@ -331,6 +331,9 @@ func ctlFlagHelp(op, key string) string {
 			return "replay retained turn completions and pending events for a new --any cursor"
 		}
 	case "job":
+		if op == "ls" {
+			return "select `HOST:PROJECT/JOB` (repeatable)"
+		}
 		if op == "wait" {
 			return "select `HOST:PROJECT/JOB` (repeatable with --any)"
 		}

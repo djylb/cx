@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,12 +26,12 @@ type waitDelivery struct {
 }
 
 type waitSource struct {
-	poll      func(context.Context) (waitDelivery, error)
-	outage    time.Time // start of the first failed observation, including cursor initialization
-	file      string
-	label     string
-	available atomic.Bool
-	jobHost   bool
+	poll        func(context.Context) (waitDelivery, error)
+	outage      time.Time // start of the first failed observation, including cursor initialization
+	file        string
+	label       string
+	unavailable atomic.Bool // Set only after an observed failure.
+	jobHost     bool
 }
 
 // Unavailable observers stay alive and retry. Cursor failures are local
@@ -63,13 +61,17 @@ func waitRPC(ctx context.Context, h endpoint, limit time.Duration, op string, re
 }
 
 func initializeJobWaitCursor(ctx context.Context, h endpoint, file string, req waitPollRequest) error {
+	// A host's first successful baseline covers the entire session so later
+	// project and job selections share the same starting positions.
 	req.Cursor, req.Projects, req.Jobs = nil, nil, nil
 	r, err := waitRPC(ctx, h, req.Limit, "wait-poll", req)
 	if err != nil {
 		return err
 	}
 	if r.code == 124 {
-		return waitUnavailable{errObserveTimeout}
+		// The node responded, but the baseline is still missing. Retry it on
+		// the next poll without marking the host unavailable.
+		return nil
 	}
 	var result waitPollResponse
 	if err = json.Unmarshal(r.data, &result); err != nil {
@@ -88,40 +90,6 @@ func initializeJobWaitCursor(ctx context.Context, h endpoint, file string, req w
 	// boundary. Only subsequent jobs and events are eligible for delivery.
 	_, _, err = updateWaitCursor(ctx, file, nil, result.Cursor, nil)
 	return err
-}
-
-func initializeWaitHosts(ctx context.Context, hs endpoints, dir string, req waitPollRequest, sources []*waitSource) error {
-	selected := make(map[string]*waitSource)
-	for _, s := range sources {
-		if s.jobHost {
-			selected[s.label] = s
-		}
-	}
-	names := slices.Sorted(maps.Keys(hs))
-	results := make([]error, len(names))
-	clock := timeshim.Or(contextClock(ctx))
-	var workers sync.WaitGroup
-	for i, name := range names {
-		workers.Go(func() {
-			file := filepath.Join(dir, name+".json")
-			saved, err := readWaitCursorFile(file)
-			if err == nil && saved == nil {
-				started := clock.Now()
-				err = initializeJobWaitCursor(ctx, hs[name], file, req)
-				if _, offline := errors.AsType[waitUnavailable](err); offline {
-					if s := selected[name]; s != nil {
-						s.warnOutage(started, clock.Now(), err, diagnosticf)
-					} else {
-						diagnosticf("cx wait --any: %s cursor initialization unavailable (attempt %s): %s\n", name, clock.Now().Sub(started).Round(time.Millisecond), brief(err.Error()))
-					}
-					return
-				}
-			}
-			results[i] = err
-		})
-	}
-	workers.Wait()
-	return errors.Join(results...)
 }
 
 func jobWaitPoll(h endpoint, name, file string, req waitPollRequest) func(context.Context) (waitDelivery, error) {
@@ -230,7 +198,7 @@ func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (wait
 			break
 		}
 		if err == nil {
-			s.available.Store(true)
+			s.unavailable.Store(false)
 			if !s.outage.IsZero() {
 				warn("cx wait --any: %s recovered after %s\n", s.label, clock.Now().Sub(s.outage).Round(time.Millisecond))
 				s.outage = time.Time{}
@@ -244,7 +212,7 @@ func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (wait
 		if _, ok := errors.AsType[waitUnavailable](err); !ok {
 			return waitDelivery{}, err
 		}
-		s.available.Store(false)
+		s.unavailable.Store(true)
 		s.warnOutage(started, clock.Now(), err, warn)
 		delay = min(max(time.Second, 2*delay), waitPollInterval)
 		if timeshim.Sleep(ctx, clock, delay) != nil {
@@ -312,7 +280,7 @@ func waitForAny(ctx context.Context, sources []*waitSource, out io.Writer, warn 
 	var offline []string
 	for _, s := range sources {
 		if s.jobHost {
-			if s.available.Load() {
+			if !s.unavailable.Load() {
 				return ctlExit(124)
 			}
 			offline = append(offline, s.label)
@@ -328,7 +296,7 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 	if len(o.pos) != 0 {
 		return errors.New("wait --any takes no job")
 	}
-	for host := range o.waitJobsByHost {
+	for host := range o.jobsByHost {
 		if _, err := hs.get(host); err != nil {
 			return ctlUsage("wait", err)
 		}
@@ -368,8 +336,8 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 	var sources []*waitSource
 	for _, name := range names {
 		h := hs[name]
-		jobs := o.waitJobsByHost[name]
-		if len(o.waitJobsByHost) > 0 && len(jobs) == 0 {
+		jobs := o.jobsByHost[name]
+		if len(o.jobsByHost) > 0 && len(jobs) == 0 {
 			continue
 		}
 		file := filepath.Join(dir, name+".json")
@@ -408,10 +376,6 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 				sources = append(sources, &waitSource{poll: chatWaitPoll(h, file, channel, q), file: file, label: p + "/#" + key})
 			}
 		}
-	}
-	req := waitPollRequest{Session: o.session, Limit: waitPollInterval, FromStart: o.fromStart}
-	if err = initializeWaitHosts(ctx, hs, dir, req, sources); err != nil && ctx.Err() == nil {
-		return err
 	}
 	return waitForAny(ctx, sources, os.Stdout, diagnosticf)
 }

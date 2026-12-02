@@ -193,6 +193,27 @@ func cachedEngineHosts(ctx context.Context, hs endpoints, spec engineSpec, model
 	return available
 }
 
+func checkSubmissionProfile(ctx context.Context, hs endpoints, host, profile string) error {
+	if profile == "" {
+		return nil
+	}
+	h := hs[host]
+	if h.SSH != "" {
+		if err := deploy(ctx, hs, host); err != nil {
+			return err
+		}
+		h = hs[host]
+	}
+	response, err := h.call(ctx, 20*time.Second, "check-profile", profile)
+	if err != nil {
+		return err
+	}
+	if response.code != 0 {
+		return response.output()
+	}
+	return nil
+}
+
 func checkSubmissionEngine(ctx context.Context, hs endpoints, h endpoint, host, engine, profile, model, effort, sandbox string, useDefault bool) error {
 	if engine == "cmd" {
 		return nil

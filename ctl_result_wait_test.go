@@ -164,6 +164,80 @@ func TestResultWaitTimeoutAndUnavailableDiagnostics(t *testing.T) {
 	}
 }
 
+func TestInterruptedWorktreePatchAfterSealedTurn(t *testing.T) {
+	f := newControllerFixture(t)
+	ctx := snapTestCtx(t)
+	app := snapWorkspaceFixture(t, ctx)
+	t.Setenv("GOWORK", filepath.Join(app, "go.work"))
+	_, manifest, err := Freeze(ctx, app, FreezeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id, addr = "p/recover", "local:p/recover"
+	root := os.Getenv("CXRUN_STATE")
+	r := waitFixture(t, root, id, status{Project: "p", Job: "recover", RunID: "run", Engine: "codex", Thread: "thread",
+		State: "waiting", Finished: 1, Turn: "first", LastCompleted: "first", CompletedStatus: "completed"})
+	work := filepath.Join(root, ".work", filepath.FromSlash(id))
+	checkout, err := Materialize(ctx, work, manifest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapWriteTest(t, filepath.Join(work, "request.json"), "{}")
+	if err = r.publishTurnReport("first", []byte("sealed report")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = sealTurn(ctx, r.dir, r.s, 1); err != nil {
+		t.Fatal(err)
+	}
+	snapWriteTest(t, filepath.Join(checkout.Source, "state"), "partial second turn\n")
+	snapWriteTest(t, filepath.Join(work, "work", "tree", "library", "new"), "library edit\n")
+	r.s.State, r.s.Turn, r.s.TurnStatus = "failed", "second", "inProgress"
+	if err = r.saveTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	if out, diag := cliStreams(t, 44, nil, f.cx, "result", addr, "--turn", "2"); len(out) != 0 || !strings.Contains(diag, "cx patch ") {
+		t.Fatalf("unsealed second turn: stdout=%s stderr=%s", out, diag)
+	}
+	if patch := cliOutput(t, 0, nil, f.cx, "patch", addr, "--refresh", "--repo", "app", "--full"); !bytes.Contains(patch, []byte("+partial second turn")) || bytes.Contains(patch, []byte("library edit")) {
+		t.Fatalf("wrong member patch: %s", patch)
+	}
+	if out := cliOutput(t, 0, nil, f.cx, "patch", addr, "--refresh"); !bytes.Contains(out, []byte("# repo: library")) {
+		t.Fatalf("missing repository in summary: %s", out)
+	}
+	if out := cliOutput(t, 0, nil, f.cx, "result", addr, "--turn", "1", "--refresh", "--full"); !bytes.Contains(out, []byte("sealed report")) {
+		t.Fatalf("sealed first turn: %s", out)
+	}
+	if _, err = os.Stat(filepath.Join(work, "result", "turn-2")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected second turn archive: %v", err)
+	}
+	if out, diag := cliStreams(t, 44, nil, f.cx, "node", "worktree-patch", id, "run", "555", "second", "app", "true"); len(out) != 0 || !strings.Contains(diag, "job changed") {
+		t.Fatalf("stale worktree request: stdout=%s stderr=%s", out, diag)
+	}
+}
+
+func TestReleasedFirstTurnWorktreePatch(t *testing.T) {
+	f := newControllerFixture(t)
+	const id, addr = "p/released", "local:p/released"
+	s := status{Project: "p", Job: "released", RunID: "run", Engine: "codex", Thread: "thread", State: "failed", Turn: "first", TurnStatus: "inProgress"}
+	r := waitFixture(t, os.Getenv("CXRUN_STATE"), id, s)
+	if err := r.saveTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	out, diag := cliStreams(t, 44, nil, f.cx, "patch", addr, "--refresh", "--full")
+	if len(out) != 0 || !strings.Contains(diag, "no retained snapshot worktree") {
+		t.Fatalf("missing workspace: stdout=%s stderr=%s", out, diag)
+	}
+	// Legacy close saved the initial diff as turn-0 before releasing the checkout.
+	archive := filepath.Join(r.dir, "result", "turn-0")
+	snapWriteTest(t, filepath.Join(archive, "initial.patch"), "+legacy edit\n")
+	snapWriteTest(t, filepath.Join(archive, "result.json"), `{"turn":0,"repositories":[{"path":"app","patch":"initial.patch"}]}`)
+	patch := cliOutput(t, 0, nil, f.cx, "patch", addr, "--refresh", "--repo", "app", "--full")
+	if !bytes.Contains(patch, []byte("+legacy edit")) {
+		t.Fatalf("archived patch: %s", patch)
+	}
+	cliOutput(t, 44, nil, f.cx, "result", addr, "--refresh", "--turn", "1")
+}
+
 func TestResultWaitBoundsSealing(t *testing.T) {
 	f := newControllerFixture(t)
 	s := status{Job: "sealing", Project: "p", RunID: "fixture", Engine: "codex", State: "waiting",

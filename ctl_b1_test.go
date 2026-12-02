@@ -388,7 +388,7 @@ echo closed
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
 	h := endpoint{SSH: "fixture", CX: "cx"}
-	cmd, err := h.command(ctx, []string{"wait-poll"})
+	cmd, err := h.transportCommand(ctx, []string{"wait-poll"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,14 +396,14 @@ echo closed
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = cmd.Start(); err != nil {
+	if err = cmd.startTransport(); err != nil {
 		t.Fatal(err)
 	}
 	r := bufio.NewReader(stdout)
 	ready, readErr := r.ReadString('\n')
 	cancel()
 	ack, ackErr := io.ReadAll(r)
-	waitErr := cmd.Wait()
+	waitErr := cmd.waitTransport()
 	if readErr != nil || ready != "ready\n" || ackErr != nil || string(ack) != "closed\n" {
 		t.Fatalf("watch-wire handshake: %q (%v), cancellation: %q (%v), wait: %v", ready, readErr, ack, ackErr, waitErr)
 	}
@@ -442,7 +442,7 @@ IFS= read -r finish || exit 2
 			done := make(chan error, 1)
 			const connect, idle = time.Minute, time.Second
 			go func() {
-				_, runErr := runWithActivity(ctx, cmd, stop, connect, idle, io.Discard, io.Discard, nil, false)
+				_, runErr := runWithActivity(ctx, &transportProcess{Cmd: cmd, ctx: processCtx}, stop, connect, idle, io.Discard, io.Discard, nil, false)
 				done <- runErr
 			}()
 			waitFor := func(d time.Duration) {

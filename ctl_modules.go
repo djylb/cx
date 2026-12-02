@@ -6,8 +6,9 @@ import (
 )
 
 type moduleClaim struct {
-	Name  string   `json:"name"`
-	Paths []string `json:"paths,omitempty"`
+	Name         string   `json:"name"`
+	Paths        []string `json:"paths,omitempty"`
+	ExcludePaths []string `json:"exclude_paths,omitempty"`
 }
 
 type moduleListing struct {
@@ -26,10 +27,14 @@ func (w moduleWork) listing() moduleListing {
 		m.FoldPaths = w.FoldPaths
 		m.ModuleClaims = make([]moduleClaim, 0, len(w.Definitions))
 		for _, d := range w.Definitions {
-			m.ModuleClaims = append(m.ModuleClaims, moduleClaim{Name: d.Name, Paths: d.Paths})
+			m.ModuleClaims = append(m.ModuleClaims, d.claim())
 		}
 	}
 	return m
+}
+
+func (d moduleDefinition) claim() moduleClaim {
+	return moduleClaim{Name: d.Name, Paths: d.Paths, ExcludePaths: d.ExcludePaths}
 }
 
 func (m moduleListing) addModuleListing(row fields) {
@@ -72,8 +77,8 @@ func matchesModuleListing(row fields, o ctlOptions) bool {
 		(len(o.modules) == 0 || slices.ContainsFunc(o.modules, func(name string) bool { return slices.Contains(names, name) }))
 }
 
-func moduleClaimRelation(w moduleWork, repo string, old []moduleClaim, fold ...bool) (overlap, dependency []string) {
-	ignoreCase := slices.Contains(fold, true)
+func moduleClaimRelation(w moduleWork, repo string, old []moduleClaim, peerFolds bool) (overlap, dependency []string) {
+	ignoreCase := w.FoldPaths || peerFolds
 	currentRepo := w.claimRepository()
 	// An unknown repository identity is treated as the same repository: the check stays conservative.
 	equalRepo := repo == "" || currentRepo == "" || repo == currentRepo || ignoreCase && strings.EqualFold(repo, currentRepo)
@@ -88,7 +93,7 @@ func moduleClaimRelation(w moduleWork, repo string, old []moduleClaim, fold ...b
 			if current.Name == other.Name || !equalRepo {
 				continue
 			}
-			if confirmed, possible := modulePathsOverlap(current.Paths, other.Paths, ignoreCase); confirmed {
+			if confirmed, possible := modulePathsOverlap(current.claim(), other, w.FoldPaths, peerFolds); confirmed {
 				overlap = append(overlap, current.Name+" / "+other.Name)
 			} else if possible {
 				dependency = append(dependency, current.Name+" ~ "+other.Name+" (patterns may overlap)")
@@ -100,9 +105,11 @@ func moduleClaimRelation(w moduleWork, repo string, old []moduleClaim, fold ...b
 
 // modulePathsOverlap reports overlaps it can confirm, and glob pairs that only
 // may overlap (for example src/*.go and src/*.md): the latter are notices.
-func modulePathsOverlap(a, b []string, fold bool) (confirmed, possible bool) {
-	for _, left := range a {
-		for _, right := range b {
+func modulePathsOverlap(a, b moduleClaim, aFolds, bFolds bool) (confirmed, possible bool) {
+	fold := aFolds || bFolds
+	for _, leftPattern := range a.Paths {
+		for _, rightPattern := range b.Paths {
+			left, right := leftPattern, rightPattern
 			if fold {
 				left, right = strings.ToLower(left), strings.ToLower(right)
 			}
@@ -110,11 +117,18 @@ func modulePathsOverlap(a, b []string, fold bool) (confirmed, possible bool) {
 			if !modulePrefixesOverlap(l, r) {
 				continue
 			}
+			intersection := r
+			if modulePathPrefix(r, l) {
+				intersection = l
+			}
+			if a.excludesIntersection(leftPattern, intersection, aFolds, bFolds) || b.excludesIntersection(rightPattern, intersection, bFolds, aFolds) {
+				continue
+			}
 			lGlob, rGlob := strings.ContainsAny(left, "*?["), strings.ContainsAny(right, "*?[")
 			switch {
 			case left == right,
-				!lGlob && modulePrefixesOverlap(left, r) && (left == "." || r == left || strings.HasPrefix(r, left+"/")),
-				!rGlob && modulePrefixesOverlap(right, l) && (right == "." || l == right || strings.HasPrefix(l, right+"/")),
+				!lGlob && modulePathPrefix(left, r),
+				!rGlob && modulePathPrefix(right, l),
 				!lGlob && rGlob && matchesModulePattern(right, left),
 				!rGlob && lGlob && matchesModulePattern(left, right),
 				!lGlob && !rGlob:
@@ -125,6 +139,15 @@ func modulePathsOverlap(a, b []string, fold bool) (confirmed, possible bool) {
 		}
 	}
 	return false, possible
+}
+
+func (m moduleClaim) excludesIntersection(pattern, intersection string, ownFolds, peerFolds bool) bool {
+	if peerFolds && !ownFolds {
+		// The other writer may claim different spellings of its prefix. A
+		// case-sensitive exclusion can only rely on its own pattern's casing.
+		return moduleExcludesPath(m.ExcludePaths, modulePatternPrefix(pattern), false)
+	}
+	return moduleExcludesPath(m.ExcludePaths, intersection, ownFolds)
 }
 
 func reportModuleConflicts(override string, conflicts []string) error {

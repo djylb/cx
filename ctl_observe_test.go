@@ -876,6 +876,61 @@ func TestListActiveAcrossHostsAndSessions(t *testing.T) {
 	if calls, readErr := os.ReadFile(marker); readErr != nil || string(calls) != "call\n" {
 		t.Fatalf("selected SSH calls: %q (%v)", calls, readErr)
 	}
+	// Qualified batch receipts span sessions and override the default host list.
+	batchArgs := []string{"ls", "--all", "--json", "--brief", "--job", "local:p/pending",
+		"--job", "worker:p/remote-queued", "--job", "worker:p/remote-failed", "--job", "worker:p/remote-queued"}
+	rows, _ := cliStreams(t, 0, nil, f.cx, batchArgs...)
+	seen := map[string]string{}
+	for line := range strings.Lines(string(rows)) {
+		var row fields
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		key := fmt.Sprint(row["host"], ":", listingJobID(row))
+		if _, ok := seen[key]; ok {
+			t.Fatalf("duplicate listing for %s", key)
+		}
+		seen[key] = fmt.Sprint(row["status"])
+	}
+	if len(seen) != 3 || seen["local:p/pending"] != "submitting" || seen["worker:p/remote-queued"] != "queued" || seen["worker:p/remote-failed"] != "failed" {
+		t.Fatalf("selected batch listing: %v", seen)
+	}
+	cliOutput(t, 2, nil, f.cx, "ls", "--job", "p/unqualified")
+	cliOutput(t, 2, nil, f.cx, "ls", "--job", "unknown:p/missing")
+	cliOutput(t, 2, nil, f.cx, "ls", "--host", "local", "--job", "worker:p/remote-queued")
+	if calls, readErr := os.ReadFile(marker); readErr != nil || string(calls) != "call\ncall\n" {
+		t.Fatalf("batch SSH calls: %q (%v)", calls, readErr)
+	}
+}
+
+func TestSelectedReceiptWhileNodeUnavailable(t *testing.T) {
+	newControllerFixture(t)
+	dir, err := submissionDir("worker", "p/registered")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeJSON(filepath.Join(dir, "submission.json"), submissionProgress{State: "submitted", Host: "worker", Project: "p", Job: "registered"}); err != nil {
+		t.Fatal(err)
+	}
+	o := ctlOptions{jobsByHost: map[string][]string{"worker": {"p/registered"}}}
+	rows, err := mergeSubmissionRows(t.Context(), "worker", "", o, nil, true)
+	if err != nil || len(rows) != 1 || rows[0]["status"] != "submitted" || rows[0]["node_unavailable"] != true {
+		t.Fatalf("offline registration: %v, %v", rows, err)
+	}
+	live := []fields{{"project": "p", "job": "registered", "status": "running"}}
+	for _, failed := range []bool{false, true} {
+		rows, err = mergeSubmissionRows(t.Context(), "worker", "", o, live, failed)
+		if err != nil || len(rows) != 1 || rows[0]["status"] != "running" {
+			t.Fatalf("node observation: %v, %v", rows, err)
+		}
+	}
+	rows, err = mergeSubmissionRows(t.Context(), "worker", "", o, nil, false)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("registration outlived healthy node: %v, %v", rows, err)
+	}
 }
 
 func TestBriefListReportsCacheWarningOncePerHost(t *testing.T) {

@@ -37,6 +37,94 @@ type claimObservation struct {
 	RunID   string `json:"run_id"`
 }
 
+// A scan is scoped to a single project and submission invocation. The node
+// rows are point-in-time observations. Controller submissions are read again
+// at admission, including jobs that finished registering after the node scan.
+type moduleClaimScan struct {
+	nodes, before map[string]claimObservation
+	unchecked     []string
+}
+
+func (s *moduleClaimScan) sample(ctx context.Context, hs endpoints, project string) error {
+	if s.nodes != nil {
+		return ctx.Err()
+	}
+	before, err := controllerClaims(ctx, hs, project)
+	if err != nil {
+		return err
+	}
+	s.before = before
+	s.nodes, s.unchecked = observeClaims(ctx, hs, project)
+	return ctx.Err()
+}
+
+func (s *moduleClaimScan) rows(ctx context.Context, hs endpoints, project string) (map[string][]claimObservation, error) {
+	local, err := controllerClaims(ctx, hs, project)
+	if err != nil {
+		return nil, err
+	}
+	rows := make(map[string][]claimObservation, len(s.nodes)+len(local))
+	for key, row := range s.nodes {
+		rows[key] = []claimObservation{row}
+	}
+	for key, row := range local {
+		prior := s.before[key]
+		node, registered := s.nodes[key]
+		switch row.State {
+		case "submitted":
+			// Older receipts are historical. The node decides whether those
+			// runs are still active, including when they have been cleaned.
+			if (prior.State == "submitted" && prior.RunID == row.RunID) ||
+				(registered && row.RunID != "" && node.RunID == row.RunID) {
+				continue
+			}
+
+		}
+		// A pending submission can share an address with a registered run.
+		// Keep both inputs until the controller confirms the matching run ID.
+		rows[key] = append(rows[key], row)
+	}
+	return rows, nil
+}
+
+// Recheck only registered writers that would block a later batch row. A
+// fast job may have finished since the project's one full node listing.
+func (s *moduleClaimScan) refreshConflicts(ctx context.Context, hs endpoints, target claimAddress, w moduleWork) error {
+	rows, err := s.rows(ctx, hs, target.project())
+	if err != nil {
+		return err
+	}
+	for key, candidates := range rows {
+		if key == target.key() {
+			continue
+		}
+		host, id, _ := strings.Cut(key, ":")
+		for _, row := range candidates {
+			if !activeClaimState(row.State) || row.RunID == "" {
+				continue
+			}
+			overlap, _ := row.relation(w, hs[host])
+			if len(overlap) == 0 {
+				continue
+			}
+			info, readErr := getJobClaimInfo(ctx, hs[host], id)
+			if readErr == nil && info.RunID == row.RunID && info.State != "" {
+				row.State = info.State
+				if info.Work != nil {
+					row.moduleListing = info.Work.listing()
+				}
+				s.nodes[key] = row
+			}
+			break
+		}
+	}
+	return ctx.Err()
+}
+
+func (r claimObservation) relation(w moduleWork, h endpoint) ([]string, []string) {
+	return moduleClaimRelation(w, r.ModuleRepository, r.ModuleClaims, r.FoldPaths || foldTargetPaths(h.Platform))
+}
+
 func observeClaims(ctx context.Context, hs endpoints, project string) (map[string]claimObservation, []string) {
 	names := slices.Sorted(maps.Keys(hs))
 	views := make([][]claimObservation, len(names))
@@ -84,49 +172,56 @@ func activeClaimState(state string) bool {
 	return state != "" && state != "closed" && state != "submit_failed" && !isTerminal(state)
 }
 
-// Claims are point-in-time comparisons of existing node job inputs.
 func checkModuleClaims(ctx context.Context, hs endpoints, target claimAddress, source *claimAddress, w moduleWork) ([]string, error) {
+	var scan moduleClaimScan
+	return scan.checkModuleClaims(ctx, hs, target, source, w)
+}
+
+func (s *moduleClaimScan) checkModuleClaims(ctx context.Context, hs endpoints, target claimAddress, source *claimAddress, w moduleWork) ([]string, error) {
 	if w.ModuleOverride != "" && strings.TrimSpace(w.ModuleOverride) == "" {
 		return nil, errors.New("--module-override requires a reason")
 	}
 	if target.project() == "" || !w.writableClaim() {
 		return nil, nil
 	}
-	rows, unchecked := observeClaims(ctx, hs, target.project())
-	if err := ctx.Err(); err != nil {
-		return unchecked, err
+	if err := s.sample(ctx, hs, target.project()); err != nil {
+		return s.unchecked, err
 	}
-	var conflicts, dependencies []string
+	rows, err := s.rows(ctx, hs, target.project())
+	if err != nil {
+		return s.unchecked, err
+	}
+	conflicts, dependencies := make(map[string]struct{}), make(map[string]struct{})
 	for _, key := range slices.Sorted(maps.Keys(rows)) {
-		row := rows[key]
-		if !activeClaimState(row.State) {
-			continue
-		}
-		if source != nil && key == source.key() && source.RunID != "" && row.RunID == source.RunID {
-			// Only the verified source run is exempt; report it from this scan.
-			if source.key() != target.key() {
-				reportActiveSource(*source)
-			}
-			continue
-		}
 		if key == target.key() && (source == nil || source.key() != target.key()) {
 			continue
 		}
 		host, _, _ := strings.Cut(key, ":")
-		fold := w.FoldPaths || row.FoldPaths || foldTargetPaths(hs[host].Platform)
-		overlap, dependency := moduleClaimRelation(w, row.ModuleRepository, row.ModuleClaims, fold)
-		for _, name := range dependency {
-			dependencies = append(dependencies, fmt.Sprintf("%s (%s)", key, name))
-		}
-		for _, name := range overlap {
-			conflicts = append(conflicts, fmt.Sprintf("%s (%s)", key, name))
+		for _, row := range rows[key] {
+			if !activeClaimState(row.State) {
+				continue
+			}
+			if source != nil && key == source.key() && source.RunID != "" && row.RunID == source.RunID {
+				// Only the verified source run is exempt.
+				if source.key() != target.key() {
+					reportActiveSource(*source)
+				}
+				continue
+			}
+			overlap, dependency := row.relation(w, hs[host])
+			for _, name := range dependency {
+				dependencies[fmt.Sprintf("%s (%s)", key, name)] = struct{}{}
+			}
+			for _, name := range overlap {
+				conflicts[fmt.Sprintf("%s (%s)", key, name)] = struct{}{}
+			}
 		}
 	}
-	for _, dependency := range dependencies {
+	for _, dependency := range slices.Sorted(maps.Keys(dependencies)) {
 		diagnosticf("cx: notice: active writer at %s\n", dependency)
 	}
-	reportUncheckedClaims(unchecked)
-	return unchecked, reportModuleConflicts(w.ModuleOverride, conflicts)
+	reportUncheckedClaims(s.unchecked)
+	return s.unchecked, reportModuleConflicts(w.ModuleOverride, slices.Sorted(maps.Keys(conflicts)))
 }
 
 type jobClaimInfo struct {

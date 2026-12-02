@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func controllerPolicy(name string) (string, error) {
@@ -82,6 +83,10 @@ type rebaseInput struct {
 }
 
 func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOptions, rebase rebaseInput) error {
+	return ctlSubmitJob(ctx, hs, op, o, rebase, nil)
+}
+
+func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, rebase rebaseInput, batch *batchRow) error {
 	if op == "snapshot" {
 		if len(o.pos) != 1 {
 			return errors.New("snapshot requires DIR")
@@ -114,8 +119,10 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		fmt.Println(id)
 		return nil
 	}
-	if err := o.validateModuleOptions(); err != nil {
-		return ctlUsage(op, err)
+	if o.batch == "" {
+		if err := o.validateModuleOptions(); err != nil {
+			return ctlUsage(op, err)
+		}
 	}
 	if len(o.own) > 0 && (o.command || o.inplace || o.previous != "" || o.sandbox != "" && o.sandbox != "workspace-write") {
 		return ctlUsage(op, errors.New("--own requires a new snapshot-backed workspace-write agent"))
@@ -200,10 +207,13 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		if o.batch != "" {
 			return submitBatch(ctx, hs, o)
 		}
-		if o.command {
+		if batch != nil {
+			tag, prompt = batch.id, batch.prompt
+		} else if o.command {
 			if len(o.pos) != 3 || len(o.argv) == 0 {
 				return errors.New("run HOST DIR TAG --cmd -- ARGV")
 			}
+			tag = o.pos[2]
 		} else {
 			if len(o.pos) != 4 || len(o.argv) != 0 {
 				return errors.New("run HOST DIR TAG PROMPTFILE")
@@ -213,8 +223,8 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 			if e != nil {
 				return e
 			}
+			tag = o.pos[2]
 		}
-		tag = o.pos[2]
 	}
 	src, e := filepath.Abs(src)
 	if e != nil {
@@ -224,9 +234,14 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 	if e != nil {
 		return e
 	}
-	p, def, e := resolveProject(ctx, src, p)
-	if e != nil {
-		return e
+	var def projectDefinition
+	if batch != nil {
+		def = batch.project.definition
+	} else {
+		p, def, e = resolveProject(ctx, src, p)
+		if e != nil {
+			return e
+		}
 	}
 	if op == "agent" && (host == "auto" || host == "") {
 		host = defaultSubmitHost()
@@ -346,21 +361,12 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		}
 		req.Images = append(req.Images, attachment{Ext: filepath.Ext(image), Data: data})
 	}
-	if o.profile != "" {
+	if batch == nil && o.profile != "" {
 		// Check before snapshot preparation; the runner validates again at registration.
-		if h.SSH != "" {
-			if e = deploy(ctx, hs, host); e != nil {
-				return e
-			}
-			h = hs[host]
+		if e = checkSubmissionProfile(ctx, hs, host, o.profile); e != nil {
+			return e
 		}
-		r, profileErr := h.call(ctx, 20*time.Second, "check-profile", o.profile)
-		if profileErr != nil {
-			return profileErr
-		}
-		if r.code != 0 {
-			return r.output()
-		}
+		h = hs[host]
 	}
 	if e = attachContext(&req, p, o.interactive, o.context); e != nil {
 		return e
@@ -380,14 +386,16 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		req.Preamble = strings.TrimRight(req.Preamble, "\n") + "\n" + sandboxNote
 	}
 	var waitEngine func() error
-	if !o.command {
+	if !o.command && batch == nil {
 		var stopEngine func()
 		waitEngine, stopEngine = startEngineCheck(ctx, func(checkCtx context.Context) error {
 			return checkSubmissionEngine(checkCtx, hs, h, host, o.engine, o.profile, o.model, o.effort, o.sandbox, true)
 		})
 		defer stopEngine()
 	}
-	if !o.inplace {
+	if batch != nil {
+		req.Snapshot = batch.project.snapshot
+	} else if !o.inplace {
 		req.Snapshot, e = submitSnapshot(ctx, src, o, def)
 	}
 	if e != nil {
@@ -460,7 +468,11 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		return e
 	}
 	var unchecked []string
-	if e = queueJob(ctx, hs, queuedJob{Request: req, Origin: origin, Rebase: rebase.key, ClaimSource: rebase.source}, o.sync || o.inplace || op == "agent", o.force, &unchecked); e != nil {
+	queued := queuedJob{Request: req, Origin: origin, Rebase: rebase.key, ClaimSource: rebase.source}
+	if batch != nil {
+		queued.claimScan = &batch.project.claims
+	}
+	if e = queueJob(ctx, hs, queued, o.sync || o.inplace || op == "agent", o.force, &unchecked); e != nil {
 		return e
 	}
 	if op == "agent" {
@@ -521,14 +533,42 @@ func submissionTag(tag, project string) (string, string, error) {
 	return project, tag, nil
 }
 
+type batchProject struct {
+	definition projectDefinition
+	snapshot   SnapshotID
+	claims     moduleClaimScan
+}
+
+type batchRow struct {
+	id, prompt string
+	modules    []string
+	project    *batchProject
+}
+
+func batchModules(raw string) ([]string, error) {
+	var values []*string
+	if err := json.Unmarshal([]byte(raw), &values); err != nil || values == nil {
+		return nil, errors.New("modules must be a JSON string array")
+	}
+	names := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == nil || strings.TrimSpace(*value) == "" || strings.ContainsAny(*value, "\x00\r\n") {
+			return nil, errors.New("module names must be nonempty single-line strings")
+		}
+		names = append(names, *value)
+	}
+	return names, nil
+}
+
 func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 	if len(o.env) > 0 {
 		return errors.New("--env requires a command job")
 	}
-	if len(o.pos) != 2 || o.command || o.inplace {
+	if len(o.pos) != 2 || o.command || o.inplace || len(o.argv) != 0 {
 		return errors.New("batch needs HOST DIR and snapshot jobs")
 	}
-	h, err := hs.get(o.pos[0])
+	host, src := o.pos[0], o.pos[1]
+	_, err := hs.get(host)
 	if err != nil {
 		return err
 	}
@@ -536,28 +576,42 @@ func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 	if err != nil {
 		return err
 	}
-	c := config{Model: o.model, Effort: o.effectiveEffort(), Sandbox: o.sandbox, Network: o.network || !o.noNetwork}
-	if c.Sandbox == "" {
-		c.Sandbox = defaultSandbox
+	if o.sandbox == "" {
+		o.sandbox = defaultSandbox
 	}
+	o.effort = o.effectiveEffort()
+	c := config{Model: o.model, Effort: o.effort, Sandbox: o.sandbox, Own: o.own,
+		Network: o.network || o.sandbox == "workspace-write" && !o.noNetwork, JobTools: !o.noTools && eng.caps().JobTools}
 	if err = c.checkEngineOptions(eng, options{input: o.input, images: o.images}, o.approval != ""); err != nil {
-		return err
-	}
-	if err = checkSubmissionEngine(ctx, hs, h, o.pos[0], eng.name, o.profile, o.model, c.Effort, c.Sandbox, true); err != nil {
 		return err
 	}
 	b, e := os.ReadFile(o.batch)
 	if e != nil {
 		return e
 	}
-	var jobs [][]string
+	if !utf8.Valid(b) {
+		return errors.New("batch requires UTF-8 text")
+	}
+	var jobs []batchRow
 	var defaultName string
-	definitions := map[string]projectDefinition{}
+	projects := map[string]*batchProject{}
 	seen := map[string]bool{}
+	lineNumber := 0
 	for line := range strings.SplitSeq(strings.TrimSuffix(string(b), "\n"), "\n") {
+		lineNumber++
 		parts := strings.Split(strings.TrimSuffix(line, "\r"), "\t")
-		if len(parts) != 2 {
-			return errors.New("batch rows require TAG and PROMPTFILE")
+		if len(parts) < 2 || len(parts) > 3 || parts[0] == "" || parts[1] == "" {
+			return fmt.Errorf("batch line %d: expected TAG, PROMPTFILE and optional modules", lineNumber)
+		}
+		rowOptions := o
+		if len(parts) == 3 {
+			rowOptions.modules, e = batchModules(parts[2])
+			if e != nil {
+				return fmt.Errorf("batch line %d: %w", lineNumber, e)
+			}
+		}
+		if e = rowOptions.validateModuleOptions(); e != nil {
+			return fmt.Errorf("batch line %d: %w", lineNumber, e)
 		}
 		project, tag, tagErr := submissionTag(parts[0], o.project)
 		if tagErr != nil {
@@ -566,49 +620,53 @@ func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 		if project == "" {
 			project = defaultName
 		}
-		if _, ok := definitions[project]; !ok {
-			name, def, projectErr := resolveProject(ctx, o.pos[1], project)
+		if projects[project] == nil {
+			name, def, projectErr := resolveProject(ctx, src, project)
 			if projectErr != nil {
 				return projectErr
 			}
 			if project == "" {
 				defaultName = name
 			}
-			definitions[name] = def
+			if projects[name] == nil {
+				projects[name] = &batchProject{definition: def}
+			}
 			project = name
 		}
-		parts[0] = project + "/" + tag
-		if _, e = jobDir("", parts[0]); e != nil {
+		id := project + "/" + tag
+		if _, e = jobDir("", id); e != nil {
 			return e
 		}
 		p, readErr := readInputText(parts[1])
 		if readErr != nil {
 			return readErr
 		}
-		if seen[parts[0]] || strings.TrimSpace(p) == "" {
-			return errors.New("duplicate tag or empty prompt")
+		if seen[id] || strings.TrimSpace(p) == "" {
+			return fmt.Errorf("batch line %d: duplicate tag or empty prompt", lineNumber)
 		}
-		seen[parts[0]] = true
-		jobs = append(jobs, append(append([]string{}, o.pos...), parts...))
+		seen[id] = true
+		jobs = append(jobs, batchRow{id: id, prompt: p, modules: rowOptions.modules, project: projects[project]})
 	}
-	snapshots := map[string]SnapshotID{}
+	if err = checkSubmissionProfile(ctx, hs, host, o.profile); err != nil {
+		return err
+	}
+	if err = checkSubmissionEngine(ctx, hs, hs[host], host, eng.name, o.profile, o.model, o.effort, o.sandbox, true); err != nil {
+		return err
+	}
 	for _, row := range jobs {
-		project, _, _ := strings.Cut(row[2], "/")
-		if _, ok := snapshots[project]; !ok {
-			sid, snapshotErr := submitSnapshot(ctx, o.pos[1], o, definitions[project])
-			if snapshotErr != nil {
-				return snapshotErr
+		if row.project.snapshot == "" {
+			row.project.snapshot, e = submitSnapshot(ctx, src, o, row.project.definition)
+			if e != nil {
+				return e
 			}
-			snapshots[project] = sid
 		}
 	}
 	o.batch, o.history = "", ""
 	var first error
 	for _, row := range jobs {
-		project, _, _ := strings.Cut(row[2], "/")
-		o.snapshot = string(snapshots[project])
-		o.pos = row
-		if e = ctlSubmit(ctx, hs, "run", o); first == nil {
+		rowOptions := o
+		rowOptions.snapshot, rowOptions.modules = string(row.project.snapshot), row.modules
+		if e = ctlSubmitJob(ctx, hs, "run", rowOptions, rebaseInput{}, &row); first == nil {
 			first = e
 		}
 	}

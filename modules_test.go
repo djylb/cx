@@ -64,7 +64,7 @@ func TestModuleClaims(t *testing.T) {
 		{"overlapping dependency", "app", moduleClaim{Name: "shared", Paths: []string{"src/ui/panel"}}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			overlap, dependency := moduleClaimRelation(req, tc.repo, []moduleClaim{tc.claim})
+			overlap, dependency := moduleClaimRelation(req, tc.repo, []moduleClaim{tc.claim}, false)
 			if (len(overlap) > 0) != tc.overlap || (len(dependency) > 0) != tc.dependency {
 				t.Fatalf("overlap %v, dependency %v", overlap, dependency)
 			}

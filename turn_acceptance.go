@@ -68,6 +68,22 @@ func runTurnAcceptance(ctx context.Context, dir, folder string, c config) turnAc
 	}
 	defer removeTreeBestEffort(scratch.dir)
 	result.Status = "passed"
+	if c.Work.checksModuleWriteScope() {
+		started := time.Now()
+		check, err := c.Work.checkModuleWriteScope(setup, scratch, folder, meta.Repositories)
+		check.Duration = time.Since(started).Milliseconds()
+		if err != nil {
+			check.Exit, check.Tail = -1, err.Error()
+			result.Status = "unknown"
+			if ctx.Err() != nil {
+				result.Status = "interrupted"
+			}
+		} else if check.Exit != 0 {
+			result.Status = "failed"
+		}
+		check.Tail = c.secret.text(check.Tail)
+		result.Checks = append(result.Checks, check)
+	}
 	timeout := c.Work.AcceptTimeout
 	if timeout <= 0 {
 		timeout = defaultAcceptTimeout

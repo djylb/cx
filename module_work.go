@@ -22,12 +22,13 @@ const (
 )
 
 type moduleDefinition struct {
-	Name    string     `json:"name"`
-	Paths   []string   `json:"paths,omitempty"`
-	Accept  [][]string `json:"accept,omitempty"`
-	Context []string   `json:"context,omitempty"`
-	Deps    []string   `json:"deps,omitempty"`
-	Hotspot bool       `json:"hotspot,omitempty"`
+	Name         string     `json:"name"`
+	Paths        []string   `json:"paths,omitempty"`
+	ExcludePaths []string   `json:"exclude_paths,omitempty"`
+	Accept       [][]string `json:"accept,omitempty"`
+	Context      []string   `json:"context,omitempty"`
+	Deps         []string   `json:"deps,omitempty"`
+	Hotspot      bool       `json:"hotspot,omitempty"`
 }
 
 type moduleTable struct {
@@ -343,6 +344,13 @@ func decodeModuleTable(in io.Reader, limit int64) (moduleTable, error) {
 	if err != nil {
 		return table, fmt.Errorf("decode module table: %w", err)
 	}
+	for _, module := range table.Modules {
+		for _, prefix := range module.ExcludePaths {
+			if !validModuleExclusion(prefix) {
+				return table, fmt.Errorf("invalid exclude_paths entry %q for module %q: expected a repository-relative literal path", prefix, module.Name)
+			}
+		}
+	}
 	return table, nil
 }
 
@@ -350,8 +358,28 @@ func validModulePattern(pattern string) bool {
 	return pattern == "." || snapIncludePattern(pattern) && !strings.ContainsAny(pattern, "\r\n")
 }
 
+func validModuleExclusion(prefix string) bool {
+	return prefix == "." || snapIncludePath(prefix) && !strings.ContainsAny(prefix, "*?[\r\n")
+}
+
+func modulePathPrefix(prefix, name string) bool {
+	return prefix == "." || prefix == name || strings.HasPrefix(name, prefix+"/")
+}
+
 func modulePrefixesOverlap(a, b string) bool {
-	return a == "." || b == "." || a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+	return modulePathPrefix(a, b) || modulePathPrefix(b, a)
+}
+
+func moduleExcludesPath(exclusions []string, name string, fold bool) bool {
+	return slices.ContainsFunc(exclusions, func(prefix string) bool {
+		if !validModuleExclusion(prefix) {
+			return false
+		}
+		if fold {
+			prefix = strings.ToLower(prefix)
+		}
+		return modulePathPrefix(prefix, name)
+	})
 }
 
 func modulePatternPrefix(pattern string) string {
@@ -366,7 +394,7 @@ func modulePatternPrefix(pattern string) string {
 
 func matchesModulePattern(pattern, name string) bool {
 	if !strings.ContainsAny(pattern, "*?[") {
-		return pattern == "." || name == pattern || strings.HasPrefix(name, pattern+"/")
+		return modulePathPrefix(pattern, name)
 	}
 	parts := strings.Split(name, "/")
 	matches := make([]bool, len(parts)+1)
@@ -413,9 +441,28 @@ func hotspotFiles(names, patterns []string, fold ...bool) []string {
 	return matches
 }
 
+func (w moduleWork) checksModuleWriteScope() bool {
+	return !w.ReadOnly && slices.ContainsFunc(w.Definitions, func(m moduleDefinition) bool { return len(m.ExcludePaths) > 0 })
+}
+
+func (w moduleWork) moduleWritesPath(name string) bool {
+	if w.FoldPaths {
+		name = strings.ToLower(name)
+	}
+	return slices.ContainsFunc(w.Definitions, func(m moduleDefinition) bool {
+		return !moduleExcludesPath(m.ExcludePaths, name, w.FoldPaths) &&
+			slices.ContainsFunc(m.Paths, func(pattern string) bool {
+				if w.FoldPaths {
+					pattern = strings.ToLower(pattern)
+				}
+				return matchesModulePattern(pattern, name)
+			})
+	})
+}
+
 // hasAcceptance accepts nil: jobs without module work have no checks.
 func hasAcceptance(w *moduleWork) bool {
-	return w != nil && !w.NoAccept && (len(w.AcceptScripts) > 0 ||
+	return w != nil && !w.NoAccept && (w.checksModuleWriteScope() || len(w.AcceptScripts) > 0 ||
 		slices.ContainsFunc(w.Definitions, func(m moduleDefinition) bool { return len(m.Accept) > 0 }))
 }
 

@@ -21,6 +21,7 @@ type queuedJob struct {
 	Rebase         string        `json:",omitempty"`
 	Request        jobSubmission
 	Origin         submissionOrigin
+	claimScan      *moduleClaimScan
 }
 type submissionProgress struct {
 	SnapshotTransfer *snapshotTransfer `json:"snapshot_transfer,omitempty"`
@@ -35,6 +36,7 @@ type submissionProgress struct {
 	Session string `json:"session"`
 	Role    string `json:"role"`
 	Host    string `json:"host"`
+	RunID   string `json:"run_id,omitempty"`
 	Reason  string `json:"reason"`
 	Log     string `json:"log"`
 	Bytes   int64  `json:"uploaded_bytes,omitempty"`
@@ -56,6 +58,65 @@ func submissionDir(host, id string) (string, error) {
 	}
 	return jobDir(root, id)
 }
+
+func lockClaimAdmission(ctx context.Context, project string) (*os.File, error) {
+	root, err := controllerCacheRoot()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := jobPath(filepath.Join(root, "submission-claims"), project)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return lockUntil(ctx, filepath.Join(dir, "admission.lock"))
+}
+
+func controllerClaims(ctx context.Context, hs endpoints, project string) (map[string]claimObservation, error) {
+	rows := make(map[string]claimObservation)
+	for host := range hs {
+		root, err := submissionRoot(host)
+		if err != nil {
+			return nil, err
+		}
+		dir := filepath.Join(root, project)
+		jobs, err := os.ReadDir(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			if err = ctx.Err(); err != nil {
+				return nil, err
+			}
+			jobDir, pathErr := jobPath(dir, job.Name())
+			if !job.IsDir() || pathErr != nil {
+				continue
+			}
+			s, readErr := readSubmissionProgress(jobDir)
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+			// Registration can succeed even if saving the origin fails.
+			if s.State == "submit_failed" && s.RunID != "" {
+				s.State = "submitted"
+			}
+			if s.Host == host && s.Project == project && s.Job == job.Name() && len(s.ModuleClaims) > 0 && activeClaimState(s.State) {
+				rows[host+":"+project+"/"+s.Job] = claimObservation{moduleListing: s.moduleListing,
+					Project: project, Job: s.Job, State: s.State, RunID: s.RunID}
+			}
+		}
+	}
+	return rows, ctx.Err()
+}
+
 func deployJob(ctx context.Context, hs endpoints, h endpoint, q queuedJob, report func(string, int64), snapshot func(*snapshotTransfer), registered func(string)) error {
 	req := q.Request
 	if req.Snapshot != "" {
@@ -91,12 +152,14 @@ func deployJob(ctx context.Context, hs endpoints, h endpoint, q queuedJob, repor
 		if e = sendTask(ctx, h, req, data, func(n int64) { report("packet", n) }); e != nil {
 			return e
 		}
+		report("registering", 0)
 		e = retryTransfer(ctx, func() error {
 			var err error
 			r, err = h.invoke(ctx, 2*time.Minute, false, "start-installed-task", req.ID, snapSum(data))
 			return err
 		})
 	} else {
+		report("registering", 0)
 		r, e = h.call(ctx, 2*time.Minute, "start-job", string(data))
 	}
 	if e != nil {
@@ -169,7 +232,36 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 	if q.OverrideReason != nil {
 		work.ModuleOverride = *q.OverrideReason
 	}
-	unverified, e := checkModuleClaims(ctx, hs, claimAddress{Host: req.Host, Job: req.ID}, q.ClaimSource, work)
+	target := claimAddress{Host: req.Host, Job: req.ID}
+	scan := q.claimScan
+	if scan == nil {
+		scan = &moduleClaimScan{}
+	}
+	var admission *os.File
+	releaseAdmission := func() {
+		if admission != nil {
+			closeBestEffort(admission)
+			admission = nil
+		}
+	}
+	if work.writableClaim() && target.project() != "" {
+		// Sample nodes outside the admission lock. Every local writer checks
+		// the current reservations and publishes its own under the same lock.
+		if scan.nodes != nil {
+			e = scan.refreshConflicts(ctx, hs, target, work)
+		} else {
+			e = scan.sample(ctx, hs, target.project())
+		}
+		if e != nil {
+			return e
+		}
+		admission, e = lockClaimAdmission(ctx, target.project())
+		if e != nil {
+			return e
+		}
+		defer releaseAdmission()
+	}
+	unverified, e := scan.checkModuleClaims(ctx, hs, target, q.ClaimSource, work)
 	if e != nil {
 		return e
 	}
@@ -198,16 +290,6 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 		return e
 	}
 	if worker != nil {
-		if req.writableClaim() {
-			p, j, _ := strings.Cut(req.ID, "/")
-			queued := submissionProgress{moduleListing: req.listing(), State: "submit_pending", Host: req.Host, Project: p, Job: j,
-				Session: req.Session, Role: req.Role, ClaimsUnchecked: unverified, OverrideReason: q.OverrideReason, Reason: "awaiting submission worker", Log: filepath.Join(dir, "submit.log")}
-			if e = writeJSON(filepath.Join(dir, "submission.json"), queued); e != nil {
-				return e
-			}
-		}
-		closeBestEffort(worker)
-		worker = nil
 		exe, launchErr := os.Executable()
 		if launchErr != nil {
 			return launchErr
@@ -226,11 +308,29 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 		}
 		defer closeBestEffort(rd)
 		cmd.Stdout = wr
-		if launchErr = startDetachedWorker(cmd); launchErr != nil {
-			_ = wr.Close()
+		p, j, _ := strings.Cut(req.ID, "/")
+		queued := submissionProgress{moduleListing: req.listing(), State: "submit_pending", Host: req.Host, Project: p, Job: j,
+			Session: req.Session, Role: req.Role, ClaimsUnchecked: unverified, OverrideReason: q.OverrideReason, Reason: "awaiting submission worker", Log: logPath}
+		saveQueued := func() error { return writeJSON(filepath.Join(dir, "submission.json"), queued) }
+		if req.writableClaim() {
+			if e = saveQueued(); e != nil {
+				closeBestEffort(wr)
+				return e
+			}
+		}
+		closeBestEffort(worker)
+		worker = nil
+		launchErr = startDetachedWorker(cmd)
+		closeBestEffort(wr)
+		if launchErr != nil {
+			if req.writableClaim() {
+				code := 1
+				queued.State, queued.Reason, queued.Code = "submit_failed", launchErr.Error(), &code
+				return errors.Join(launchErr, saveQueued())
+			}
 			return launchErr
 		}
-		_ = wr.Close()
+		releaseAdmission()
 		go func() { _ = cmd.Wait() }()
 		ack := make(chan error, 1)
 		go func() {
@@ -251,6 +351,7 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 			return errors.New("submission worker acknowledgement timed out")
 		}
 	}
+	releaseAdmission()
 	if sync {
 		_, e = observeSubmission(ctx, req.Host, req.ID, "wait", transferLimit)
 		if e == nil && unchecked != nil {
@@ -300,7 +401,7 @@ func submissionWorker(ctx context.Context, host, id string) (err error) {
 	var runID string
 	defer func() {
 		code := 0
-		uncertain := runID == "" && (errors.Is(err, ctlExit(9)) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
+		uncertain := s.Phase == "registering" && runID == "" && (errors.Is(err, ctlExit(9)) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 		if err != nil {
 			code = 1
 			if exit, ok := errors.AsType[ctlExit](err); ok {
@@ -316,6 +417,7 @@ func submissionWorker(ctx context.Context, host, id string) (err error) {
 			s.Reason = ""
 		}
 		s.Code = &code
+		s.RunID = runID
 		err = errors.Join(err, writeJSON(path, s))
 	}()
 	hs, e := loadEndpoints()
@@ -336,7 +438,10 @@ func submissionWorker(ctx context.Context, host, id string) (err error) {
 	}
 	// The claim check ran once in queueJob, before the worker started.
 	report := func(phase string, n int64) {
-		s.Phase, s.Bytes = phase, n
+		s.Phase = phase
+		if phase != "registering" {
+			s.Bytes = n
+		}
 		_ = writeJSON(path, s)
 	}
 	return deployJob(ctx, hs, h, q, report, func(receipt *snapshotTransfer) {

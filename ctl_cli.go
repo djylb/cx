@@ -25,7 +25,7 @@ type ctlOptions struct {
 	contextWarn, usageTop, usageTurns, usageContext                                 string
 	modules, accept, keepPaths                                                      []string
 	moduleOverride, changeset, acceptTimeout                                        string
-	waitJobsByHost                                                                  map[string][]string
+	jobsByHost                                                                      map[string][]string
 	env                                                                             []string
 	project, session, tag, cwd, dir, host                                           string
 	child, through                                                                  string
@@ -87,16 +87,16 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error { o.projects = append(o.projects, v); return nil })
 			continue
 		}
-		if op == "wait" && k == "job" {
+		if (op == "wait" || op == "ls") && k == "job" {
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error {
 				host, id, ok := strings.Cut(v, ":")
 				if !ok || host == "" || validateWaitJob(id) != nil {
 					return fmt.Errorf("expected HOST:PROJECT/JOB, got %q", v)
 				}
-				if o.waitJobsByHost == nil {
-					o.waitJobsByHost = make(map[string][]string)
+				if o.jobsByHost == nil {
+					o.jobsByHost = make(map[string][]string)
 				}
-				o.waitJobsByHost[host] = append(o.waitJobsByHost[host], id)
+				o.jobsByHost[host] = append(o.jobsByHost[host], id)
 				return nil
 			})
 			continue
@@ -398,7 +398,7 @@ func controller(ctx context.Context, a []string) error {
 	if op == "fork" || op == "resume" {
 		return ctlRestart(ctx, op, o)
 	}
-	if op == "wait" && !o.any && (o.all || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.waitJobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart) {
+	if op == "wait" && !o.any && (o.all || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.jobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart) {
 		return ctlUsage(op, errors.New("wait filters require --any"))
 	}
 	if op == "wait" && o.any {

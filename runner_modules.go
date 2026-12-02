@@ -89,6 +89,9 @@ func (r *runner) modulePreamble() string {
 		}
 	}
 	for _, module := range work.Definitions {
+		if len(module.Paths) > 0 || len(module.ExcludePaths) > 0 {
+			note = append(note, fmt.Sprintf("Paths for %s (relative to its repository root): %q. Excluded paths: %q.", module.Name, module.Paths, module.ExcludePaths))
+		}
 		if len(module.Deps) > 0 {
 			note = append(note, fmt.Sprintf("Direct dependencies of %s: %s.", module.Name, strings.Join(module.Deps, ", ")))
 		}
@@ -101,7 +104,38 @@ func (r *runner) modulePreamble() string {
 			note = append(note, fmt.Sprintf("Context package for %s: $CX_CONTEXT/modules/%s/%s.md.", module.Name, r.moduleContextVersion, module.Name))
 		}
 	}
+	if work.checksModuleWriteScope() {
+		note = append(note, "Keep writes within the combined declared module paths. Each exclusion removes the path and its descendants from that module's scope. Another selected module can declare those paths. The module declaration is an advisory write scope. --own independently sets the operating-system write boundary.")
+	}
 	return strings.Join(note, "\n")
+}
+
+func (w moduleWork) checkModuleWriteScope(ctx context.Context, scratch moduleScratch, folder string, patches []turnPatch) (acceptanceResult, error) {
+	check := acceptanceResult{Cmd: []string{"module-write-scope"}}
+	var tail acceptanceTail
+	for _, patch := range patches {
+		if patch.Path != w.ModuleRepository || w.ModuleRepositoryID != "" && patch.RepoID != w.ModuleRepositoryID {
+			check.Exit = 1
+			_, _ = fmt.Fprintf(&tail, "Repository %q is outside declared module scope.\n", patch.Path)
+			continue
+		}
+		g := snapGit{ctx: ctx, dir: w.repoDir(scratch.cwd)}
+		paths, err := applyPatchPaths(g, filepath.Join(folder, patch.Patch), nil)
+		if err != nil {
+			return check, err
+		}
+		if len(paths) != patch.Files {
+			return check, errors.New("module scope check could not account for all sealed patch paths")
+		}
+		for _, name := range paths {
+			if !w.moduleWritesPath(name) {
+				check.Exit = 1
+				_, _ = fmt.Fprintf(&tail, "Path %q is outside declared module scope.\n", name)
+			}
+		}
+	}
+	check.Tail, check.Truncated = string(tail.commandTail), tail.truncated
+	return check, nil
 }
 
 func (r *runner) prepareModuleContexts() (map[string]bool, error) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -76,16 +77,18 @@ os.execl("/bin/sh", "sh", "-c", line)
 	for _, plat := range []string{"linux/amd64", "windows/amd64"} {
 		h := endpoint{SSH: "fixture", Platform: plat, CX: filepath.Join(f.home, "missing 'cx'")}
 		ctx, cancel := fixtureContext(t)
-		cmd, err := h.command(ctx, []string{"version"})
+		cmd, err := h.transportCommand(ctx, []string{"version"}, 0)
 		if err != nil {
 			cancel()
 			t.Fatal(err)
 		}
-		b, err := cmd.CombinedOutput()
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err = cmd.runTransport()
 		cancel()
 		var ex *exec.ExitError
-		if !errors.As(err, &ex) || ex.ExitCode() != missingNodeBinary || len(b) != 0 {
-			t.Fatalf("%s probe: %q, %v", plat, b, err)
+		if !errors.As(err, &ex) || ex.ExitCode() != missingNodeBinary || out.Len() != 0 {
+			t.Fatalf("%s probe: %q, %v", plat, out.Bytes(), err)
 		}
 	}
 }

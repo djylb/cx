@@ -719,12 +719,18 @@ func waitEvent(s status, before waitCursor, anchor, cursor stateCursor, outbox u
 	return nil, before
 }
 
+// interruptedTurn identifies a started agent turn left unfinished when the job ended.
+func interruptedTurn(s status) int64 {
+	if isTerminal(s.State) && s.Engine != "cmd" && s.Thread != "" && s.Turn != "" && s.Turn != s.LastCompleted &&
+		(s.TurnStatus == "inProgress" || s.TurnStatus == "interrupted") && !slices.Contains(s.CompactTurns, s.Turn) {
+		return s.Finished + 1
+	}
+	return 0
+}
+
 func (r *waitReport) describeTerminal(ctx context.Context, identity jobIdentity, dir string, ended status) {
 	r.Generation, r.Restarts = ended.Generation, ended.Restarts
-	if ended.Engine != "cmd" && ended.Thread != "" && ended.Turn != "" && ended.Turn != ended.LastCompleted &&
-		(ended.TurnStatus == "inProgress" || ended.TurnStatus == "interrupted") && !slices.Contains(ended.CompactTurns, ended.Turn) {
-		r.InterruptedTurn = ended.Finished + 1
-	}
+	r.InterruptedTurn = interruptedTurn(ended)
 	// Keep the terminal snapshot and cursor fixed. A restart may already have
 	// published a new snapshot while the node was preparing this event.
 	current, _, err := loadJobStatus(dir)

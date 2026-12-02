@@ -46,7 +46,7 @@ func checkMasterWithin(ctx context.Context) error {
 			probe, stop := context.WithTimeout(context.Background(), 3*time.Second)
 			defer stop()
 			// -G expands options and exits before opening a connection.
-			b, e := exec.CommandContext(probe, "ssh", "-G", "-F", os.DevNull, "-oControlMaster=auto", "-oControlPersist=10m", "--", "cx-probe").CombinedOutput()
+			b, e := exec.CommandContext(probe, "ssh", "-G", "-F", os.DevNull, "-oControlMaster=auto", "-oControlPath=none", "-oControlPersist=10m", "--", "cx-probe").CombinedOutput()
 			if (e != nil && unsupportedDiagnostic(runtime.GOOS, string(b))) || (e == nil && !strings.Contains(strings.ToLower(string(b)), "controlmaster auto")) {
 				unsupportedMaster.Store(true)
 			}
@@ -74,6 +74,11 @@ type sshMaster struct {
 }
 
 const sshGenerationBytes = 8
+
+func (m sshMaster) controlOption() string {
+	socket := filepath.Join(filepath.Dir(m.state), "cm-%C-"+m.generation)
+	return "-oControlPath=" + strconv.Quote(filepath.ToSlash(socket))
+}
 
 func endpointSSHOptions(ctx context.Context, host string) ([]string, sshMaster, error) {
 	opts := []string{"-oBatchMode=yes", "-oConnectTimeout=" + strconv.Itoa(int(sshConnect/time.Second))}
@@ -108,7 +113,7 @@ func endpointSSHOptions(ctx context.Context, host string) ([]string, sshMaster, 
 	if !info.IsDir() || !privateSSHDir(info) {
 		return nil, master, fmt.Errorf("SSH control directory must be private: %s", dir)
 	}
-	socket := "cm-%C"
+	path := "-oControlPath=" + strconv.Quote(filepath.ToSlash(filepath.Join(dir, "cm-%C")))
 	if host != "" {
 		sum := sha256.Sum256([]byte(host))
 		master.state = filepath.Join(dir, fmt.Sprintf("master-%x", sum[:sshGenerationBytes]))
@@ -121,9 +126,9 @@ func endpointSSHOptions(ctx context.Context, host string) ([]string, sshMaster, 
 		if e != nil {
 			return nil, master, e
 		}
-		socket += "-" + master.generation
+		path = master.controlOption()
 	}
-	opts = append(opts, "-oControlMaster=auto", "-oControlPath="+strconv.Quote(filepath.ToSlash(filepath.Join(dir, socket))), "-oControlPersist=10m")
+	opts = append(opts, "-oControlMaster=auto", path, "-oControlPersist=10m")
 	return opts, master, nil
 }
 
@@ -165,6 +170,60 @@ func (m sshMaster) retire(ctx context.Context) error {
 	}
 	return e
 }
+
+const (
+	// Leave headroom below OpenSSH's default MaxSessions of ten. Long-lived
+	// observers and streams cannot take the first two slots.
+	sshSessionSlots = 8
+	sshQuerySlots   = 2
+)
+
+type sshSessionAdmissionError struct{ error }
+
+func (e sshSessionAdmissionError) Unwrap() error { return e.error }
+
+func (m *sshMaster) acquireSession(ctx context.Context, long bool) (*os.File, error) {
+	first := 0
+	if long {
+		first = sshQuerySlots
+	}
+	for {
+		if e := ctx.Err(); e != nil {
+			return nil, e
+		}
+		slot, e := m.trySSHSession(first)
+		if slot != nil || e != nil {
+			return slot, e
+		}
+		if e = timeshim.Sleep(ctx, timeshim.Or(contextClock(ctx)), 50*time.Millisecond); e != nil {
+			return nil, e
+		}
+	}
+}
+
+func (m *sshMaster) trySSHSession(first int) (*os.File, error) {
+	guard, e := lockPath(m.state+".lock", os.O_CREATE)
+	if e != nil || guard == nil {
+		return nil, e
+	}
+	defer closeBestEffort(guard)
+	// A waiter follows a retired generation before opening a session.
+	m.generation, e = m.current()
+	if e != nil {
+		return nil, e
+	}
+	for i := first; i < sshSessionSlots; i++ {
+		// Keep the lock files in place: removing a locked inode would let a
+		// second process lock a new inode at the same path.
+		path := fmt.Sprintf("%s-%s-session-%d.lock", m.state, m.generation, i)
+		slot, e := lockPath(path, os.O_CREATE)
+		if slot != nil || e != nil {
+			return slot, e
+		}
+	}
+	return nil, nil
+}
+
 func unsupportedDiagnostic(platform, diag string) bool {
 	if platform != "windows" {
 		return false
@@ -172,6 +231,21 @@ func unsupportedDiagnostic(platform, diag string) bool {
 	s := strings.ToLower(diag)
 	for _, k := range []string{"controlmaster", "controlpath", "controlpersist", "unix_listener", "mux_client", "getsockname failed", "af_unix"} {
 		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// Option parsing can reject the command before SSH opens a session. Runtime
+// mux diagnostics can also arrive after a remote command has started.
+func masterOptionsRejected(platform, diag string) bool {
+	if platform != "windows" || strings.Contains(diag, wireHopReady) {
+		return false
+	}
+	for line := range strings.SplitSeq(strings.ToLower(diag), "\n") {
+		_, option, rejected := strings.Cut(strings.TrimSpace(line), "bad configuration option: ")
+		if rejected && (option == "controlmaster" || option == "controlpath" || option == "controlpersist") {
 			return true
 		}
 	}
@@ -241,7 +315,7 @@ func observationRouteFailure(err error, diag string) (canFailOver, identityRejec
 
 // Acknowledgement or output switches from the connection clock to the
 // silence clock. Only those clocks can produce errWireSilence.
-func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFunc, connect, idle time.Duration, out, diag io.Writer, onReady func(), connectUntilReady bool) (ready bool, err error) {
+func runWithActivity(ctx context.Context, cmd *transportProcess, cancel context.CancelFunc, connect, idle time.Duration, out, diag io.Writer, onReady func(), connectUntilReady bool) (ready bool, err error) {
 	activity := make(chan struct{}, 1)
 	var active, final atomic.Bool
 	// Only the controller can distinguish a silent relay from an acknowledged node.
@@ -263,11 +337,11 @@ func runWithActivity(ctx context.Context, cmd *exec.Cmd, cancel context.CancelFu
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = time.Second
 	}
-	if e := cmd.Start(); e != nil {
+	if e := cmd.startTransport(); e != nil {
 		return false, e
 	}
 	done := make(chan processWait, 1)
-	go func() { done <- processWait{cmd.Wait()} }()
+	go func() { done <- processWait{cmd.waitTransport()} }()
 	timer := timeshim.NewTimer(timeshim.Or(contextClock(ctx)), connect)
 	defer timer.Stop()
 	announce := func() {
@@ -323,14 +397,90 @@ type transportProcess struct {
 	*exec.Cmd
 	ctx               context.Context
 	master            sshMaster
+	longSession       bool
+	session           *os.File
+	watchRequest      []byte
+	watchInput        *os.File
 	connect, idle     time.Duration
 	onReady           func()
 	remote            bool
 	connectUntilReady bool
 }
 
+func (p *transportProcess) releaseSession() {
+	if p.session != nil {
+		closeBestEffort(p.session)
+		p.session = nil
+	}
+}
+
+func (p *transportProcess) startTransport() (err error) {
+	if p.Process != nil {
+		return p.Start()
+	}
+	if p.master.state != "" {
+		old := p.master.controlOption()
+		p.session, err = p.master.acquireSession(p.ctx, p.longSession)
+		if err != nil {
+			return sshSessionAdmissionError{fmt.Errorf("waiting for SSH session: %w", err)}
+		}
+		if current := p.master.controlOption(); current != old {
+			for i, arg := range p.Args {
+				if arg == old {
+					p.Args[i] = current
+					break
+				}
+			}
+		}
+	}
+	defer func() {
+		if err != nil {
+			p.releaseSession()
+		}
+	}()
+	if err = p.ctx.Err(); err != nil {
+		return err
+	}
+	if p.watchRequest != nil {
+		rd, wr, e := os.Pipe()
+		if e != nil {
+			return e
+		}
+		defer closeBestEffort(rd)
+		p.Stdin, p.watchInput = rd, wr
+		if err = p.Start(); err != nil {
+			closeBestEffort(wr)
+			return err
+		}
+		go func() { _, _ = wr.Write(p.watchRequest) }()
+		return nil
+	}
+	return p.Start()
+}
+
+func (p *transportProcess) waitTransport() error {
+	defer p.releaseSession()
+	if p.watchInput != nil {
+		defer closeBestEffort(p.watchInput)
+	}
+	return p.Wait()
+}
+
+func (p *transportProcess) runTransport() error {
+	if e := p.startTransport(); e != nil {
+		return e
+	}
+	return p.waitTransport()
+}
+
 func (p *transportProcess) run(ctx context.Context, cancel context.CancelFunc, out io.Writer, diag *bytes.Buffer) (outcome error) {
-	ready, e := runWithActivity(p.ctx, p.Cmd, cancel, p.connect, p.idle, out, diag, func() {
+	// A canceled stdio transfer must unblock the exec stdin copier even if
+	// the child has already exited and exec.Cmd no longer calls Cancel.
+	if rd, ok := p.Stdin.(*io.PipeReader); ok {
+		stop := context.AfterFunc(p.ctx, func() { closeBestEffort(rd) })
+		defer stop()
+	}
+	ready, e := runWithActivity(p.ctx, p, cancel, p.connect, p.idle, out, diag, func() {
 		p.noteTransport(true, nil)
 		if p.onReady != nil {
 			p.onReady()
@@ -347,15 +497,16 @@ func (p *transportProcess) run(ctx context.Context, cancel context.CancelFunc, o
 		}
 		return cause
 	}
-	if e == nil || p.master.state == "" {
+	if e == nil || p.Process == nil || p.master.state == "" {
 		return e
 	}
-	if !ready && unsupportedDiagnostic(runtime.GOOS, diag.String()) {
+	var ex *exec.ExitError
+	failedBeforeReady := !ready && errors.As(e, &ex) && ex.ExitCode() == 255
+	if failedBeforeReady && masterOptionsRejected(runtime.GOOS, diag.String()) {
 		unsupportedMaster.Store(true)
 		return errSSHMasterUnsupported
 	}
-	var ex *exec.ExitError
-	if errors.Is(e, errWireSilence) || !ready && errors.As(e, &ex) && ex.ExitCode() == 255 {
+	if errors.Is(e, errWireSilence) || failedBeforeReady {
 		if retireErr := p.master.retire(ctx); retireErr != nil && ctx.Err() == nil {
 			diagnosticf("cx: SSH control socket: %v\n", retireErr)
 		}
@@ -390,7 +541,7 @@ func (h endpoint) rawSSH(ctx context.Context, program string, args []string, std
 		}
 		c, stop := context.WithCancel(ctx)
 		cmd := transportProcess{Cmd: exec.CommandContext(c, program, append(opts, args...)...), ctx: c, master: master,
-			connect: sshConnect, idle: idle, host: h.name, remote: true}
+			connect: sshConnect, idle: idle, host: h.name, remote: true, longSession: program == "sftp"}
 		cmd.Stdin = strings.NewReader(stdin)
 		var b, diag bytes.Buffer
 		e = cmd.run(ctx, stop, &b, &diag)
@@ -401,7 +552,8 @@ func (h endpoint) rawSSH(ctx context.Context, program string, args []string, std
 		}
 		if e != nil {
 			var ex *exec.ExitError
-			retry := errors.Is(e, context.DeadlineExceeded) || (errors.As(e, &ex) && ex.ExitCode() == 255)
+			_, admissionFailed := errors.AsType[sshSessionAdmissionError](e)
+			retry := !admissionFailed && (errors.Is(e, context.DeadlineExceeded) || (errors.As(e, &ex) && ex.ExitCode() == 255))
 			if retry && i < 3 && ctx.Err() == nil {
 				if err := pause(ctx, time.Second<<i); err != nil {
 					return nil, err

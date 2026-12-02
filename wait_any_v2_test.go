@@ -187,7 +187,7 @@ func TestWaitAnyUnknownSession(t *testing.T) {
 }
 
 func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
-	for _, mode := range []string{"peer-ready", "recovery", "all-unreachable"} {
+	for _, mode := range []string{"peer-ready", "recovery", "all-unreachable", "peer-pending"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := fixtureContext(t)
 			defer cancel()
@@ -245,6 +245,7 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 					t.Fatal(ctx.Err())
 				}
 			}
+			var diag string
 			nextCall(1)
 			if err := clock.WaitDeadline(ctx, start.Add(time.Second)); err != nil {
 				t.Fatal(err)
@@ -261,6 +262,18 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 				clock.Advance(2 * time.Second)
 				nextCall(3)
 			case "all-unreachable":
+				// A pending host and a confirmed outage have different summaries.
+				// Let both hosts report failure before expiring this observation.
+				for range 2 {
+					select {
+					case line := <-warnings:
+						diag += line
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				clock.Advance(10 * time.Second)
+			case "peer-pending":
 				clock.Advance(10 * time.Second)
 			}
 			select {
@@ -275,7 +288,7 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 					if err != nil || out.String() != "\"recovered\"\n" || readErr != nil || !bytes.Equal(saved, newer) {
 						t.Fatalf("recovered cursor: %s (%v), saved %s (%v)", &out, err, saved, readErr)
 					}
-				case "all-unreachable":
+				case "all-unreachable", "peer-pending":
 					if !errors.Is(err, ctlExit(124)) || out.Len() != 0 {
 						t.Fatalf("offline deadline: %s (%v)", &out, err)
 					}
@@ -284,7 +297,6 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 			close(warnings)
-			var diag string
 			for warning := range warnings {
 				diag += warning
 			}
@@ -758,8 +770,15 @@ func TestWaitAnyFirstTurnTimeoutKeepsWorkspaceForSay(t *testing.T) {
 	if row.Status != "failed" || row.Phase != "ended" {
 		t.Fatalf("retry eligibility: %s", brief)
 	}
-	if result := cliOutput(t, 44, nil, f.cx, "result", addr, "--turn", "1", "--refresh"); len(result) != 0 {
-		t.Fatalf("first turn before recovery: %s", result)
+	for _, opts := range [][]string{{"--turn", "1", "--refresh"}, {"--wait", "--json"}, {}} {
+		result, diag := cliStreams(t, 44, nil, f.cx, append([]string{"result", addr}, opts...)...)
+		if len(result) != 0 || !strings.Contains(diag, "turn 1 not sealed (job is failed)") ||
+			!strings.Contains(diag, "cx patch "+shellQuote(addr)+" --refresh --full") {
+			t.Fatalf("first turn before recovery: stdout=%s stderr=%s", result, diag)
+		}
+	}
+	if patch := cliOutput(t, 0, nil, f.cx, "patch", addr, "--refresh", "--full"); !bytes.Contains(patch, []byte("+first-turn-edit")) {
+		t.Fatalf("retained edit before recovery: %s", patch)
 	}
 	var saved config
 	if err := readJobConfig(dir, &saved); err != nil {
@@ -962,13 +981,14 @@ func TestWaitAnyJobFiltersShareSessionCursor(t *testing.T) {
 	}
 }
 
-func TestWaitAnyInitializesUnselectedHost(t *testing.T) {
+func TestWaitAnyInitializesOnlySelectedHosts(t *testing.T) {
 	f := newControllerFixture(t)
 	root, remote := os.Getenv("CXRUN_STATE"), t.TempDir()
 	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("CX_SESSION", "manager")
-	t.Setenv("CX_HOSTS", "local,worker")
-	config := fmt.Sprintf("[hosts.worker]\nssh='fixture'\ncx=%q\nstate=%q\n", f.cx, remote)
+	t.Setenv("CX_HOSTS", "local,worker,win")
+	calls := filepath.Join(f.home, "ssh-calls")
+	t.Setenv("CX_WAIT_SSH_CALLS", calls)
+	config := fmt.Sprintf("[hosts.worker]\nssh='fixture'\ncx=%q\nstate=%q\n[hosts.win]\nssh='slow'\n", f.cx, remote)
 	if err := os.MkdirAll(filepath.Join(f.home, ".config", "cx"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -977,53 +997,129 @@ func TestWaitAnyInitializesUnselectedHost(t *testing.T) {
 	}
 	script := `#!/bin/sh
 set -eu
+printf '%s\n' "$*" >> "$CX_WAIT_SSH_CALLS"
 if [ "$1" = -G ]; then exit 1; fi
 while [ "$1" != -- ]; do shift; done
-shift 2
+shift
+if [ "$1" = slow ]; then exec sleep 20; fi
+shift
 exec /bin/sh -c "$*"
 `
 	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	r := waitFixture(t, root, "p/job", status{Project: "p", Job: "job", Session: "manager",
-		RunID: "local", Engine: "cmd", State: "done"})
-	if err := r.saveTerminal(); err != nil {
-		t.Fatal(err)
+	add := func(state, job string) {
+		t.Helper()
+		r := waitFixture(t, state, "p/"+job, status{Project: "p", Job: job, Session: "manager",
+			RunID: job, Engine: "cmd", State: "done"})
+		if err := r.saveTerminal(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	w := waitFixture(t, remote, "p/job", status{Project: "p", Job: "job", Session: "manager",
-		RunID: "worker", Engine: "cmd", State: "running"})
-	cliOutput(t, 0, nil, f.cx, "wait", "--any", "--job", "local:p/job", "--from-start", "--timeout", "20s")
-	path, err := cursorFile("wait", "default", "sessions", snapSum([]byte("manager")), "cursor")
+	run := func(code int, cursor string, options ...string) []byte {
+		t.Helper()
+		timeout := "10s"
+		if code == 124 {
+			timeout = "2s"
+		}
+		args := []string{"wait", "--any", "--session", "manager", "--cursor", cursor, "--timeout", timeout}
+		out, diag := cliStreams(t, code, nil, f.cx, append(args, options...)...)
+		if diag != "" || (code == 124 && len(out) != 0) {
+			t.Fatalf("%v: stdout=%s stderr=%s", options, out, diag)
+		}
+		return out
+	}
+	expectEvent := func(out []byte, host, job string) {
+		t.Helper()
+		var row waitReport
+		if err := json.Unmarshal(out, &row); err != nil || row.Host != host || row.Job != job || row.Event != "terminal" {
+			t.Fatalf("expected %s:p/%s terminal: %s (%v)", host, job, out, err)
+		}
+	}
+	cursorPath := func(cursor, host string) string {
+		t.Helper()
+		path, err := cursorFile("wait", cursor, "sessions", snapSum([]byte("manager")), "cursor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(filepath.Dir(path), host+".json")
+	}
+	readCursor := func(cursor, host string) []byte {
+		t.Helper()
+		saved, err := os.ReadFile(cursorPath(cursor, host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+
+	add(root, "local-old")
+	add(remote, "remote-old")
+	expectEvent(run(0, "history", "--host", "local", "--from-start"), "local", "local-old")
+	run(124, "history", "--host", "local")
+	run(124, "now", "--job", "local:p/local-old")
+	if b, err := os.ReadFile(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected SSH calls: %q (%v)", b, err)
+	}
+	for _, cursor := range []string{"history", "now"} {
+		for _, host := range []string{"worker", "win"} {
+			if _, err := os.Stat(cursorPath(cursor, host)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected %s cursor for %s: %v", host, cursor, err)
+			}
+		}
+	}
+
+	// First selection sets the new host's baseline and preserves the existing host's positions.
+	localPosition := readCursor("history", "local")
+	expectEvent(run(0, "history", "--host", "local", "--host", "worker", "--from-start"), "worker", "remote-old")
+	if !bytes.Equal(readCursor("history", "local"), localPosition) {
+		t.Fatal("widening scope changed the existing local cursor")
+	}
+	localPosition = readCursor("now", "local")
+	run(124, "now", "--host", "local", "--host", "worker")
+	var baseline map[string]waitCursor
+	if err := readJSON(cursorPath("now", "worker"), &baseline); err != nil || baseline["p/remote-old"].Terminal == "" {
+		t.Fatalf("new worker baseline: %+v (%v)", baseline, err)
+	}
+	if !bytes.Equal(readCursor("now", "local"), localPosition) {
+		t.Fatal("widening scope changed the existing local baseline")
+	}
+	add(remote, "remote-new")
+	expectEvent(run(0, "now", "--host", "worker"), "worker", "remote-new")
+
+	workerPosition := readCursor("now", "worker")
+	sshCalls, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var baseline map[string]waitCursor
-	if err := readJSON(filepath.Join(filepath.Dir(path), "worker.json"), &baseline); err != nil || baseline["p/job"].RunID != "worker" {
-		t.Fatalf("unselected host baseline: %+v (%v)", baseline, err)
+	add(root, "local-new")
+	expectEvent(run(0, "now", "--host", "local"), "local", "local-new")
+	if after, err := os.ReadFile(calls); err != nil || !bytes.Equal(after, sshCalls) {
+		t.Fatalf("resuming the local cursor made SSH calls: %q (%v)", after, err)
 	}
-	w.s.State, w.s.Finished, w.s.LastCompleted, w.s.CompletedStatus = "done", 1, "one", "completed"
-	if err := w.saveTerminal(); err != nil {
-		t.Fatal(err)
-	}
-	out := cliOutput(t, 0, nil, f.cx, "wait", "--any", "--job", "worker:p/job", "--timeout", "20s")
-	var row waitReport
-	if err := json.Unmarshal(out, &row); err != nil || row.Host != "worker" || row.Turn != 1 {
-		t.Fatalf("expected worker completion: %s (%v)", out, err)
+	if !bytes.Equal(readCursor("now", "worker"), workerPosition) {
+		t.Fatal("resuming the local cursor changed the worker position")
 	}
 
-	// Lose only the first RPC for a new cursor. The initialization warning
-	// and the succeeding poll belong to the same outage.
+	// A selected peer with a pending baseline cannot block local delivery.
+	expectEvent(run(0, "slow-peer", "--job", "local:p/local-old", "--job", "win:p/job", "--from-start"), "local", "local-old")
+
+	// A baseline timeout followed by a transport failure should report only
+	// the transport outage, then recover on the first successful baseline.
 	t.Setenv("CX_FIXTURE_FIRST_CALL", filepath.Join(f.home, "first-call"))
-	script = strings.Replace(script, "shift 2", `shift 2
-if mkdir "$CX_FIXTURE_FIRST_CALL" 2>/dev/null; then exit 255; fi`, 1)
+	t.Setenv("CX_FIXTURE_DISCONNECT", filepath.Join(f.home, "disconnect"))
+	script = strings.Replace(script, "exec /bin/sh", `if mkdir "$CX_FIXTURE_FIRST_CALL" 2>/dev/null; then exit 124; fi
+if mkdir "$CX_FIXTURE_DISCONNECT" 2>/dev/null; then exit 255; fi
+exec /bin/sh`, 1)
 	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	out, diagnostic := cliStreams(t, 0, nil, f.cx, "wait", "--any", "--host", "worker", "--cursor", "new", "--from-start", "--timeout", "20s")
+	out, diagnostic := cliStreams(t, 0, nil, f.cx, "wait", "--any", "--session", "manager", "--job", "worker:p/remote-old", "--cursor", "new", "--from-start", "--timeout", "20s")
 	if strings.Count(diagnostic, "worker unavailable, retrying (attempt ") != 1 || strings.Count(diagnostic, "worker recovered after ") != 1 ||
-		!strings.Contains(diagnostic, "connecting to node") || json.Unmarshal(out, &row) != nil || row.Host != "worker" {
+		!strings.Contains(diagnostic, "connecting to node") {
 		t.Fatalf("first poll recovery: stdout=%s stderr=%s", out, diagnostic)
 	}
+	expectEvent(out, "worker", "remote-old")
 }
 
 func TestWaitAnyNewSessionSeedsJobReplacedDuringBaseline(t *testing.T) {

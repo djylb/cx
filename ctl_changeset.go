@@ -108,7 +108,7 @@ func displayChangeset(ctx context.Context, hs endpoints, o ctlOptions, names []s
 		enc := json.NewEncoder(&out)
 		for _, group := range groups {
 			a := applications[group]
-			if filterJob != "" && group.Job != filterJob || len(names) > 0 && !slices.Contains(names, group.Host) {
+			if !o.selectsJob(group.Host, group.Job) || filterJob != "" && group.Job != filterJob || len(names) > 0 && !slices.Contains(names, group.Host) {
 				continue
 			}
 			p, j, _ := strings.Cut(group.Job, "/")

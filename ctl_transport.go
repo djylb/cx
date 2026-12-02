@@ -368,6 +368,8 @@ func nodeCLI(ctx context.Context, args []string) error {
 			return nodeResultAcceptance(ctx, args[1:])
 		case "result-report-kind":
 			return nodeResultReportKind(ctx, args[1:])
+		case "worktree-patch":
+			return nodeWorktreePatch(ctx, args[1:])
 		case "result-download":
 			return nodeResult(ctx, args[1:])
 		case "observe-result":
@@ -452,15 +454,6 @@ func windowsNodeCommand(binary string, argv []string, probe bool) string {
 	return psCommand(script)
 }
 
-func (h endpoint) command(ctx context.Context, args []string) (*exec.Cmd, error) {
-	// These callers manage their own clocks around the returned command.
-	cmd, e := h.transportCommand(ctx, args, 0)
-	if e != nil {
-		return nil, e
-	}
-	return cmd.Cmd, nil
-}
-
 type relayTarget struct {
 	endpoint
 	Idle time.Duration `json:"idle"`
@@ -504,7 +497,8 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 		watch = watch[2:]
 	}
 	engineQuery := len(watch) > 0 && (watch[0] == "models" || watch[0] == "account-limits" || watch[0] == "facts" || watch[0] == "doctor")
-	live := engineQuery || len(watch) > 0 && (watch[0] == "snap-peer-publish" || watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "follow")
+	long := len(watch) > 0 && (watch[0] == "snap-peer-publish" || watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "worktree-patch" || watch[0] == "follow")
+	live := engineQuery || long
 	if live {
 		argv[1] = "watch-wire"
 	}
@@ -512,7 +506,7 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 	if stream {
 		argv = append(argv, base64.RawURLEncoding.EncodeToString(b))
 	}
-	cmd := &transportProcess{ctx: ctx, host: h.name, remote: h.SSH != "", connect: idle, idle: idle}
+	cmd := &transportProcess{ctx: ctx, host: h.name, remote: h.SSH != "", connect: idle, idle: idle, longSession: long || stream}
 	if h.SSH == "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -536,19 +530,20 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 		cmd.master, cmd.connect = master, sshConnect
 	}
 	if live {
-		wr, e := cmd.StdinPipe()
-		if e != nil {
-			return nil, e
+		cmd.watchRequest = append(b, '\n')
+		// EOF cancels watch-wire on the node. Start opens the pipe after admission.
+		cmd.Cancel = func() error {
+			if cmd.watchInput != nil {
+				return cmd.watchInput.Close()
+			}
+			return nil
 		}
-		// EOF cancels watch-wire on the node. Start and Wait own the child end.
-		cmd.Cancel = wr.Close
 		cmd.WaitDelay = time.Second
 		if engineQuery {
 			// Let the node reap its private engine/server before the transport
 			// kills it, including when cancellation arrives during startup.
 			cmd.WaitDelay = modelsCleanupTimeout
 		}
-		go func() { _, _ = wr.Write(append(b, '\n')) }()
 	} else if !stream {
 		cmd.Stdin = bytes.NewReader(b)
 	}
@@ -580,21 +575,29 @@ func (h endpoint) runIdle(ctx context.Context, out io.Writer, args ...string) (s
 
 func (h endpoint) callIdle(ctx context.Context, step string, args ...string) (reply, error) {
 	var out bytes.Buffer
-	diag, err := h.runIdle(ctx, &out, args...)
+	code, err := h.callIdleTo(ctx, &out, step, args...)
+	if err != nil {
+		return reply{}, err
+	}
+	return reply{data: out.Bytes(), code: code}, nil
+}
+
+func (h endpoint) callIdleTo(ctx context.Context, out io.Writer, step string, args ...string) (int, error) {
+	diag, err := h.runIdle(ctx, out, args...)
 	if err == nil {
-		return reply{data: out.Bytes()}, nil
+		return 0, nil
 	}
 	if code, ok := h.nodeExit(err); ok {
 		if diag != "" {
 			diagnosticf("%s: %s\n", step, diag)
 		}
-		return reply{data: out.Bytes(), code: code}, nil
+		return code, nil
 	}
 	err = idleCallError(ctx, step, diag, err)
 	if errors.Is(err, ctlExit(9)) {
 		diagnosticf("cx: %v\n", err)
 	}
-	return reply{}, err
+	return 0, err
 }
 
 func (h endpoint) nodeExit(err error) (int, bool) {
@@ -684,6 +687,9 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 				return reply{}, fmt.Errorf("%w: %w", ctlExit(9), err)
 			}
 			return reply{}, errors.Join(ctlExit(9), cause)
+		}
+		if _, admissionFailed := errors.AsType[sshSessionAdmissionError](err); admissionFailed {
+			return reply{}, fmt.Errorf("%w: %w", ctlExit(9), err)
 		}
 		if opts.observation != "" && h.observationRelay != nil && ctx.Err() == nil {
 			canFailOver, identityRejected := observationRouteFailure(err, diag.String())
@@ -796,7 +802,7 @@ func relayNode(ctx context.Context, args []string) error {
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
 			cmd.WaitDelay = time.Second
-			e = cmd.Run()
+			e = cmd.runTransport()
 		}
 		stop()
 		if errors.Is(e, errSSHMasterUnsupported) {

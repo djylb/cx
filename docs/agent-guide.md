@@ -30,6 +30,15 @@ cx exec local --wait --queue-timeout 10s --timeout 5s --script "$script" --shell
 
 Scripts default to `sh` on Unix and `powershell` on Windows. Choose an installed interpreter with `--shell`.
 
+Direct commands resolve executables using the execution node's job PATH, including the selected profile and job environment overrides. An agent that starts a login shell can pick up a different PATH from the account's startup files. When the same Rust snapshot behaves differently, run `command -v cargo` and `cargo -V` in both environments. On a host with rustup and its stable toolchain installed, this command loads the account's Bash login environment, prints the Cargo versions, and checks the snapshot with the chosen toolchain.
+
+```sh
+cx run HOST DIR rust-check --cmd -- bash -lc \
+  'command -v cargo && cargo -V && rustup run stable cargo -V && rustup run stable cargo check --offline'
+```
+
+For a versioned project toolchain, replace `stable` in both invocations with its installed version. The offline check uses dependencies already available on the node.
+
 ### Check engines and models
 
 ```sh
@@ -103,7 +112,21 @@ cx apply app/update-api
 cx ls --all --changeset release-7 --json
 ```
 
-Repeat `--module` to claim several modules. An active writer with the same module or an overlapping path scope can block submission. Coordinate with the listed job or pass `--module-override "reason"` to continue and record the decision. Active writers for direct dependencies also produce a warning. Overlapping scopes still conflict. Claims are checked against reachable nodes at dispatch. Concurrent submissions can both pass, and pending asynchronous submissions become visible when registered. Check `claims_unchecked` in `cx run --json`. Fork and rebase report an active source so you can close it before starting a second writer. Refresh checks the new scope. For a job that only inspects the checkout, use `--sandbox read-only`.
+Repeat `--module` to claim several modules. An active writer with the same module or an overlapping path scope can block submission. Coordinate with the listed job or pass `--module-override "reason"` to continue and record the decision. Active writers for direct dependencies also produce a warning. Overlapping scopes still conflict. Claims are checked against reachable nodes at dispatch. Controllers sharing the same cache reserve pending writes before registration. A batch observes refreshes, resumes and work from independent controllers at the time it reads the nodes. Check `claims_unchecked` in `cx run --json`. Fork and rebase report an active source so you can close it before starting a second writer. Refresh checks the new scope. For a job that only inspects the checkout, use `--sandbox read-only`.
+
+A parent module can leave a subtree to another job. For example, declare `"paths": ["src/**"], "exclude_paths": ["src/parser"]` on the parent and `"paths": ["src/parser"]` on the parser module. Each exclusion is a literal repository-relative path and covers its descendants. With exclusions enabled, acceptance checks the sealed patch against the combined scope of the job's selected modules. Use `--own` when the agent also needs an enforced filesystem write boundary.
+
+### Dispatch and observe a batch
+
+Group prompts for the same host and model in a tab-separated file. The first two columns are the tag and prompt file. An optional third column is a JSON array of module names for that row. The batch checks the target configuration once and takes one full claim listing per host and writable project. Later rows include newly admitted writers and recheck registered conflicts that may have finished. An empty array clears the row’s module selection. Two-column rows inherit the command's `--module` options.
+
+```sh
+printf '%s\t%s\t%s\n' update-api api.txt '["api"]' update-parser parser.txt '["parser"]' > jobs.tsv
+cx run builder ./app --batch jobs.tsv --project demo --session release-7 --json
+cx ls --session release-7 --host builder --brief --json
+```
+
+Use the same session on each destination. To inspect individual receipts across sessions, run `cx ls --all --job builder:demo/update-api --job tester:demo/check-parser --brief --json`. Each output row identifies its host. A controller's `submitting` row confirms receipt. The node supplies the running state, `queue_reason` when queued and `completed_turns` when turns seal. If the node is offline and no cached row exists, a known registration appears as `submitted` with `node_unavailable: true`. A cached node row has `stale: true` and an `as_of` timestamp.
 
 The first prompt lists the claims, direct dependencies and generated context at `$CX_CONTEXT/modules/NAME.md`. A refreshed prompt gives the path for its new baseline. If a context command fails, the prompt points to the progress log and the job continues. Include the supplied `Changeset: ID` trailer when committing. After applying, use `ls --changeset ID --json` on the applying controller to look up applied turns, target HEADs at apply time, and result trees. Find final commits by their changeset trailers.
 
@@ -237,7 +260,7 @@ When a host is unreachable, `cx ls` shows its cached jobs with the time of the l
 
 ## Collect, review, and clean up
 
-1. Use `cx result JOB` to collect and preview a sealed turn. Add `--full` for the full report, `--path` for its absolute local path on one line, `--json` for metadata and artifact paths, or `--log` for the full log. Use `--turn N` to select a turn. By default, cx selects the active turn or the latest sealed turn if the job is idle. Add `--wait` to wait for the selected turn to seal. The overall deadline covers status lookup, waiting, and collection. It defaults to `CXRUN_MONITOR_TIMEOUT` or 24 hours. Collection also has a per-turn limit of `CX_COLLECT_LIMIT` seconds (30 minutes by default). An explicit `--timeout` sets the overall deadline and overrides the collection limit. Result node calls time out after 120 seconds without progress by default. Set `CX_TRANSFER_IDLE` in seconds to change this window. Exit 124 indicates an observation deadline, including during status lookup without `--wait`. Exit 44 reports an unavailable result or a collection failure, including a download deadline, on stderr. `--path` can reuse a cached report and downloads the standard archive on a cache miss.
+1. Use `cx result JOB` to collect and preview a sealed turn. Add `--full` for the full report, `--path` for its absolute local path on one line, `--json` for metadata and artifact paths, or `--log` for the full log. Use `--turn N` to select a turn. By default, cx selects the active turn or the latest sealed turn if the job is idle. Add `--wait` to wait for the selected turn to seal. The overall deadline covers status lookup, waiting, and collection. It defaults to `CXRUN_MONITOR_TIMEOUT` or 24 hours. Collection also has a per-turn limit of `CX_COLLECT_LIMIT` seconds (30 minutes by default). An explicit `--timeout` sets the overall deadline and overrides the collection limit. Result node calls time out after 120 seconds without progress by default. Set `CX_TRANSFER_IDLE` in seconds to change this window. Exit 124 indicates an observation deadline, including during status lookup without `--wait`. Exit 44 reports an unavailable result or a collection failure, including a download deadline, on stderr. If the job ended before sealing the requested agent turn, use `cx patch JOB --refresh --full` before closing to export the retained snapshot worktree. `--path` can reuse a cached report and downloads the standard archive on a cache miss.
 2. Inspect all changed repositories with `cx patch JOB`, or use `cx patch JOB --full --repo PATH` for a single repository. Use `cx apply JOB` to apply changes across all repositories or add `--repo PATH` to select one. Commit through the project's Git workflow.
 3. By default, `cx patch` and `cx apply` start after the last applied turn for each repository in the job run, or at the selected result’s baseline if there is no apply record for that repository on that baseline. Patch headers show each starting turn. Use `--since-turn 1` for the cumulative patch or `--since-turn N` for turns N through the latest sealed turn. Add `--turn M` to pin the inclusive end even while the job continues. For just turn M relative to its predecessor, use `--turn M --incremental` with either command. An earlier start is clipped to the first turn of the selected baseline. Run incremental operations from the submitting controller. Ranges and `--incremental` query the node for the current job registration, including with `--repo`. A plain historical `cx patch JOB --turn M` can use the last cached registration offline. Add `--refresh` to check which registration currently owns the name.
 

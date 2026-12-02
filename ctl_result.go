@@ -692,6 +692,7 @@ type resultSelection int
 
 const (
 	currentResult resultSelection = iota
+	includeInterruptedTurn
 	waitForResult
 	latestSealedResult
 )
@@ -724,35 +725,39 @@ func selectResultTurn(ctx context.Context, h endpoint, id, turn string, selectio
 			if s.Finished == 0 || s.LastCompleted == "" {
 				return s, target, resultUnavailable("no completed turn selected by the job")
 			}
+		} else if n := interruptedTurn(s); n > 0 && (selection == includeInterruptedTurn || selection == waitForResult) {
+			target.Number = n
 		} else if resultInProgress(s) {
 			target.Number++
 		} else if !readyResult(s) && (selection != waitForResult || s.LastCompleted == "") {
 			return s, target, resultUnavailable("no completed turn selected by the job")
 		}
 	}
+	if selection == waitForResult && !resultTurnCompleted(s, target.Number) && !isTerminal(s.State) {
+		r, err = h.callIdle(ctx, "wait for result turn", "observe-result", id, target.RunID, strconv.FormatInt(target.Number, 10))
+		if err != nil {
+			return s, target, err
+		}
+		if r.code != 0 {
+			return s, target, r.output()
+		}
+		s = status{}
+		if err = json.Unmarshal(r.data, &s); err != nil {
+			return s, target, err
+		}
+		if s.RunID != target.RunID {
+			return s, target, errJobReplaced
+		}
+	}
 	if !resultTurnCompleted(s, target.Number) {
-		if selection != waitForResult {
+		if !isTerminal(s.State) {
 			return s, target, unsealedTurn(target.Number)
 		}
-		if !isTerminal(s.State) {
-			r, err = h.callIdle(ctx, "wait for result turn", "observe-result", id, target.RunID, strconv.FormatInt(target.Number, 10))
-			if err != nil {
-				return s, target, err
-			}
-			if r.code != 0 {
-				return s, target, r.output()
-			}
-			s = status{}
-			if err = json.Unmarshal(r.data, &s); err != nil {
-				return s, target, err
-			}
-			if s.RunID != target.RunID {
-				return s, target, errJobReplaced
-			}
+		reason := fmt.Sprintf("turn %d not sealed (job is %s)", target.Number, s.State)
+		if target.Number > 0 && target.Number == interruptedTurn(s) {
+			reason += fmt.Sprintf("; if the snapshot worktree is retained, collect its changes before closing with cx patch %s --refresh --full", shellQuote(h.name+":"+id))
 		}
-		if !resultTurnCompleted(s, target.Number) {
-			return s, target, resultUnavailable(fmt.Sprintf("turn %d not sealed (job is %s)", target.Number, s.State))
-		}
+		return s, target, resultUnavailable(reason)
 	}
 	if turn == "" && target.Number == s.Finished {
 		target.TurnID = s.LastCompleted
@@ -762,10 +767,13 @@ func selectResultTurn(ctx context.Context, h endpoint, id, turn string, selectio
 
 func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err error) {
 	selection := currentResult
-	if op == "result" && o.wait {
+	switch {
+	case op == "result" && o.wait:
 		selection = waitForResult
-	} else if (op == "apply" || op == "patch") && (o.sinceTurn != "" || o.incremental) {
+	case (op == "apply" || op == "patch") && (o.sinceTurn != "" || o.incremental):
 		selection = latestSealedResult
+	case op == "result" || op == "patch" && o.refresh && o.turn == "":
+		selection = includeInterruptedTurn
 	}
 	if op == "result" {
 		limit, e := observation(o.timeout)
@@ -857,6 +865,9 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	}
 	s, target, e := selectResultTurn(ctx, h, id, o.turn, selection)
 	if e != nil {
+		if op == "patch" && selection == includeInterruptedTurn && errors.Is(e, ctlExit(44)) && target.Number > 0 && target.Number == interruptedTurn(s) {
+			return collectWorktreePatch(ctx, h, id, s, o)
+		}
 		return e
 	}
 	n := target.Number

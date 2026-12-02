@@ -63,7 +63,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_queue.go":       {"queueJob": 1},
 		"ctl_setup.go":       {"receive": 1, "fileHash": 1, "installNode": 2, "upload": 1},
 		"ctl_ssh.go":         {"current": 1, "next": 1},
-		"ctl_submit.go":      {"controllerPolicy": 1, "ctlSubmitWithRebase": 1, "submitBatch": 1},
+		"ctl_submit.go":      {"controllerPolicy": 1, "ctlSubmitJob": 1, "submitBatch": 1},
 		"facts.go":           {"osVersion": 1, "platformFacts": 3, "fingerprint": 1},
 		"main.go":            {"atomicWriteSync": 2},
 		"snap_freeze.go":     {"snapStage": 1, "snapCapture": 1},
@@ -84,7 +84,8 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"preinstallDoctor": true, "installNode": true, "receiveTask": true, "cacheNode": true,
 		"submitScript": true, "rememberRoute": true, "loadEndpoints": true,
 		"controller": true, "nodeCLI": true, "transportCommand": true, "retire": true,
-		"loadSnapshot": true, "ReceiveSnapshot": true, "sendPacket": true,
+		"trySSHSession": true, // Locks and generation files under the private SSH control directory.
+		"loadSnapshot":  true, "ReceiveSnapshot": true, "sendPacket": true,
 		"writeStream": true, "copyFile": true, "prepareCaches": true}
 	type body struct {
 		calls []string

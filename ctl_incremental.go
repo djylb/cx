@@ -82,6 +82,27 @@ func ctlSealedPatches(ctx context.Context, h endpoint, host, id, runID, dir, op 
 	return preview(out.Bytes(), o)
 }
 
+type patchRepoFilter struct {
+	repo      string
+	available []string
+}
+
+func (f *patchRepoFilter) matches(path, repoID string) bool {
+	if f.repo == "" {
+		return true
+	}
+	f.available = append(f.available, path)
+	return f.repo == path || f.repo == repoID
+}
+
+func (f *patchRepoFilter) selected(rows []selectedPatch) ([]selectedPatch, error) {
+	if f.repo != "" && len(rows) != 1 {
+		slices.Sort(f.available)
+		return nil, fmt.Errorf("--repo %q must select one snapshot member. Available paths for this range: %q", f.repo, f.available)
+	}
+	return rows, nil
+}
+
 func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scratch string, o ctlOptions, current turnResult) ([]selectedPatch, error) {
 	first := max(1, current.Baseline.FromTurn)
 	var since int64
@@ -109,31 +130,17 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 	if since != 0 {
 		since = max(first, since)
 	}
-	var available []string
-	matches := func(path, repoID string) bool {
-		if o.repo == "" {
-			return true
-		}
-		available = append(available, path)
-		return o.repo == path || o.repo == repoID
-	}
+	filter := patchRepoFilter{repo: o.repo}
 	var rows []selectedPatch
-	selection := func() ([]selectedPatch, error) {
-		if o.repo != "" && len(rows) != 1 {
-			slices.Sort(available)
-			return nil, fmt.Errorf("--repo %q must select one snapshot member. Available paths for this range: %q", o.repo, available)
-		}
-		return rows, nil
-	}
 	latestRows := make(map[string]turnPatch, len(current.Repositories))
 	for _, row := range current.Repositories {
 		latestRows[row.Path] = row
-		if since <= first && applied[row.Path].Turn < first && matches(row.Path, row.RepoID) {
+		if since <= first && applied[row.Path].Turn < first && filter.matches(row.Path, row.RepoID) {
 			rows = append(rows, selectedPatch{turnPatch: row, dir: latest, since: first})
 		}
 	}
 	if since <= first && len(applied) == 0 {
-		return selection()
+		return filter.selected(rows)
 	}
 
 	_, store, manifest, err := applyOrigin(latest)
@@ -150,7 +157,7 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 		if since == 0 {
 			baseTurn = applied[repo.Path].Turn
 		}
-		if baseTurn < first || !matches(repo.Path, repo.RepoID) {
+		if baseTurn < first || !filter.matches(repo.Path, repo.RepoID) {
 			continue
 		}
 		if baseTurn >= current.Turn {
@@ -194,7 +201,7 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 		rows = append(rows, selectedPatch{turnPatch: row, dir: scratch, since: baseTurn + 1})
 	}
 	slices.SortFunc(rows, func(a, b selectedPatch) int { return strings.Compare(a.Path, b.Path) })
-	return selection()
+	return filter.selected(rows)
 }
 
 func appliedToTargets(ctx context.Context, job appliedJob, resultDir, target string) (map[string]appliedRepo, error) {

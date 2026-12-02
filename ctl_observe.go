@@ -27,7 +27,11 @@ func listingJobID(row fields) string {
 	return strings.TrimLeft(fmt.Sprint(row["project"], "/", row["job"]), "/")
 }
 
-func mergeSubmissionRows(ctx context.Context, host, filter string, o ctlOptions, rows []fields) ([]fields, error) {
+func (o ctlOptions) selectsJob(host, id string) bool {
+	return len(o.jobsByHost) == 0 || slices.Contains(o.jobsByHost[host], id)
+}
+
+func mergeSubmissionRows(ctx context.Context, host, filter string, o ctlOptions, rows []fields, nodeFailed bool) ([]fields, error) {
 	root, err := submissionRoot(host)
 	if err != nil {
 		return nil, err
@@ -60,7 +64,7 @@ func mergeSubmissionRows(ctx context.Context, host, filter string, o ctlOptions,
 				return nil, err
 			}
 			id := p + "/" + job.Name()
-			if !job.IsDir() || registered[id] || filter != "" && id != filter {
+			if !o.selectsJob(host, id) || !job.IsDir() || registered[id] || filter != "" && id != filter {
 				continue
 			}
 			dir, pathErr := jobDir(root, id)
@@ -74,9 +78,17 @@ func mergeSubmissionRows(ctx context.Context, host, filter string, o ctlOptions,
 			if progressErr != nil {
 				return nil, progressErr
 			}
-			if s.Host != host || s.Project != p || s.Job != job.Name() ||
-				o.session != "" && s.Session != o.session ||
-				s.State != "submitting" && s.State != "submit_pending" && s.State != "submit_unverified" && s.State != "submit_failed" {
+			if s.Host != host || s.Project != p || s.Job != job.Name() || o.session != "" && s.Session != o.session {
+				continue
+			}
+			switch s.State {
+			case "submitting", "submit_pending", "submit_unverified", "submit_failed":
+			case "submitted":
+				// A receipt proves registration even if this node has never been observed.
+				if !nodeFailed || (filter == "" && len(o.jobsByHost) == 0 && !o.explicitSession) {
+					continue
+				}
+			default:
 				continue
 			}
 			data, marshalErr := json.Marshal(s)
@@ -86,6 +98,9 @@ func mergeSubmissionRows(ctx context.Context, host, filter string, o ctlOptions,
 			var row fields
 			if decodeErr := decodeRows(data, &row); decodeErr != nil {
 				return nil, decodeErr
+			}
+			if nodeFailed {
+				row["node_unavailable"] = true
 			}
 			rows = append(rows, row)
 		}
@@ -153,6 +168,20 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 	names, selectionErr := hs.selectedNames(o.hosts)
 	if selectionErr != nil {
 		return selectionErr
+	}
+	if len(o.jobsByHost) > 0 {
+		if len(o.pos) > 0 {
+			return ctlUsage(op, errors.New("use either a positional job or repeated --job selections"))
+		}
+		names = slices.Sorted(maps.Keys(o.jobsByHost))
+		for _, host := range names {
+			if _, err := hs.get(host); err != nil {
+				return err
+			}
+			if len(o.hosts) > 0 && !slices.Contains(o.hosts, host) {
+				return fmt.Errorf("job host %q is outside the --host selection", host)
+			}
+		}
 	}
 	filter := ""
 	if op == "doctor" && len(o.pos) > 0 {
@@ -338,7 +367,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				diagnosticf("%s: ls cache: %v\n", name, cacheErr)
 			}
 			rows = slices.DeleteFunc(rows, func(row fields) bool {
-				return (o.project != "" && row["project"] != o.project) ||
+				return !o.selectsJob(name, listingJobID(row)) || (o.project != "" && row["project"] != o.project) ||
 					(o.session != "" && row["session"] != o.session)
 			})
 			if asOf != "" {
@@ -348,7 +377,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					row["host"] = name
 				}
 			}
-			rows, e := mergeSubmissionRows(ctx, name, filter, o, rows)
+			rows, e := mergeSubmissionRows(ctx, name, filter, o, rows, nodeFailed)
 			if e != nil {
 				return e
 			}
@@ -403,9 +432,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					if prev[key] == current[key] {
 						continue
 					}
-					row["host"] = name
 				}
 				if o.json {
+					row["host"] = name
 					if e := enc.Encode(row); e != nil {
 						return e
 					}
