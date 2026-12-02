@@ -284,12 +284,35 @@ func TestSnapNodeWire(t *testing.T) {
 	t.Setenv("GORACE", "atexit_sleep_ms=1")
 	child, stop := context.WithTimeout(ctx, 4*time.Second)
 	defer stop()
+	raw, e := os.ReadFile(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	offset := len(raw) / 3
+	snapWriteTest(t, filepath.Join(target, "incoming", hash+".part"), string(raw[:offset]))
+	var expected bytes.Buffer
+	z := gzip.NewWriter(&expected)
+	if _, e = z.Write(raw[offset:]); e != nil {
+		t.Fatal(e)
+	}
+	if e = z.Close(); e != nil {
+		t.Fatal(e)
+	}
 	var got int64
-	if e = snapSend(child, endpoint{}, []string{string(id), hash, strconv.FormatInt(st.Size(), 10)}, p, func(n int64) { got = n }); e != nil {
+	var traffic packetTraffic
+	offer := []string{string(id), hash, strconv.FormatInt(st.Size(), 10)}
+	if e = snapSend(child, endpoint{}, offer, p, func(n int64) { got = n }, &traffic); e != nil {
 		t.Fatalf("cx node wire must dispatch snap-receive to ReceiveSnapshot and preserve streaming stdin: %v", e)
 	}
 	if got != st.Size() {
 		t.Fatalf("progress %d, expected %d", got, st.Size())
+	}
+	if traffic.CacheHit || traffic.PayloadBytes != int64(expected.Len()) {
+		t.Fatalf("resumed wire receipt: %+v, expected %d bytes", traffic, expected.Len())
+	}
+	var hot packetTraffic
+	if e = snapSend(child, endpoint{}, offer, p, nil, &hot); e != nil || !hot.CacheHit || hot.PayloadBytes != 0 {
+		t.Fatalf("warm wire receipt: %+v, %v", hot, e)
 	}
 	if _, _, e = snapManifest(target, string(id)); e != nil {
 		t.Fatal(e)

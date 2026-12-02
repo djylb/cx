@@ -237,11 +237,13 @@ func controlOperands(op string, args []string) ([]string, error) {
 			return nil, fmt.Errorf("unknown flag %s", arg)
 		}
 		if !set {
-			if b, ok := option.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+			b, ok := option.Value.(interface{ IsBoolFlag() bool })
+			switch {
+			case ok && b.IsBoolFlag():
 				value = "true"
-			} else if i+1 == len(args) {
+			case i+1 == len(args):
 				return nil, fmt.Errorf("%s requires a value", arg)
-			} else {
+			default:
 				i++
 				value = args[i]
 			}

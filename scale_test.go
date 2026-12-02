@@ -127,7 +127,7 @@ func TestScaleStatusFromAppServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &brief); err != nil {
 		t.Fatal(line, err)
 	}
-	keys := []string{"project", "job", "session", "status", "phase", "turn_id", "completed_turns", "plan_step", "changed_files", "changed_files_source", "failed_command", "last_event_time", "rate_limit"}
+	keys := []string{"project", "job", "session", "status", "phase", "turn_id", "completed_turns", "last_completed_turn_id", "last_completed_status", "plan_step", "changed_files", "changed_files_source", "failed_command", "last_event_time", "rate_limit"}
 	for _, key := range keys {
 		if brief[key] == nil {
 			t.Fatalf("missing %s in %s", key, line)

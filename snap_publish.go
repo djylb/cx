@@ -528,14 +528,14 @@ func (a *snapAck) Write(b []byte) (int, error) {
 		}
 	}
 }
-func snapSend(ctx context.Context, hub endpoint, args []string, p string, progress func(int64)) error {
+func snapSend(ctx context.Context, hub endpoint, args []string, p string, progress func(int64), traffic *packetTraffic) error {
 	idle, e := snapIdle()
 	if e != nil {
 		return e
 	}
-	return sendPacket(ctx, hub, append(append([]string{"snap-receive"}, args...), idle.String()), p, progress, idle)
+	return sendPacket(ctx, hub, append(append([]string{"snap-receive"}, args...), idle.String()), p, progress, idle, traffic)
 }
-func sendPacket(ctx context.Context, hub endpoint, args []string, p string, progress func(int64), idle time.Duration) error {
+func sendPacket(ctx context.Context, hub endpoint, args []string, p string, progress func(int64), idle time.Duration, traffic *packetTraffic) error {
 	attempt, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd, e := hub.transportCommand(attempt, args, idle)
@@ -558,16 +558,22 @@ func sendPacket(ctx context.Context, hub endpoint, args []string, p string, prog
 		done <- err
 	}()
 	var line string
+	finished := false
 	select {
 	case line = <-a.ready:
 	case e = <-done:
-		if e == nil && a.sent {
-			return nil
+		if e != nil {
+			return fmt.Errorf("transfer handshake: %w %s", e, cleanDiag(diag.Bytes()))
 		}
-		if e == nil {
+		select {
+		case line = <-a.ready:
+			finished = true
+		default:
 			return errors.New("missing transfer acknowledgement")
 		}
-		return fmt.Errorf("transfer handshake: %w %s", e, cleanDiag(diag.Bytes()))
+	}
+	if traffic != nil {
+		traffic.CacheHit = line == "done"
 	}
 	if line != "done" {
 		var n int64
@@ -585,7 +591,11 @@ func sendPacket(ctx context.Context, hub endpoint, args []string, p string, prog
 				if e == nil && n < st.Size() {
 					_, e = f.Seek(n, 0)
 					if e == nil {
-						z := gzip.NewWriter(wr)
+						var output io.Writer = wr
+						if traffic != nil {
+							output = payloadWriter{wr, traffic}
+						}
+						z := gzip.NewWriter(output)
 						_, e = io.Copy(z, f)
 						e = errors.Join(e, z.Close())
 					}
@@ -598,13 +608,45 @@ func sendPacket(ctx context.Context, hub endpoint, args []string, p string, prog
 	if e != nil {
 		cancel()
 	}
-	runErr := <-done
+	var runErr error
+	if !finished {
+		runErr = <-done
+	}
 	if runErr != nil {
 		return fmt.Errorf("packet receive: %w: %s", errors.Join(runErr, e), cleanDiag(diag.Bytes()))
 	}
 	return e
 }
+
+type packetTraffic struct {
+	PayloadBytes int64 `json:"payload_bytes"`
+	CacheHit     bool  `json:"cache_hit"`
+}
+
+type payloadWriter struct {
+	writer  io.Writer
+	traffic *packetTraffic
+}
+
+func (w payloadWriter) Write(p []byte) (int, error) {
+	n, err := w.writer.Write(p)
+	w.traffic.PayloadBytes += int64(n)
+	return n, err
+}
+
 func Publish(ctx context.Context, hub endpoint, sid SnapshotID, progress func(int64)) error {
+	if len(hub.SnapshotSources) == 0 {
+		return publishSnapshot(ctx, hub, sid, progress, nil)
+	}
+	hs, err := loadEndpoints()
+	if err != nil {
+		return err
+	}
+	_, err = hs.publishWithSources(ctx, hub, sid, progress)
+	return err
+}
+
+func publishSnapshot(ctx context.Context, hub endpoint, sid SnapshotID, progress func(int64), traffic *packetTraffic) error {
 	store, e := snapStore()
 	if e != nil {
 		return e
@@ -623,14 +665,16 @@ func Publish(ctx context.Context, hub endpoint, sid SnapshotID, progress func(in
 		if ready, err := snapshotAvailable(ctx, target, id); err != nil {
 			return err
 		} else if ready {
+			if traffic != nil {
+				traffic.CacheHit = true
+			}
 			if progress != nil {
 				progress(0)
 			}
 			return nil
 		}
 	}
-	dest, _ := json.Marshal(hub)
-	receipts := filepath.Join(store, "published", snapSum(dest))
+	receipts := snapshotReceipts(store, hub)
 	if e = os.MkdirAll(receipts, 0700); e != nil {
 		return e
 	}
@@ -670,13 +714,11 @@ func Publish(ctx context.Context, hub endpoint, sid SnapshotID, progress func(in
 				if err != nil {
 					return err
 				}
-				e = snapSend(ctx, hub, []string{id, h, strconv.FormatInt(st.Size(), 10)}, p, progress)
+				e = snapSend(ctx, hub, []string{id, h, strconv.FormatInt(st.Size(), 10)}, p, progress, traffic)
 			}
 			if e == nil {
-				for k := range snapGroups(m) {
-					if e = atomicWrite(filepath.Join(receipts, k), []byte(id)); e != nil {
-						return e
-					}
+				if e = recordPublishedGroups(receipts, id, m); e != nil {
+					return e
 				}
 				return os.Remove(p)
 			}
@@ -691,6 +733,38 @@ func Publish(ctx context.Context, hub endpoint, sid SnapshotID, progress func(in
 			return e
 		}
 	})
+}
+
+func snapshotReceipts(store string, hub endpoint) string {
+	dest, _ := json.Marshal(hub)
+	return filepath.Join(store, "published", snapSum(dest))
+}
+
+func recordPublishedGroups(receipts, id string, m Manifest) error {
+	for k := range snapGroups(m) {
+		if err := atomicWrite(filepath.Join(receipts, k), []byte(id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A verified cache hit or peer import is also a valid base for this sender's
+// next incremental bundle. Keep the same destination receipts as a direct send.
+func rememberConfirmedSnapshot(h endpoint, id string) error {
+	store, err := snapStore()
+	if err != nil {
+		return err
+	}
+	m, _, err := snapManifest(store, id)
+	if err != nil {
+		return err
+	}
+	receipts := snapshotReceipts(store, h)
+	if err = os.MkdirAll(receipts, 0700); err != nil {
+		return err
+	}
+	return recordPublishedGroups(receipts, id, m)
 }
 
 type snapProgress struct {

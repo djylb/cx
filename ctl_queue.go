@@ -23,8 +23,9 @@ type queuedJob struct {
 	Origin         submissionOrigin
 }
 type submissionProgress struct {
-	OverrideReason  *string  `json:"override_reason,omitempty"`
-	ClaimsUnchecked []string `json:"claims_unchecked,omitempty"`
+	SnapshotTransfer *snapshotTransfer `json:"snapshot_transfer,omitempty"`
+	OverrideReason   *string           `json:"override_reason,omitempty"`
+	ClaimsUnchecked  []string          `json:"claims_unchecked,omitempty"`
 	moduleListing
 	Code    *int   `json:"rc"`
 	Phase   string `json:"phase,omitempty"`
@@ -55,11 +56,13 @@ func submissionDir(host, id string) (string, error) {
 	}
 	return jobDir(root, id)
 }
-func deployJob(ctx context.Context, h endpoint, q queuedJob, report func(string, int64), registered func(string)) error {
+func deployJob(ctx context.Context, hs endpoints, h endpoint, q queuedJob, report func(string, int64), snapshot func(*snapshotTransfer), registered func(string)) error {
 	req := q.Request
 	if req.Snapshot != "" {
-		if e := Publish(ctx, h, req.Snapshot, func(n int64) { report("snapshot", n) }); e != nil {
-			return e
+		receipt, err := hs.publishWithSources(ctx, h, req.Snapshot, func(n int64) { report("snapshot", n) })
+		snapshot(receipt)
+		if err != nil {
+			return err
 		}
 		if len(req.Branches) > 0 {
 			m, e := loadSnapshot(req.Snapshot)
@@ -332,7 +335,14 @@ func submissionWorker(ctx context.Context, host, id string) (err error) {
 		h = hs[host]
 	}
 	// The claim check ran once in queueJob, before the worker started.
-	return deployJob(ctx, h, q, func(phase string, n int64) { s.Phase = phase; s.Bytes = n; _ = writeJSON(path, s) }, func(run string) { runID = run })
+	report := func(phase string, n int64) {
+		s.Phase, s.Bytes = phase, n
+		_ = writeJSON(path, s)
+	}
+	return deployJob(ctx, hs, h, q, report, func(receipt *snapshotTransfer) {
+		s.SnapshotTransfer = receipt
+		report("snapshot", s.Bytes)
+	}, func(run string) { runID = run })
 }
 func readSubmissionProgress(dir string) (submissionProgress, error) {
 	var s submissionProgress

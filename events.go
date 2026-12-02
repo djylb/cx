@@ -20,6 +20,7 @@ import (
 
 type item struct {
 	Type, ID, Text, ClientID, Command, Status string
+	Phase                                     string
 	ExitCode                                  *int
 	Path, Cwd                                 string
 	CommandActions                            []commandReadAction
@@ -391,7 +392,7 @@ func (r *runner) begin(id string) error {
 		r.s.ChangedFiles = 0
 	}
 	if r.s.Turn != id || !r.active() {
-		r.lastText = ""
+		r.lastText, r.lastReportKind = "", ""
 		r.turnSince = timeshim.Or(r.clock).Now()
 	}
 	r.s.InputKind = ""
@@ -435,13 +436,13 @@ func (r *runner) finishTurn(t turn, live bool) error {
 	if r.s.Turn != t.ID {
 		r.s.PlanStep = ""
 		r.s.ChangedFiles = 0
-		r.lastText = ""
+		r.lastText, r.lastReportKind = "", ""
 	}
 	for _, i := range t.Items {
 		paths, source := codexReadPaths(i)
 		r.recordReadPaths(t.ID, i.Cwd, paths, source)
 		if i.Type == "agentMessage" {
-			r.lastText = i.Text
+			r.rememberAgentMessage(i)
 		}
 	}
 	report := r.c.secret.reportText(r.lastText)
@@ -692,7 +693,7 @@ func (r *runner) notify(m message) error {
 			}
 		case "agentMessage":
 			if m.Method == "item/completed" {
-				r.lastText = i.Text
+				r.rememberAgentMessage(i)
 				return r.note(m.Method+" agentMessage", i.Text)
 			}
 		case "plan":
@@ -875,10 +876,10 @@ func (r *runner) connectThread() error {
 		return r.recoverInbox(latest)
 	}
 	if latest.ID != "" {
-		r.lastText = ""
+		r.lastText, r.lastReportKind = "", ""
 		for _, i := range latest.Items {
 			if i.Type == "agentMessage" {
-				r.lastText = i.Text
+				r.rememberAgentMessage(i)
 			}
 		}
 		if latest.Error != nil || latest.ID == r.s.LastCompleted && r.s.CompletedStatus == "failed" {

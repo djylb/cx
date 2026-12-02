@@ -446,6 +446,7 @@ type runner struct {
 
 	root, dir            string
 	lastText             string
+	lastReportKind       string
 	moduleContextVersion string
 	usageTurn            string
 	usageGeneration      uint64

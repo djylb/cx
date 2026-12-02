@@ -105,7 +105,7 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 		if e != nil {
 			return e
 		}
-		if e = Publish(ctx, h, id, nil); e != nil {
+		if report.Transfer, e = hs.publishWithSources(ctx, h, id, nil); e != nil {
 			return e
 		}
 		if o.json {

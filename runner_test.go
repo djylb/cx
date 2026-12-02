@@ -273,7 +273,7 @@ func fixtureServer() error {
 				turns[0]["status"], turns[0]["error"] = "failed", fixtureQuotaError
 			}
 			if os.Getenv("FIXMODE") == "first-turn-timeout" {
-				turns[0]["items"] = []fields{{"type": "agentMessage", "text": "partial first turn"}}
+				turns[0]["items"] = []fields{{"type": "agentMessage", "text": "partial first turn", "phase": "commentary"}}
 			}
 			if os.Getenv("FIXMODE") == "revert-empty" {
 				turns = []fields{}
@@ -501,7 +501,7 @@ func fixtureServer() error {
 						return err
 					}
 				} else {
-					notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed", "items": []fields{{"type": "agentMessage", "text": "STATUS: DONE second round"}}}})
+					notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "completed", "items": []fields{{"type": "agentMessage", "text": "STATUS: DONE second round", "phase": "final_answer"}}}})
 				}
 			case "say-recovery":
 				completion := fields{"id": turnID, "status": "completed"}

@@ -44,6 +44,17 @@ const (
 	commandPollInterval = 50 * time.Millisecond
 )
 
+// The resolved executable path may come from a private env_file.
+func hideResolvedCommandPath(err error, resolved, name string) error {
+	if e, ok := errors.AsType[*os.PathError](err); ok && e.Path == resolved {
+		return &os.PathError{Op: e.Op, Path: name, Err: e.Err}
+	}
+	if e, ok := errors.AsType[*exec.Error](err); ok && e.Name == resolved {
+		return &exec.Error{Name: name, Err: e.Err}
+	}
+	return err
+}
+
 func (r *runner) publishOutputTail() error {
 	f, length, err := openCommandOutput(r.dir, nil)
 	if err != nil {
@@ -149,13 +160,7 @@ func (r *runner) serveCommand() (err error) {
 	child, err := startManagedCommand(cmd, &r.c, false)
 	if err != nil {
 		if search {
-			// A resolved directory may come from a private env_file.
-			if e, ok := err.(*os.PathError); ok && e.Path == cmd.Path {
-				return &os.PathError{Op: e.Op, Path: cmd.Args[0], Err: e.Err}
-			}
-			if e, ok := err.(*exec.Error); ok && e.Name == cmd.Path {
-				return &exec.Error{Name: cmd.Args[0], Err: e.Err}
-			}
+			return hideResolvedCommandPath(err, cmd.Path, cmd.Args[0])
 		}
 		return err
 	}

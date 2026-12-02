@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +25,7 @@ func describeFreezeChange(ctx context.Context, store string, first, second Manif
 	var detail strings.Builder
 	detail.WriteString("inputs changed while freezing")
 	if first.Main != second.Main {
-		fmt.Fprintf(&detail, "\n  main changed from %s to %s", freezeDiagnosticPath(first.Main), freezeDiagnosticPath(second.Main))
+		detail.WriteString("\n  main changed from " + freezeDiagnosticPath(first.Main) + " to " + freezeDiagnosticPath(second.Main))
 	}
 	if !reflect.DeepEqual(first.Workspace, second.Workspace) {
 		detail.WriteString("\n  workspace metadata changed")
@@ -56,7 +57,7 @@ func describeFreezeChange(ctx context.Context, store string, first, second Manif
 	slices.Sort(paths)
 	for _, path := range paths[:min(len(paths), freezeChangedMemberLimit)] {
 		change := members[path]
-		fmt.Fprintf(&detail, "\n  %s: ", freezeDiagnosticPath(path))
+		detail.WriteString("\n  " + freezeDiagnosticPath(path) + ": ")
 		switch {
 		case change.first == nil:
 			detail.WriteString("repository added")
@@ -67,7 +68,7 @@ func describeFreezeChange(ctx context.Context, store string, first, second Manif
 		}
 	}
 	if omitted := len(paths) - freezeChangedMemberLimit; omitted > 0 {
-		fmt.Fprintf(&detail, "\n  … %d more changed repositories", omitted)
+		detail.WriteString("\n  … " + strconv.Itoa(omitted) + " more changed repositories")
 	}
 	detail.WriteString("\nRetry when the inputs are stable.")
 	return errors.New(detail.String())

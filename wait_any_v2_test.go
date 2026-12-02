@@ -807,6 +807,22 @@ func TestWaitAnyFirstTurnTimeoutKeepsWorkspaceForSay(t *testing.T) {
 	if result := cliOutput(t, 0, nil, f.cx, "result", addr, "--turn", "1", "--refresh", "--full"); !bytes.Contains(result, []byte("partial first turn")) {
 		t.Fatalf("recovered first-turn report: %s", result)
 	}
+	for _, want := range []struct {
+		turn          int64
+		outcome, kind string
+		reason        *turnEndReason
+	}{
+		{1, "interrupted", "progress", &turnEndReason{Kind: "turn_timeout", Limit: "2s"}},
+		{2, "completed", "final", nil},
+	} {
+		out := cliOutput(t, 0, nil, f.cx, "result", addr, "--turn", fmt.Sprint(want.turn), "--refresh", "--json")
+		var got resultOutput
+		if err := json.Unmarshal(out, &got); err != nil || got.Turn != want.turn || got.Outcome == nil || *got.Outcome != want.outcome ||
+			got.ReportKind != want.kind || got.ExitCode != nil || (got.EndReason == nil) != (want.reason == nil) ||
+			got.EndReason != nil && *got.EndReason != *want.reason {
+			t.Fatalf("turn %d metadata: %s (%v)", want.turn, out, err)
+		}
+	}
 	if patch := cliOutput(t, 0, nil, f.cx, "patch", addr, "--turn", "1", "--full"); !bytes.Contains(patch, []byte("+first-turn-edit")) {
 		t.Fatalf("first-turn patch: %s", patch)
 	}

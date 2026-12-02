@@ -494,6 +494,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 							if profile, ok := r["profile"].(string); ok {
 								_, _ = fmt.Fprintf(&output, " profile=%s", profile)
 							}
+							if outcome, ok := r["last_completed_status"].(string); ok {
+								_, _ = fmt.Fprintf(&output, " last_completed_status=%s", outcome)
+							}
 							output.WriteByte('\n')
 						}
 					}
@@ -538,6 +541,7 @@ func renderLSRow(output *bytes.Buffer, header *bool, brief bool, id, name string
 		{row["phase"], "PHASE", true},
 		{strings.Join(listingModules(row), ","), "MODULE", true},
 		{row["completed_turns"], "TURNS", true},
+		{row["last_completed_status"], "LAST OUTCOME", true},
 		{appliedTurnColumn(row), appliedTurnHeading, true},
 		{baselineColumn(row), "BASELINE", true},
 		{row["plan_step"], "PLAN", true},

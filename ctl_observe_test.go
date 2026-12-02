@@ -109,6 +109,99 @@ func TestControllerListCachedHost(t *testing.T) {
 	}
 }
 
+func TestControllerJobSummariesKeepLastTurnOutcome(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	waiting := status{Project: "p", Session: "fixture", Engine: "codex", State: "running", RunID: "failed-run",
+		Job: "failed-turn", Turn: "failed-id", TurnStatus: "inProgress"}
+	r := waitFixture(t, root, "p/failed-turn", waiting)
+	r.s.State, r.s.TurnStatus, r.s.CompletedStatus = "waiting", "failed", "failed"
+	r.s.LastCompleted, r.s.Finished = r.s.Turn, 1
+	if err := r.save(); err != nil {
+		t.Fatal(err)
+	}
+	waitFixture(t, root, "p/successful-turn", status{Project: "p", Session: "fixture", Engine: "codex",
+		State: "waiting", RunID: "successful-run", Job: "successful-turn", Turn: "success-id", TurnStatus: "completed",
+		LastCompleted: "success-id", CompletedStatus: "completed", Finished: 1})
+	waitFixture(t, root, "p/queued-job", status{Project: "p", Session: "fixture", Engine: "codex",
+		State: "queued", RunID: "queued-run", Job: "queued-job"})
+
+	want := map[string]struct{ state, phase, turn, outcome string }{
+		"failed-turn":     {"waiting", "idle", "failed-id", "failed"},
+		"successful-turn": {"waiting", "idle", "success-id", "completed"},
+		"queued-job":      {"queued", "queued", "", ""},
+	}
+	checkRow := func(row fields, withPhase bool) {
+		t.Helper()
+		name, _ := row["job"].(string)
+		expect, ok := want[name]
+		if !ok || row["status"] != expect.state || withPhase && row["phase"] != expect.phase {
+			t.Fatalf("current state or phase: %+v", row)
+		}
+		if expect.turn == "" {
+			if _, ok := row["last_completed_turn_id"]; ok {
+				t.Fatalf("queued job reports a previous turn: %+v", row)
+			}
+			if _, ok := row["last_completed_status"]; ok {
+				t.Fatalf("queued job reports a previous outcome: %+v", row)
+			}
+		} else if row["last_completed_turn_id"] != expect.turn || row["last_completed_status"] != expect.outcome {
+			t.Fatalf("last finished turn: %+v", row)
+		}
+	}
+	fullStatus := cliOutput(t, 0, nil, f.cx, "status", "local:p/failed-turn", "--json")
+	var row fields
+	if err := json.Unmarshal(fullStatus, &row); err != nil {
+		t.Fatal(err)
+	}
+	checkRow(row, false)
+
+	list := cliOutput(t, 0, nil, f.cx, "ls", "--brief", "--json")
+	lines := strings.Split(strings.TrimSpace(string(list)), "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("brief list: %s", list)
+	}
+	for _, line := range lines {
+		var briefRow fields
+		if err := json.Unmarshal([]byte(line), &briefRow); err != nil {
+			t.Fatal(err)
+		}
+		checkRow(briefRow, true)
+	}
+	overview := cliOutput(t, 0, nil, f.cx, "overview", "--json")
+	var hosts map[string]struct{ Jobs []fields }
+	if err := json.Unmarshal(overview, &hosts); err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts["local"].Jobs) != len(want) {
+		t.Fatalf("overview: %s", overview)
+	}
+	for _, job := range hosts["local"].Jobs {
+		checkRow(job, true)
+	}
+
+	table := cliOutput(t, 0, nil, f.cx, "ls", "--brief")
+	lines = strings.Split(strings.TrimSpace(string(table)), "\n")
+	column := slices.Index(strings.Split(lines[0], "\t"), "LAST OUTCOME")
+	if column < 0 || len(lines) != len(want)+1 {
+		t.Fatalf("brief table: %s", table)
+	}
+	for _, line := range lines[1:] {
+		cells := strings.Split(line, "\t")
+		expected := want[strings.TrimPrefix(cells[0], "p/")].outcome
+		if expected == "" {
+			expected = "-"
+		}
+		if column >= len(cells) || cells[column] != expected {
+			t.Fatalf("brief table outcome: %s", line)
+		}
+	}
+	textOverview := string(cliOutput(t, 0, nil, f.cx, "overview"))
+	if !strings.Contains(textOverview, "failed-turn worker waiting") || !strings.Contains(textOverview, "last_completed_status=failed") {
+		t.Fatalf("text overview: %s", textOverview)
+	}
+}
+
 func TestControllerShowRetriesSSHHandshake(t *testing.T) {
 	f := newControllerFixture(t)
 	dir := filepath.Join(os.Getenv("CXRUN_STATE"), "p", "observed")

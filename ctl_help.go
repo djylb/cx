@@ -63,7 +63,7 @@ var ctlCommands = map[string]ctlCommand{
 	"rebase":       {"JOB TEXT", "Submit a follow-up on a fresh baseline or carry changes to another host.", "turn host profile module-override " + submissionSessionFlags},
 	"reply":        {"JOB [--request ID] (--result JSON|@FILE | --error JSON|@FILE)", "Reply to a pending engine request.", ""},
 	"requests":     {"JOB", "List pending engine requests.", ""},
-	"result":       {"JOB", "Collect a sealed turn and show its report, path, metadata, or log.", "turn full json log reads all path wait timeout refresh max-bytes"},
+	"result":       {"JOB", "Collect a sealed turn and show its report, path, metadata, or log.", "turn full json log exit-code reads all path wait timeout refresh max-bytes"},
 	"resume":       {"JOB [--profile NAME] [--model MODEL] [--effort LEVEL|--hard]", "Restart a recoverable agent job with its recorded settings or model and effort overrides.", "profile model effort hard module-override"},
 	"review":       {"JOB --target JSON|@FILE", "Start an engine review.", ""},
 	"rpc":          {"JOB METHOD", "Invoke an engine RPC method.", ""},
@@ -72,7 +72,7 @@ var ctlCommands = map[string]ctlCommand{
 	"say":          {"JOB [TEXT|@FILE]", "Send input or a reply to a job.", ""},
 	"settings":     {"JOB --scope turn|thread [--model MODEL] [--effort EFFORT]", "Update agent turn or thread settings.", ""},
 	"setup":        {"HOST", "Install or update cx on an execution host.", ""},
-	"show":         {"JOB", "Show a job or turn summary.", "full json turn max-bytes"},
+	"show":         {"JOB", "Show a job, turn or controller submission receipt.", "full json turn max-bytes submission"},
 	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history json"},
 	"status":       {"JOB", "Print the current job status.", "json"},
 	"tail":         {"JOB", "Follow job progress, agent messages or raw output.", "raw messages cursor since from-start timeout"},
@@ -226,6 +226,7 @@ func printCtlHelp(w io.Writer, op string) {
 		}
 		if op == "result" {
 			_, _ = fmt.Fprintln(w, "  12 background download in progress\n  124 observation timeout\n  130 observation canceled")
+			_, _ = fmt.Fprintln(w, "  Log and JSON collection exits 0 on success. With --exit-code, a recorded command exit code is returned after output.")
 		}
 		if op == "apply" {
 			_, _ = fmt.Fprintln(w, "  10 changes applied but Git status failed")
@@ -255,6 +256,7 @@ var ctlFlagDescriptions = map[string]string{
 	"accept":          "run shell `COMMAND` after each agent turn (repeatable)",
 	"accept-timeout":  "timeout per acceptance command (`DURATION`, default 20m)",
 	"no-accept":       "skip acceptance commands",
+	"submission":      "show the originating controller's JSON submission record, including snapshot transfers",
 	"reads":           "show best-effort paths read during the selected turn",
 	"cache":           "show the last managed-cache scan, measured sizes and pin sources",
 
@@ -268,11 +270,12 @@ var ctlFlagDescriptions = map[string]string{
 	"continue": "continue an existing `JOB`", "cwd": "remote working `DIR` (node default when unset)",
 	"dir": "source `DIR` (defaults to the current directory)", "effort": "reasoning `LEVEL` (engine default, or high with --hard)",
 	"engine": "agent `ENGINE`: " + strings.Join(engineNames(), " or ") + " (default " + defaultEngine + ")", "env": "set `NAME=VALUE` (repeatable)",
-	"messages": "follow complete agent messages from the event log",
-	"context":  "context `LAYERS` sent to the agent: comma list of shared, project, host, or none (defaults to all)",
-	"latest":   "print only the newest message from each author or job, oldest first (a status board)",
-	"to":       "keep messages addressed to `TARGET` (parent, PROJECT/JOB or #CHANNEL)",
-	"force":    "bypass duplicate detection", "from-start": "follow from the beginning, resetting any saved cursor",
+	"exit-code": "return the recorded command exit code after writing --log or --json",
+	"messages":  "follow complete agent messages from the event log",
+	"context":   "context `LAYERS` sent to the agent: comma list of shared, project, host, or none (defaults to all)",
+	"latest":    "print only the newest message from each author or job, oldest first (a status board)",
+	"to":        "keep messages addressed to `TARGET` (parent, PROJECT/JOB or #CHANNEL)",
+	"force":     "bypass duplicate detection", "from-start": "follow from the beginning, resetting any saved cursor",
 	"full": "show full output", "hard": "use high reasoning effort",
 	"host":  "limit to one or more `HOST` values (repeatable, defaults to all configured hosts)",
 	"image": "attach image `FILE` (repeatable; png, jpeg, gif or webp)", "inplace": "run in the original directory on local",

@@ -37,11 +37,11 @@ type ctlOptions struct {
 	hosts, projects, channels, sets, argv, pos, images, own                         []string
 	interval                                                                        time.Duration
 	max                                                                             int
-	cleanBase, all, explicitSession, noSession, cache                               bool
+	cleanBase, all, explicitSession, noSession, cache, submission                   bool
 	full, json, log, path, watch, any, wait, raw, refresh, fromStart                bool
 	inplace, interactive, web, hard, network, noNetwork                             bool
 	command, reuse, sync, force, noTools, messages, latest, now                     bool
-	incremental, allowConflicts, brief, usage, active, noAccept, reads              bool
+	incremental, allowConflicts, brief, usage, active, noAccept, reads, exitCode    bool
 }
 
 func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
@@ -49,9 +49,10 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 	cmd := ctlCommands[op]
 	bools := map[string]*bool{
 		"usage": &o.usage, "active": &o.active,
+		"exit-code": &o.exitCode,
 		"no-accept": &o.noAccept, "reads": &o.reads,
 		"incremental": &o.incremental, "allow-conflicts": &o.allowConflicts,
-		"all": &o.all, "clean-base": &o.cleanBase,
+		"submission": &o.submission, "all": &o.all, "clean-base": &o.cleanBase,
 		"cache":      &o.cache,
 		"no-session": &o.noSession,
 		"refresh":    &o.refresh, "cmd": &o.command, "reuse": &o.reuse,
@@ -295,6 +296,9 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 		if o.all && (!o.reads || o.turn != "") {
 			return o, errors.New("--all requires --reads without --turn")
 		}
+		if o.exitCode && !o.log && !o.json {
+			return o, errors.New("--exit-code requires --log or --json")
+		}
 		var outputModes int
 		for _, enabled := range []bool{o.full, o.json, o.log, o.path, o.reads} {
 			if enabled {
@@ -466,6 +470,20 @@ func controller(ctx context.Context, a []string) error {
 	h, e := hs.get(name)
 	if e != nil {
 		return e
+	}
+	if op == "show" && o.submission {
+		if o.turn != "" || o.full {
+			return ctlUsage(op, errors.New("--submission cannot select a job turn or --full"))
+		}
+		dir, err := submissionDir(name, id)
+		if err != nil {
+			return err
+		}
+		progress, err := readSubmissionProgress(dir)
+		if err != nil {
+			return fmt.Errorf("controller submission record for %s:%s: %w", name, id, err)
+		}
+		return json.NewEncoder(os.Stdout).Encode(progress)
 	}
 	if id != "" && op != "clean" && (op != "result" || !o.wait) {
 		var d time.Duration
@@ -735,8 +753,8 @@ func observation(s string) (time.Duration, error) {
 }
 func resultCode(s status, fallback int) error {
 	if s.Engine == "cmd" {
-		if (s.State == "done" || s.State == "failed") && s.ExitCode != nil && *s.ExitCode >= 0 {
-			fallback = int(*s.ExitCode)
+		if code, ok := recordedCommandExit(s.State, s.ExitCode); ok {
+			fallback = int(code)
 		} else if code, ok := terminalCodes[s.State]; ok {
 			fallback = code
 		}
@@ -745,6 +763,13 @@ func resultCode(s status, fallback int) error {
 		return ctlExit(fallback)
 	}
 	return nil
+}
+
+func recordedCommandExit(state string, code *int64) (int64, bool) {
+	if code == nil || *code < 0 || state != "done" && state != "failed" {
+		return 0, false
+	}
+	return *code, true
 }
 func preview(b []byte, o ctlOptions) error {
 	if o.json || o.watch || o.full || len(b) <= o.max {

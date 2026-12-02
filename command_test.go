@@ -184,6 +184,24 @@ func (h *commandHarness) status(id string) status {
 	return s
 }
 
+func TestWrappedCommandStartErrorsHideResolvedPath(t *testing.T) {
+	const name = "fixture-tool"
+	resolved := filepath.Join(t.TempDir(), name)
+	for _, cause := range []error{
+		&os.PathError{Op: "start", Path: resolved, Err: os.ErrPermission},
+		&exec.Error{Name: resolved, Err: os.ErrPermission},
+	} {
+		wrapped := fmt.Errorf("launch: %w", cause)
+		got := hideResolvedCommandPath(wrapped, resolved, name)
+		if !errors.Is(got, os.ErrPermission) || strings.Contains(got.Error(), resolved) || !strings.Contains(got.Error(), name) {
+			t.Fatalf("unexpected diagnostic for %T: %v", cause, got)
+		}
+		if other := hideResolvedCommandPath(wrapped, resolved+".other", name); other != wrapped {
+			t.Fatalf("unrelated %T was changed: %v", cause, other)
+		}
+	}
+}
+
 func TestCommandArgvExitAndLog(t *testing.T) {
 	h := commands(t)
 	// A saturated Codex class must not delay a test command.

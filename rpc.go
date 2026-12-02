@@ -375,7 +375,7 @@ func (r *runner) refreshHistory() error {
 	if err != nil {
 		return err
 	}
-	r.lastText = ""
+	r.lastText, r.lastReportKind = "", ""
 	if latest.ID != "" {
 		return r.finish(latest)
 	}

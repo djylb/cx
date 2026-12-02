@@ -175,7 +175,7 @@ echo done
 	}
 	h := endpoint{SSH: "worker", CX: "cx"}
 	if e := retryTransfer(ctx, func() error {
-		return sendPacket(ctx, h, []string{"snap-receive"}, packet, nil, 300*time.Millisecond)
+		return sendPacket(ctx, h, []string{"snap-receive"}, packet, nil, 300*time.Millisecond, nil)
 	}); e != nil {
 		t.Fatal(e)
 	}

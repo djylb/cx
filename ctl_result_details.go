@@ -313,6 +313,9 @@ type resultOutput struct {
 	ReadsPath        *string            `json:"reads_path"`
 	Status           *string            `json:"status"`
 	ExitCode         *int64             `json:"exit_code"`
+	Outcome          *string            `json:"outcome"`
+	EndReason        *turnEndReason     `json:"end_reason"`
+	ReportKind       string             `json:"report_kind"`
 	LogPath          *string            `json:"log_path"`
 	Job              string             `json:"job"`
 	Engine           string             `json:"engine"`
@@ -354,14 +357,21 @@ func cachedResultReport(dest string, target observedResult) (string, error) {
 	return "", nil
 }
 
-func displayResultDetails(out io.Writer, dir, id string, logOnly bool) error {
+func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode bool) (err error) {
 	manifest := filepath.Join(dir, "result.json")
 	var m turnResult
-	if err := readJSON(manifest, &m); err != nil {
+	if err = readJSON(manifest, &m); err != nil {
 		return err
 	}
 	if m.ResultDetails == nil {
 		return errors.New("result archive lacks details")
+	}
+	if passExitCode {
+		defer func() {
+			if err == nil {
+				err = collectedCommandExit(m.ResultDetails)
+			}
+		}()
 	}
 	var logPath *string
 	switch m.Log {
@@ -377,17 +387,29 @@ func displayResultDetails(out io.Writer, dir, id string, logOnly bool) error {
 			diagnosticf("cx: result log unavailable\n")
 			return ctlExit(9)
 		}
-		log, err := openJobFile(*logPath, jobFileRead)
-		if err != nil {
-			return err
+		log, openErr := openJobFile(*logPath, jobFileRead)
+		if openErr != nil {
+			return fmt.Errorf("read result log: %w", openErr)
 		}
-		defer closeBestEffort(log)
 		_, err = io.Copy(out, log)
-		return err
+		if err = errors.Join(err, log.Close()); err != nil {
+			return fmt.Errorf("stream result log: %w", err)
+		}
+		return nil
 	}
 	report, err := resultReportPath(dir)
 	if err != nil {
 		return err
+	}
+	if passExitCode {
+		if err = checkResultReport(report); err != nil {
+			return resultUnavailable(fmt.Sprintf("read result report: %v", err))
+		}
+		if logPath != nil {
+			if err = checkResultReport(*logPath); err != nil {
+				return resultUnavailable(fmt.Sprintf("read result log: %v", err))
+			}
+		}
 	}
 	artifacts := make([]SnapshotArtifact, 0, len(m.Artifacts))
 	for _, row := range m.Artifacts {
@@ -396,11 +418,43 @@ func displayResultDetails(out io.Writer, dir, id string, logOnly bool) error {
 	}
 	reads, path := readResultReads(dir, m.Turn)
 	addAcceptanceToResult(dir, &m)
+	outcome := m.Outcome
+	var reason *turnEndReason
+	if m.Log == "progress.log" && m.TurnID != "" {
+		recorded, timeout := readResultTurnLog(*logPath, m.TurnID)
+		if outcome == "" {
+			outcome = recorded
+		}
+		if recorded == outcome && (outcome == "interrupted" || outcome == "failed") {
+			reason = timeout
+		}
+	}
+	var recordedOutcome *string
+	if outcome != "" {
+		recordedOutcome = &outcome
+	}
 	return json.NewEncoder(out).Encode(resultOutput{
 		ContextVersion: m.ContextVersion, Usage: m.Usage, CumulativeUsage: m.CumulativeUsage, ContextWarning: m.ContextWarning, AcceptanceStatus: m.AcceptanceStatus, Acceptance: m.Acceptance, Changeset: m.Changeset, ReadsPath: path, ReadsStatus: reads.Status,
 		Job: id, Engine: m.Engine, Status: m.Status, ExitCode: m.ExitCode, Turn: m.Turn,
+		Outcome: recordedOutcome, EndReason: reason, ReportKind: resultReportKind(dir, m),
 		ReportPath: report, LogPath: logPath, PatchManifest: manifest, Artifacts: artifacts,
 	})
+}
+
+func collectedCommandExit(details *ResultDetails) error {
+	if details.Engine != "cmd" {
+		return errors.New("--exit-code requires a command job")
+	}
+	if details.Status != nil {
+		if code, ok := recordedCommandExit(*details.Status, details.ExitCode); ok {
+			if code != 0 {
+				diagnosticf("cx: command exit code %d\n", code)
+				return ctlExit(code)
+			}
+			return nil
+		}
+	}
+	return resultUnavailable("command exit code unavailable for the selected result")
 }
 
 func readResultReads(dir string, number int64) (turnReads, *string) {

@@ -108,7 +108,7 @@ func sendTask(ctx context.Context, h endpoint, req jobSubmission, raw []byte, pr
 		return e
 	}
 	return retryTransfer(ctx, func() error {
-		return sendPacket(ctx, h, []string{"task-receive", req.ID, digest, strconv.Itoa(len(raw)), idle.String()}, p, progress, idle)
+		return sendPacket(ctx, h, []string{"task-receive", req.ID, digest, strconv.Itoa(len(raw)), idle.String()}, p, progress, idle, nil)
 	})
 }
 func taskPacketPath(root, id string) (string, error) {

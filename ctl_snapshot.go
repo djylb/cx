@@ -7,6 +7,7 @@ import (
 )
 
 type snapshotReport struct {
+	Transfer     *snapshotTransfer        `json:"snapshot_transfer,omitempty"`
 	Snapshot     SnapshotID               `json:"snapshot"`
 	Main         string                   `json:"main"`
 	Repositories []snapshotRepositoryInfo `json:"repositories"`

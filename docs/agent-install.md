@@ -45,6 +45,28 @@ psmux -L cx list-sessions
 
 Then set `cx host TARGET --set mux_session=cx-bootstrap` so jobs open as windows of that desktop session. Jobs started from an SSH session otherwise run without a desktop, where sandboxed GUI-linked programs (Git, Node, PowerShell) fail to start. Check `psmux_session` and `mux_session_present` in `cx doctor` and verify the engine CLI is on the session's PATH. For binary and state paths, cross-platform setup, and host policy, see the [reference](reference.md#host-configuration).
 
+### Share snapshots between execution nodes
+
+In the controller's `~/.config/cx/hosts.toml`, list preferred source host names on the destination. Configure the destination under the same logical name in each source account's own hosts file. The SSH alias, cx executable and state directory on that route can differ from the controller's settings.
+
+```toml
+# Controller
+[hosts.builder]
+ssh = "builder-ssh"
+
+[hosts.worker]
+ssh = "worker-from-controller"
+snapshot_sources = ["builder"]
+```
+
+```toml
+# Builder account
+[hosts.worker]
+ssh = "worker-on-lan"
+```
+
+Use a direct SSH route from the source to the destination and set `platform`, `cx` and `state` as needed on each account. Both routes must reach the same destination snapshot store. Updated source and destination nodes support peer publication. The controller can still publish with the original snapshot protocol when a node lacks peer support.
+
 ## Configure execution credentials
 
 Sign in under the account that runs the node. For a command-only host, skip agent login. Prepare Codex with `CODEX_HOME` or Claude Code with `CLAUDE_CONFIG_DIR` set to the intended account directory. For OpenCode, connect each provider with `opencode auth login`; `OPENCODE_DB` selects another OpenCode database. [Codex authentication](https://developers.openai.com/codex/cli/reference#codex-login) · [Claude Code authentication](https://code.claude.com/docs/en/authentication)

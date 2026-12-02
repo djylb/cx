@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,72 @@ func TestCommandResultDetails(t *testing.T) {
 	}
 	cliOutput(t, 2, nil, f.cx, "result", job, "--json", "--log")
 	cliOutput(t, 2, nil, f.cx, "result", job, "--full", "--log")
+}
+
+func TestResultPropagatesCommandExitAfterOutput(t *testing.T) {
+	f := newControllerFixture(t)
+	const addr, line = "local:p/exit-result", "command output\n"
+	cliOutput(t, 7, nil, f.cx, "exec", "local", "--tag", "exit-result", "--cwd", t.TempDir(), "--wait", "--",
+		"sh", "-c", `printf 'command output\n'; exit 7`)
+	if help := cliOutput(t, 0, nil, f.cx, "result", "--help"); !bytes.Contains(help, []byte("--exit-code")) {
+		t.Fatalf("result help lacks exit-code: %s", help)
+	}
+	if out := cliOutput(t, 0, nil, f.cx, "result", addr, "--wait", "--log"); string(out) != line {
+		t.Fatalf("ordinary log: %q", out)
+	}
+	if out, diagnostic := cliStreams(t, 7, nil, f.cx, "result", addr, "--wait", "--log", "--exit-code"); string(out) != line || !strings.Contains(diagnostic, "command exit code 7") {
+		t.Fatalf("log and propagated exit: %q, %s", out, diagnostic)
+	}
+	out := cliOutput(t, 7, nil, f.cx, "result", addr, "--wait", "--json", "--exit-code")
+	var result resultOutput
+	if err := json.Unmarshal(out, &result); err != nil || result.ExitCode == nil || *result.ExitCode != 7 || result.LogPath == nil {
+		t.Fatalf("JSON and propagated exit: %s (%v)", out, err)
+	}
+	brokeWriter := errors.New("fixture could not write result")
+	for _, logOnly := range []bool{true, false} {
+		writer := waitWriterFunc(func([]byte) (int, error) { return 0, brokeWriter })
+		if err := displayResultDetails(writer, filepath.Dir(result.PatchManifest), addr, logOnly, true); !errors.Is(err, brokeWriter) {
+			t.Fatalf("output error lost (log only %t): %v", logOnly, err)
+		}
+	}
+	if err := os.Remove(*result.LogPath); err != nil {
+		t.Fatal(err)
+	}
+	if out, diagnostic := cliStreams(t, 2, nil, f.cx, "result", addr, "--turn", "1", "--log", "--exit-code"); len(out) != 0 || !strings.Contains(diagnostic, "read result log") || strings.Contains(diagnostic, "command exit code 7") {
+		t.Fatalf("missing cached log: %q, %s", out, diagnostic)
+	}
+	if out, diagnostic := cliStreams(t, 44, nil, f.cx, "result", addr, "--turn", "2", "--log", "--exit-code"); len(out) != 0 || !strings.Contains(diagnostic, "turn 2 not sealed") {
+		t.Fatalf("unavailable result: %q, %s", out, diagnostic)
+	}
+	cliOutput(t, 2, nil, f.cx, "result", addr, "--exit-code")
+}
+
+func TestResultExitCodeUnavailableAndPortableRange(t *testing.T) {
+	const windowsExit = int64(0xC0000005)
+	for _, tc := range []struct {
+		name, engine, diagnostic string
+		code                     int
+		commandCode              *int64
+	}{
+		{"unknown", "cmd", "command exit code unavailable", 44, nil},
+		{"agent", "codex", "--exit-code requires a command job", 2, nil},
+		{"windows", "cmd", "command exit code 3221225477", 125, new(windowsExit)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newControllerFixture(t)
+			root := os.Getenv("CXRUN_STATE")
+			s := status{Project: "p", Job: tc.name, RunID: "fixture", Engine: tc.engine, State: "done",
+				Finished: 1, Turn: "1", LastCompleted: "1", CompletedStatus: "completed", ExitCode: tc.commandCode}
+			dir := filepath.Join(root, "p", tc.name)
+			if err := writeFixtureStatus(dir, s, "result body"); err != nil {
+				t.Fatal(err)
+			}
+			out, diagnostic := cliStreams(t, tc.code, nil, f.cx, "result", "local:p/"+tc.name, "--json", "--exit-code")
+			if !strings.Contains(diagnostic, tc.diagnostic) || !json.Valid(out) {
+				t.Fatalf("exit code and diagnostic: %s, %s", out, diagnostic)
+			}
+		})
+	}
 }
 
 func TestCodexResultDetailsFromSealedTurn(t *testing.T) {
@@ -113,6 +180,71 @@ func TestResultDetailsKeepsCompletedLogWhenJobAdvances(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(stage, m.Log)); err != nil || string(b) != first {
 		t.Fatalf("archived log: %q, %v", b, err)
 	}
+}
+
+func TestResultJSONLegacyArchiveKeepsSelectedTurnEvidence(t *testing.T) {
+	f := newControllerFixture(t)
+	const id, addr = "p/old-result", "local:p/old-result"
+	const report = "old intermediate report"
+	s := status{Project: "p", Job: "old-result", Engine: "codex", RunID: "old-result", State: "waiting",
+		Finished: 1, Turn: "first", LastCompleted: "first", TurnStatus: "interrupted", CompletedStatus: "interrupted"}
+	r := waitFixture(t, os.Getenv("CXRUN_STATE"), id, s)
+	if err := r.publishTurnReport(s.Turn, []byte(report)); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := sealTurn(t.Context(), r.dir, s, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.Finished, r.s.Turn, r.s.LastCompleted = 2, "second", "second"
+	r.s.TurnStatus, r.s.CompletedStatus = "completed", "completed"
+	if err = r.save(); err != nil {
+		t.Fatal(err)
+	}
+	progress := "1\ttime\tturn/started\tfirst\n2\ttime\tfailed\tturn first exceeded 6m0s\n3\ttime\tturn/completed\tfirst interrupted\n"
+	progress += "4\ttime\tturn/started\tsecond\n5\ttime\tfailed\tturn second exceeded 20m0s\n6\ttime\tturn/completed\tsecond completed\n"
+	if err = os.WriteFile(filepath.Join(r.dir, "progress.log"), []byte(progress), 0600); err != nil {
+		t.Fatal(err)
+	}
+	query := func(kind string, flags ...string) resultOutput {
+		t.Helper()
+		data := cliOutput(t, 0, nil, f.cx, append([]string{"result", addr, "--turn", "1", "--json"}, flags...)...)
+		var got resultOutput
+		if decodeErr := json.Unmarshal(data, &got); decodeErr != nil || got.Turn != 1 || got.Outcome == nil || *got.Outcome != "interrupted" ||
+			got.EndReason == nil || *got.EndReason != (turnEndReason{Kind: "turn_timeout", Limit: "6m0s"}) ||
+			got.ReportKind != kind || got.ExitCode != nil {
+			t.Fatalf("old result: %s (%v)", data, decodeErr)
+		}
+		return got
+	}
+	old := query("unknown", "--refresh")
+	archivePath := resultVariant(folder, true) + ".tar.gz"
+	beforeArchive, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeManifest, err := os.ReadFile(old.PatchManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(r.dir, "events.jsonl")
+	// The later turn deliberately uses the same text. Its final phase is unrelated.
+	records := `{"method":"item/completed","params":{"turnId":"first","item":{"type":"agentMessage","phase":"commentary","text":"old intermediate report"}}}` + "\n"
+	records += `{"method":"item/completed","params":{"turnId":"second","item":{"type":"agentMessage","phase":"final_answer","text":"old intermediate report"}}}` + "\n"
+	if err := os.WriteFile(events, []byte(records), 0600); err != nil {
+		t.Fatal(err)
+	}
+	current := query("progress", "--refresh")
+	if got, err := os.ReadFile(archivePath); err != nil || !bytes.Equal(got, beforeArchive) {
+		t.Fatalf("legacy detailed archive changed (%v)", err)
+	}
+	if got, err := os.ReadFile(current.PatchManifest); err != nil || !bytes.Equal(got, beforeManifest) {
+		t.Fatalf("cached sealed manifest changed (%v)", err)
+	}
+	if err := os.Remove(events); err != nil {
+		t.Fatal(err)
+	}
+	query("progress")
 }
 
 func TestResultOutputClarity(t *testing.T) {

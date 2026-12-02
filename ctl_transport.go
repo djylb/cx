@@ -31,12 +31,13 @@ type endpoint struct {
 	name             string
 	relay            *endpoint
 	observationRelay *endpoint
-	ObservationVia   string `toml:"observation_via" json:"-"`
-	Via              string `toml:"via"`
-	SSH              string `toml:"ssh"`
-	CX               string `toml:"cx"`
-	State            string `toml:"state"`
-	Platform         string `toml:"platform"`
+	SnapshotSources  []string `toml:"snapshot_sources" json:"-"`
+	ObservationVia   string   `toml:"observation_via" json:"-"`
+	Via              string   `toml:"via"`
+	SSH              string   `toml:"ssh"`
+	CX               string   `toml:"cx"`
+	State            string   `toml:"state"`
+	Platform         string   `toml:"platform"`
 	// Manager marks a host that runs its own managing session: submissions to it
 	// first bring its read-only copy of the context layers up to date.
 	Manager   bool `toml:"manager"`
@@ -80,6 +81,18 @@ func loadEndpoints() (endpoints, error) {
 			return nil, e
 		}
 		h.relay = resolved.relay
+		if len(h.SnapshotSources) != 0 {
+			sources, err := cfg.Hosts.selectedNames(h.SnapshotSources)
+			if err != nil {
+				return nil, fmt.Errorf("%s snapshot_sources: %w", n, err)
+			}
+			for _, source := range sources {
+				if h.SSH == "" || source == n || cfg.Hosts[source].SSH == "" {
+					return nil, fmt.Errorf("%s: invalid snapshot source %q", n, source)
+				}
+			}
+			h.SnapshotSources = sources
+		}
 		if h.ObservationVia != "" {
 			relay, e := cfg.Hosts.resolve(h.ObservationVia, map[string]bool{n: true})
 			if e != nil || h.SSH == "" || relay.SSH == "" || h.ObservationVia == h.Via {
@@ -297,6 +310,8 @@ func nodeCLI(ctx context.Context, args []string) error {
 				return startInstalledTask(ctx, args[1], args[2])
 			}
 			return errors.New("invalid task request")
+		case "snap-ready", "snap-peer-publish":
+			return snapshotPeerNode(ctx, args)
 		case "snap-receive":
 			return ReceiveSnapshot(ctx, args[1:])
 		case "submit-worker":
@@ -351,6 +366,8 @@ func nodeCLI(ctx context.Context, args []string) error {
 			return errors.New("invalid reads history request")
 		case "result-acceptance":
 			return nodeResultAcceptance(ctx, args[1:])
+		case "result-report-kind":
+			return nodeResultReportKind(ctx, args[1:])
 		case "result-download":
 			return nodeResult(ctx, args[1:])
 		case "observe-result":
@@ -487,7 +504,7 @@ func (h endpoint) transportCommand(ctx context.Context, args []string, idle time
 		watch = watch[2:]
 	}
 	engineQuery := len(watch) > 0 && (watch[0] == "models" || watch[0] == "account-limits" || watch[0] == "facts" || watch[0] == "doctor")
-	live := engineQuery || len(watch) > 0 && (watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "follow")
+	live := engineQuery || len(watch) > 0 && (watch[0] == "snap-peer-publish" || watch[0] == "adopt-job" || watch[0] == "channel" || watch[0] == "wait-poll" || watch[0] == "observe-one" || watch[0] == "observe-result" || watch[0] == "result-download" || watch[0] == "follow")
 	if live {
 		argv[1] = "watch-wire"
 	}

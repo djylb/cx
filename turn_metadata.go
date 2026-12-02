@@ -17,6 +17,7 @@ type turnMetadata struct {
 	ContextWarning   *contextWarning   `json:"context_warning,omitempty"`
 	AcceptanceStatus string            `json:"acceptance_status"`
 	ContextVersion   string            `json:"context_version,omitempty"`
+	ReportKind       string            `json:"report_kind,omitempty"`
 	Reads            []readObservation `json:"reads"`
 }
 
@@ -29,6 +30,9 @@ func (r *runner) publishAgentTurn(t turn, report []byte, usage *usageSummary, wa
 		return err
 	}
 	metadata := turnMetadata{Usage: usage, ContextWarning: warning, AcceptanceStatus: acceptanceDisposition(r.c.Work, t.Status, live), ContextVersion: r.moduleContextVersion, Reads: []readObservation{}}
+	if knownReportKind(r.lastReportKind) {
+		metadata.ReportKind = r.lastReportKind
+	}
 	if latest := readUsage(r.s.Usage); latest != nil {
 		metadata.CumulativeUsage = latest.Total
 	}
@@ -73,6 +77,7 @@ func stageTurnMetadata(dir, stage string, meta *turnResult) error {
 		return nil // Missing optional observations do not invalidate delivery.
 	}
 	meta.CumulativeUsage = details.CumulativeUsage
+	meta.ReportKind = details.ReportKind
 	meta.Usage, meta.ContextWarning, meta.ContextVersion = details.Usage, details.ContextWarning, details.ContextVersion
 	if meta.ContextWarning != nil {
 		meta.ContextWarning.Turn = meta.Turn

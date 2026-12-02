@@ -45,6 +45,7 @@ type turnResult struct {
 	Hotspots         []string           `json:"hotspots,omitempty"`
 	Acceptance       []acceptanceResult `json:"-"`
 	ContextVersion   string             `json:"context_version,omitempty"`
+	ReportKind       string             `json:"report_kind,omitempty"`
 	ReadsPath        string             `json:"reads_path,omitempty"`
 	Baseline         jobBaseline        `json:"baseline,omitzero"`
 	*ResultDetails
@@ -901,6 +902,9 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 			diagnosticf("cx: acceptance attachment: %v\n", collectErr)
 		}
 	}
+	if o.json {
+		collectResultReportKind(ctx, h, id, dest, target)
+	}
 	return displayTurn(dest, id, op, o)
 }
 
@@ -920,7 +924,7 @@ func displayTurn(dir, id, op string, o ctlOptions) error {
 		return displayResultReads(os.Stdout, dir)
 	}
 	if o.json || o.log {
-		return displayResultDetails(os.Stdout, dir, id, o.log)
+		return displayResultDetails(os.Stdout, dir, id, o.log, o.exitCode)
 	}
 	if op == "result" {
 		var b bytes.Buffer
