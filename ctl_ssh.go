@@ -397,12 +397,12 @@ type transportProcess struct {
 	*exec.Cmd
 	ctx               context.Context
 	master            sshMaster
-	longSession       bool
 	session           *os.File
 	watchRequest      []byte
 	watchInput        *os.File
 	connect, idle     time.Duration
 	onReady           func()
+	longSession       bool
 	remote            bool
 	connectUntilReady bool
 }

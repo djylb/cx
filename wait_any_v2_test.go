@@ -15,6 +15,35 @@ import (
 	"github.com/djylb/timeshim"
 )
 
+func TestWaitAnyDeadlineDuringOutboxReplay(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CXRUN_STATE", root)
+	r := waitFixture(t, root, "p/job", status{Project: "p", Job: "job", RunID: "run",
+		Engine: "codex", State: "waiting", Finished: 1, LastCompleted: "one", CompletedStatus: "completed"})
+	snapWriteTest(t, filepath.Join(r.dir, "result", "turn-1", acceptanceFilename), `{"status":"passed"}`)
+	cursor := filepath.Join(t.TempDir(), "cursor.json")
+	snapWriteTest(t, cursor, "{}")
+	func() {
+		lock, err := lockMailbox(t.Context(), mailboxLockPath(r.dir, "outbox"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeBestEffort(lock)
+		if out := fixtureCLI(t, 124, "wait", "--any", "--project", "p", "--since-file", cursor, "--timeout", "250ms"); out != "" {
+			t.Fatalf("deadline during outbox replay: %q", out)
+		}
+	}()
+	var saved map[string]waitCursor
+	if err := readJSON(cursor, &saved); err != nil || len(saved) != 0 {
+		t.Fatalf("deadline advanced cursor: %v, %v", saved, err)
+	}
+	out := fixtureCLI(t, 0, "wait", "--any", "--project", "p", "--since-file", cursor, "--timeout", "10s")
+	var report waitReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil || report.Job != "job" || report.Event == "" {
+		t.Fatalf("retry did not deliver a job event: %s (%v)", out, err)
+	}
+}
+
 func TestWaitAnySinceFileStartsNow(t *testing.T) {
 	ctx, cancel := fixtureContext(t)
 	defer cancel()

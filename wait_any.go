@@ -530,6 +530,9 @@ func selectWaitAny(ctx context.Context, root string, projects []string, session 
 					// Receipts can be on disk before their outbox event: replay
 					// by stable ID before tailing, as cx outbox does.
 					if replayErr := replayOutboxTurnEvents(ctx, dir); replayErr != nil {
+						if ctxErr := ctx.Err(); ctxErr != nil {
+							return true, false, ctxErr
+						}
 						diagnosticf("cx: supplement outbox: %v\n", replayErr)
 					}
 					closeBestEffort(job.mail)
