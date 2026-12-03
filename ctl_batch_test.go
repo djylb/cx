@@ -69,9 +69,14 @@ elif op == "rows":
         if (root / "shadow").exists():
             rows.append({"project": "p", "job": "hold", "status": "running",
                          "module_claims": [{"name": "old", "paths": ["old"]}]})
+        if host == "target" and (root / "first-registered").exists():
+            rows.append({"project": "p", "job": "first", "status": "running", "run_id": "fixture-first",
+                         "module_claims": [{"name": "first", "paths": ["first"]}]})
     print(json.dumps(rows))
 elif op == "claim-info" and args[1] == "p/quick":
     print(json.dumps({"run_id": "fixture-quick", "status": "done"}))
+elif op == "claim-info" and args[1] == "p/first":
+    print(json.dumps({"run_id": "fixture-first", "status": "running"}))
 elif op in ("snap-receive", "task-receive"):
     if op == "task-receive" and "p/bad-upload" in args:
         sys.exit(9)
@@ -84,6 +89,8 @@ elif op == "start-installed-task":
             time.sleep(0.01)
     if job in ("reject", "uncertain"):
         sys.exit(42 if job == "reject" else 9)
+    if host == "target" and job == "first":
+        (root / "first-registered").touch()
     print(json.dumps({"run_id": "fixture-" + job}))
 else:
     sys.exit(99)
@@ -360,7 +367,19 @@ func TestConcurrentBatchesShareClaimObservation(t *testing.T) {
 	}
 	_, conflict := cliStreams(t, 15, nil, f.cx, "run", "target", f.src, "blocked", f.prompt, "--module", "first/sub")
 	if !strings.Contains(conflict, "target:p/first") {
-		t.Fatalf("reused scan did not include the newly admitted writer: %s", conflict)
+		t.Fatalf("admission missed the newly registered writer: %s", conflict)
+	}
+	// Force a fresh listing after the controller receipt has become historical.
+	cache, err := controllerCacheRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(cache, "submission-claims", "p", "observation.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, conflict = cliStreams(t, 15, nil, f.cx, "run", "target", f.src, "blocked-fresh", f.prompt, "--module", "first/sub")
+	if !strings.Contains(conflict, "target:p/first") {
+		t.Fatalf("fresh observation missed the registered writer: %s", conflict)
 	}
 }
 
