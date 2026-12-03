@@ -175,7 +175,10 @@ func nodeIntegrate(ctx context.Context, args []string) error {
 			return json.NewEncoder(os.Stdout).Encode(r)
 		}
 	}
-	if !s.ModuleHandoff {
+	if s.Project == "" {
+		return errors.New("module handoff requires a PROJECT/JOB registration")
+	}
+	if !s.ModuleHandoff && !s.final && !isTerminal(s.State) {
 		return errors.New("this runner does not support module handoff; restart the job with an updated runner")
 	}
 	// A runner can start its own continuation without an inbox message.
@@ -191,8 +194,8 @@ func nodeIntegrate(ctx context.Context, args []string) error {
 	if err = info.check(dir, s); err != nil {
 		return err
 	}
-	if s.Project == "" || s.State != "waiting" || !readyResult(s) || s.Finished != t.Turn || s.LastCompleted == "" {
-		return errors.New("integration requires the latest sealed turn of an idle project job")
+	if err = checkIntegrationTurn(s, t.Turn); err != nil {
+		return err
 	}
 	if info.ClaimVersion != len(history) || info.TurnID != s.LastCompleted {
 		return errors.New("job changed during integration; retry the command")
@@ -229,14 +232,31 @@ func nodeIntegrate(ctx context.Context, args []string) error {
 	if err = loadJobStatusInto(dir, &s); err != nil {
 		return err
 	}
-	if s.RunID != info.RunID || s.Finished != t.Turn || s.LastCompleted != info.TurnID || s.State != "waiting" || !readyResult(s) {
+	if s.RunID != info.RunID || s.LastCompleted != info.TurnID {
 		return errors.New("job left the selected idle turn during integration")
+	}
+	if err = checkIntegrationTurn(s, t.Turn); err != nil {
+		return err
 	}
 	r := integrationReceipt{integrationTarget: t, Job: id, Action: "integrated", RunID: s.RunID, TurnID: s.LastCompleted, Time: time.Now().UTC()}
 	if err = history.append(dir, r); err != nil {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(r)
+}
+
+func checkIntegrationTurn(s status, turn int64) error {
+	switch {
+	case s.final || isTerminal(s.State):
+		return fmt.Errorf("job is %s and no longer holds module claims", s.State)
+	case s.State != "waiting" || resultInProgress(s):
+		return fmt.Errorf("job is busy (status %s, turn status %s); wait for it to become idle before integrating", s.State, s.TurnStatus)
+	case turn < s.Finished:
+		return fmt.Errorf("turn %d is no longer the latest completed turn (turn %d)", turn, s.Finished)
+	case turn > s.Finished || !readyResult(s):
+		return unsealedTurn(turn)
+	}
+	return nil
 }
 
 // Reviews and raw turn/start calls can return before their work finishes,

@@ -35,7 +35,11 @@ func TestIntegrateSealedModuleClaimsCLI(t *testing.T) {
 	fixtureRunner := runner{c: config{Work: &declared}}
 	t.Setenv("FIXPROMPT", fixtureRunner.modulePreamble()+"\n\ntask")
 	const id = "local:p/author"
-	cliOutput(t, 0, nil, f.cx, "run", "local", src, "author", prompt, "--module", "a", "--module", "undo", "--sync", "--context", "none", "--no-tools")
+	_, diag := cliStreams(t, 0, nil, f.cx, "run", "local", src, "author", prompt, "--project", "p",
+		"--module", "a", "--module", "undo", "--sync", "--context", "none", "--no-tools")
+	if !strings.Contains(diag, "project p has no definition") {
+		t.Fatalf("expected single-repository fallback: %s", diag)
+	}
 	defer cliOutput(t, 0, nil, f.cx, "close", id)
 
 	cliOutput(t, 0, nil, f.cx, "result", id, "--turn", "1", "--wait", "--timeout", "10s")
@@ -48,7 +52,7 @@ func TestIntegrateSealedModuleClaimsCLI(t *testing.T) {
 	const oid = "0123456789012345678901234567890123456789"
 	integrate := []string{"integrate", id, "--turn", "1", "--revision", oid, "--module", "a"}
 	cliOutput(t, 2, nil, f.cx, append(slices.Clone(integrate), "--run-id", "stale-registration")...)
-	cliOutput(t, 1, nil, f.cx, "integrate", id, "--turn", "2", "--tree", oid, "--module", "a")
+	cliOutput(t, 44, nil, f.cx, "integrate", id, "--turn", "2", "--tree", oid, "--module", "a")
 	cliOutput(t, 1, nil, f.cx, "integrate", id, "--turn", "1", "--tree", oid, "--module", "undeclared")
 	receipt := cliOutput(t, 0, nil, f.cx, integrate...)
 	var r integrationReceipt
@@ -84,6 +88,9 @@ func TestIntegrateSealedModuleClaimsCLI(t *testing.T) {
 
 	cliOutput(t, 0, nil, f.cx, "say", id, "--op-id", "landed-follow", "second round")
 	cliOutput(t, 0, nil, f.cx, "result", id, "--turn", "2", "--wait", "--timeout", "10s")
+	if _, staleDiag := cliStreams(t, 1, nil, f.cx, "integrate", id, "--turn", "1", "--tree", oid, "--module", "undo"); !strings.Contains(staleDiag, "no longer the latest completed turn (turn 2)") {
+		t.Fatal(staleDiag)
+	}
 	if got := cliOutput(t, 0, nil, f.cx, integrate...); !bytes.Equal(receipt, got) {
 		t.Fatalf("historical retry: %s", got)
 	}
@@ -154,6 +161,20 @@ func TestIntegrateRejectsLegacyOrUnsealedCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, diag := cliStreams(t, 44, nil, f.cx, args...); !strings.Contains(diag, "not sealed") {
+		t.Fatal(diag)
+	}
+	s.State, s.TurnStatus = "running", "inProgress"
+	if err = writeFixtureStatus(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, diag := cliStreams(t, 1, nil, f.cx, args...); !strings.Contains(diag, "job is busy (status running") {
+		t.Fatal(diag)
+	}
+	s.State, s.TurnStatus = "done", "completed"
+	if err = writeFixtureStatus(dir, s); err != nil {
+		t.Fatal(err)
+	}
+	if _, diag := cliStreams(t, 1, nil, f.cx, args...); !strings.Contains(diag, "job is done and no longer holds module claims") {
 		t.Fatal(diag)
 	}
 }

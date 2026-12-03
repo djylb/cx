@@ -306,6 +306,8 @@ Use `cx adopt JOB [--session NAME]` to move an existing job into the given sessi
 
 A named cursor (default `default`) shares a session baseline across host, project, and job filters. The controller contacts only the job hosts selected by the host and job filters. Each selected host independently establishes its starting position across all jobs in the session on first successful contact. When you widen the selection, hosts with a saved position resume there. Newly selected hosts start at their current position, or replay retained events if you pass `--from-start`. The node form, `cx node wait --any --since-file PATH`, saves the same session-wide baseline for a single host. Baselines persist even if no event arrives. Use `--from-start` when initializing to replay retained events, or choose a different `--cursor NAME` for independent delivery. Use `event_id` to make downstream handling idempotent. Only one observer can hold a session cursor at a time. A second observer exits with code 2 and reports the current observer’s PID and start time. Stop that process by PID or use `--cursor NAME` for an independent cursor. For node waits, use a different `--since-file PATH`.
 
+If a job poll fails, cx retries from the saved cursor. Near the observation deadline it shortens the node poll to leave time to reconnect. If all selected hosts still have observation failures at the deadline, cx reports those hosts and the last successful wait response it recorded for each, when available.
+
 Job events include these fields.
 
 | Field | Meaning |

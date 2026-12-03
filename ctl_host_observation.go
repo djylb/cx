@@ -28,6 +28,7 @@ type hostObservation struct {
 	Failures       map[string]probeFailure      `json:"failures,omitempty"`
 	Models         map[string]modelsObservation `json:"models,omitempty"`
 	Listing        *lsSnapshot                  `json:"listing,omitempty"`
+	WaitAsOf       time.Time                    `json:"wait_as_of,omitzero"`
 }
 
 type profileObservation struct {

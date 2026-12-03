@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/djylb/timeshim"
 )
 
-const waitPollInterval = 30 * time.Second
+const (
+	waitPollInterval    = 30 * time.Second
+	waitTransportGrace  = 15 * time.Second
+	waitReconnectWindow = 6 * time.Second
+)
 
 type waitDelivery struct {
 	row    any
@@ -26,25 +29,41 @@ type waitDelivery struct {
 }
 
 type waitSource struct {
-	poll        func(context.Context) (waitDelivery, error)
-	outage      time.Time // start of the first failed observation, including cursor initialization
-	file        string
-	label       string
-	unavailable atomic.Bool // Set only after an observed failure.
-	jobHost     bool
+	poll         func(context.Context) (waitDelivery, error)
+	remember     func(context.Context, time.Time)
+	outage       time.Time // start of the first failed observation, including cursor initialization
+	lastResponse time.Time
+	file         string
+	label        string
+	jobHost      bool
 }
 
 // Unavailable observers stay alive and retry. Cursor failures are local
 // errors, so retrying a node call cannot resolve them.
 type waitUnavailable struct{ error }
 
-func waitRPC(ctx context.Context, h endpoint, limit time.Duration, op string, req any) (reply, error) {
+func waitJobRPC(ctx context.Context, h endpoint, req waitPollRequest) (reply, error) {
+	budget := req.Limit + waitTransportGrace
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := deadline.Sub(timeshim.Or(contextClock(ctx)).Now())
+		if remaining > 2*waitReconnectWindow {
+			budget = min(budget, remaining-waitReconnectWindow)
+			req.Limit = min(req.Limit, budget*2/3)
+		} else {
+			// Give a reconnect most of the final window, then check for a
+			// pending event using the same cursor.
+			req.Limit = min(req.Limit, max(time.Millisecond, remaining/3))
+		}
+	}
+	return waitRPC(ctx, h, req.Limit, budget, "wait-poll", req)
+}
+
+func waitRPC(ctx context.Context, h endpoint, limit, budget time.Duration, op string, req any) (reply, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return reply{}, err
 	}
-	const transportGrace = 15 * time.Second
-	attempt, cancel := timeshim.WithTimeout(ctx, timeshim.Or(contextClock(ctx)), limit+transportGrace)
+	attempt, cancel := timeshim.WithTimeout(ctx, timeshim.Or(contextClock(ctx)), budget)
 	defer cancel()
 	var opts invocationOptions
 	if op == "wait-poll" && h.observationRelay != nil {
@@ -64,7 +83,7 @@ func initializeJobWaitCursor(ctx context.Context, h endpoint, file string, req w
 	// A host's first successful baseline covers the entire session so later
 	// project and job selections share the same starting positions.
 	req.Cursor, req.Projects, req.Jobs = nil, nil, nil
-	r, err := waitRPC(ctx, h, req.Limit, "wait-poll", req)
+	r, err := waitJobRPC(ctx, h, req)
 	if err != nil {
 		return err
 	}
@@ -105,7 +124,7 @@ func jobWaitPoll(h endpoint, name, file string, req waitPollRequest) func(contex
 		if err != nil {
 			return waitDelivery{}, fmt.Errorf("%s: %w", name, err)
 		}
-		r, err := waitRPC(ctx, h, req.Limit, "wait-poll", req)
+		r, err := waitJobRPC(ctx, h, req)
 		if err != nil || r.code == 124 {
 			return waitDelivery{}, err
 		}
@@ -157,7 +176,7 @@ func chatWaitPoll(h endpoint, file, channel string, q channelQuery) func(context
 				return waitDelivery{}, err
 			}
 		}
-		r, err := waitRPC(ctx, h, q.Wait, "channel", q)
+		r, err := waitRPC(ctx, h, q.Wait, q.Wait+waitTransportGrace, "channel", q)
 		if err != nil || r.code == 124 {
 			return waitDelivery{}, err
 		}
@@ -184,7 +203,11 @@ func chatWaitPoll(h endpoint, file, channel string, q channelQuery) func(context
 func (s *waitSource) warnOutage(started, ended time.Time, err error, warn func(string, ...any)) {
 	if s.outage.IsZero() {
 		s.outage = started
-		warn("cx wait --any: %s unavailable, retrying (attempt %s): %s\n", s.label, ended.Sub(started).Round(time.Millisecond), brief(err.Error()))
+		reason := "unavailable"
+		if s.jobHost {
+			reason = "observation failed"
+		}
+		warn("cx wait --any: %s %s, retrying (attempt %s): %s\n", s.label, reason, ended.Sub(started).Round(time.Millisecond), brief(err.Error()))
 	}
 }
 
@@ -198,7 +221,10 @@ func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (wait
 			break
 		}
 		if err == nil {
-			s.unavailable.Store(false)
+			s.lastResponse = clock.Now().UTC()
+			if s.remember != nil {
+				s.remember(ctx, s.lastResponse)
+			}
 			if !s.outage.IsZero() {
 				warn("cx wait --any: %s recovered after %s\n", s.label, clock.Now().Sub(s.outage).Round(time.Millisecond))
 				s.outage = time.Time{}
@@ -212,10 +238,13 @@ func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (wait
 		if _, ok := errors.AsType[waitUnavailable](err); !ok {
 			return waitDelivery{}, err
 		}
-		s.unavailable.Store(true)
 		s.warnOutage(started, clock.Now(), err, warn)
 		delay = min(max(time.Second, 2*delay), waitPollInterval)
-		if timeshim.Sleep(ctx, clock, delay) != nil {
+		backoff := delay
+		if deadline, ok := ctx.Deadline(); s.jobHost && ok {
+			backoff = min(backoff, max(time.Second, deadline.Sub(clock.Now())/3))
+		}
+		if timeshim.Sleep(ctx, clock, backoff) != nil {
 			break
 		}
 	}
@@ -277,17 +306,22 @@ func waitForAny(ctx context.Context, sources []*waitSource, out io.Writer, warn 
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return ctx.Err()
 	}
-	var offline []string
+	workers.Wait()
+	var failed []string
 	for _, s := range sources {
 		if s.jobHost {
-			if !s.unavailable.Load() {
+			if s.outage.IsZero() {
 				return ctlExit(124)
 			}
-			offline = append(offline, s.label)
+			label := s.label
+			if !s.lastResponse.IsZero() {
+				label += " last response " + s.lastResponse.Format(time.RFC3339)
+			}
+			failed = append(failed, label)
 		}
 	}
-	if len(offline) > 0 {
-		warn("cx wait --any: timed out with all selected hosts unavailable (%s)\n", strings.Join(offline, ", "))
+	if len(failed) > 0 {
+		warn("cx wait --any: timed out after observation failures on all selected hosts (%s)\n", strings.Join(failed, ", "))
 	}
 	return ctlExit(124)
 }
@@ -342,7 +376,19 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 		}
 		file := filepath.Join(dir, name+".json")
 		req := waitPollRequest{Projects: o.projects, Jobs: jobs, Session: o.session, Limit: waitPollInterval, FromStart: o.fromStart}
-		sources = append(sources, &waitSource{poll: jobWaitPoll(h, name, file, req), file: file, label: name, jobHost: true})
+		last := loadHostObservation(h, name).WaitAsOf
+		sources = append(sources, &waitSource{
+			poll: jobWaitPoll(h, name, file, req), file: file, label: name, jobHost: true, lastResponse: last,
+			remember: func(ctx context.Context, at time.Time) {
+				cacheCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				_ = updateHostObservation(cacheCtx, h, name, func(observation *hostObservation) {
+					if at.After(observation.WaitAsOf) {
+						observation.WaitAsOf = at
+					}
+				})
+			},
+		})
 	}
 	if len(o.channels) > 0 {
 		h, root, centerErr := channelCenter(hs)

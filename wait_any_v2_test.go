@@ -236,7 +236,7 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 			}
 			n := 0
 			sources := []*waitSource{
-				{file: first, label: "first", jobHost: true, poll: func(context.Context) (waitDelivery, error) {
+				{file: first, label: "first", jobHost: true, lastResponse: start.Add(-time.Minute).UTC(), poll: func(context.Context) (waitDelivery, error) {
 					n++
 					calls <- n
 					if mode == "recovery" && n == 3 {
@@ -330,9 +330,9 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 				diag += warning
 			}
 			recoveries := strings.Count(diag, "first recovered after")
-			if strings.Count(diag, "first unavailable, retrying (attempt 0s)") != 1 ||
+			if strings.Count(diag, "first observation failed, retrying (attempt 0s)") != 1 ||
 				(mode == "recovery") != strings.Contains(diag, "first recovered after 3s") || recoveries > 1 ||
-				strings.Contains(diag, "all selected hosts unavailable") != (mode == "all-unreachable") {
+				strings.Contains(diag, "observation failures on all selected hosts (first last response "+start.Add(-time.Minute).UTC().Format(time.RFC3339)+", second)") != (mode == "all-unreachable") {
 				t.Fatalf("unexpected warnings: %q", diag)
 			}
 		})
@@ -357,22 +357,27 @@ func TestWaitAnyConcurrentCursorNeverRegresses(t *testing.T) {
 	}
 }
 
-func TestWaitAnyRestoresDisconnectedNodeCursor(t *testing.T) {
+func TestWaitAnyRestoresSilentNodeCursorBeforeDeadline(t *testing.T) {
 	f := newControllerFixture(t)
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
 	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
 	offline := filepath.Join(f.home, "offline")
+	requests := filepath.Join(f.home, "requests")
 	t.Setenv("CX_WAIT_FIXTURE_OFFLINE", offline)
+	t.Setenv("CX_WAIT_FIXTURE_REQUESTS", requests)
 	script := `#!/bin/sh
 set -eu
 while [ "$1" != -- ]; do shift; done
 shift 2
 if [ -f "$CX_WAIT_FIXTURE_OFFLINE" ]; then
-  printf 'fixture disconnected\n' >&2
-  exit 255
+  printf 'cx-wire: ready\n' >&2
+  exec sleep 120
 fi
-exec /bin/sh -c "$*"
+IFS= read -r request
+printf '%s\n' "$request" >>"$CX_WAIT_FIXTURE_REQUESTS"
+command=$*
+printf '%s\n' "$request" | /bin/sh -c "${command% watch-wire} wire"
 `
 	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -391,7 +396,9 @@ exec /bin/sh -c "$*"
 	}
 	start := time.Now()
 	clock := timeshim.NewFake(start)
-	bounded, stop := timeshim.WithTimeout(clockContext(ctx, clock), clock, 10*time.Second)
+	// The 30s server poll and 15s client grace leave time inside a
+	// 55s observation for another node call with a shorter poll.
+	bounded, stop := timeshim.WithTimeout(clockContext(ctx, clock), clock, 55*time.Second)
 	defer stop()
 	warnings := make(chan string, 3)
 	done := make(chan error, 1)
@@ -402,15 +409,19 @@ exec /bin/sh -c "$*"
 			warnings <- fmt.Sprintf(format, args...)
 		})
 	}()
+	if err := clock.WaitDeadline(ctx, start.Add(32*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(45 * time.Second)
 	select {
 	case warning := <-warnings:
-		if !strings.Contains(warning, "worker unavailable, retrying") || !strings.Contains(warning, "wait-poll") || !strings.Contains(warning, "connecting to node") || !strings.Contains(warning, "fixture disconnected") {
+		if !strings.Contains(warning, "worker observation failed, retrying (attempt 45s)") || !strings.Contains(warning, "wait-poll") {
 			t.Fatal(warning)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := clock.WaitDeadline(ctx, start.Add(time.Second)); err != nil {
+	if err := clock.WaitDeadline(ctx, start.Add(46*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	r.s.State, r.s.Finished, r.s.Turn, r.s.LastCompleted, r.s.CompletedStatus = "done", 1, "1", "1", "completed"
@@ -435,6 +446,22 @@ exec /bin/sh -c "$*"
 	var row waitReport
 	if err := json.Unmarshal(out.Bytes(), &row); err != nil || row.ReportTurn != 1 || row.Next != "cx result worker:p/job --turn 1 --refresh" {
 		t.Fatalf("reconnected event: %s (%v)", &out, err)
+	}
+	wire, err := os.ReadFile(requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := bytes.Split(bytes.TrimSpace(wire), []byte("\n"))
+	if len(frames) != 2 {
+		t.Fatalf("expected baseline and reconnect frames: %s", wire)
+	}
+	var reconnect invocation
+	if err = json.Unmarshal(frames[1], &reconnect); err != nil || len(reconnect.Args) != 2 {
+		t.Fatalf("invalid reconnect frame: %s (%v)", frames[1], err)
+	}
+	var req waitPollRequest
+	if err = json.Unmarshal([]byte(reconnect.Args[1]), &req); err != nil || req.Limit != 3*time.Second || req.Cursor == nil {
+		t.Fatalf("reconnect did not shorten the poll with the saved cursor: %+v (%v)", req, err)
 	}
 }
 
@@ -1144,7 +1171,7 @@ exec /bin/sh`, 1)
 		t.Fatal(err)
 	}
 	out, diagnostic := cliStreams(t, 0, nil, f.cx, "wait", "--any", "--session", "manager", "--job", "worker:p/remote-old", "--cursor", "new", "--from-start", "--timeout", "20s")
-	if strings.Count(diagnostic, "worker unavailable, retrying (attempt ") != 1 || strings.Count(diagnostic, "worker recovered after ") != 1 ||
+	if strings.Count(diagnostic, "worker observation failed, retrying (attempt ") != 1 || strings.Count(diagnostic, "worker recovered after ") != 1 ||
 		!strings.Contains(diagnostic, "connecting to node") {
 		t.Fatalf("first poll recovery: stdout=%s stderr=%s", out, diagnostic)
 	}

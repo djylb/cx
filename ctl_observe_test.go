@@ -438,7 +438,8 @@ exec /bin/sh -c "$1"
 	t.Setenv("CX_FIXTURE_STANDBY_OFFLINE", "1")
 	out, diag = runWait(124, "2s")
 	if len(out) != 0 || !strings.Contains(diag, "standby relay disconnected") ||
-		!strings.Contains(diag, "unavailable, retrying (attempt ") || !strings.Contains(diag, "connecting to node") ||
+		!strings.Contains(diag, "observation failed, retrying (attempt ") || !strings.Contains(diag, "connecting to node") ||
+		!strings.Contains(diag, "observation failures on all selected hosts (worker last response ") ||
 		strings.Contains(diag, "connection recovered") {
 		t.Fatalf("wait with both routes unavailable: stdout=%s stderr=%s", out, diag)
 	}

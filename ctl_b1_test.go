@@ -509,7 +509,7 @@ func TestWaitRPCDeadlineAfterRelayHandshake(t *testing.T) {
 	defer stop()
 	done := make(chan error, 1)
 	go func() {
-		_, err := waitRPC(ctx, endpoint{SSH: "fixture", CX: f.cx}, time.Second, "wait-poll", waitPollRequest{})
+		_, err := waitRPC(ctx, endpoint{SSH: "fixture", CX: f.cx}, time.Second, time.Second+waitTransportGrace, "wait-poll", waitPollRequest{})
 		done <- err
 	}()
 	if err := clock.WaitDeadline(ctx, start.Add(3*time.Second)); err != nil {
