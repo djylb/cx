@@ -78,6 +78,8 @@ func TestIntegrateSealedModuleClaimsCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Capture the release before resuming the author and checking invalidation.
+	clearClaimObservation(t, "p")
 	var staleScan moduleClaimScan
 	if _, err = staleScan.sampleForAdmission(ctx, hs, "p"); err != nil {
 		t.Fatal(err)

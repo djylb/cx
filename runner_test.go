@@ -1272,6 +1272,7 @@ func TestCleanKeepsSuccessfulReceipt(t *testing.T) {
 func TestLockedRegisteredJob(t *testing.T) {
 	root := t.TempDir()
 	initFixtureState(t, root)
+	joinFixtureWorkers(t, t.TempDir())
 	t.Setenv("CXRUN_STATE", root)
 	dir := filepath.Join(root, "legacy")
 	if err := register(root, dir, config{Prompt: "saved"}, status{Job: "legacy", State: "running"}); err != nil {

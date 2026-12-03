@@ -370,16 +370,21 @@ func TestConcurrentBatchesShareClaimObservation(t *testing.T) {
 		t.Fatalf("admission missed the newly registered writer: %s", conflict)
 	}
 	// Force a fresh listing after the controller receipt has become historical.
+	clearClaimObservation(t, "p")
+	_, conflict = cliStreams(t, 15, nil, f.cx, "run", "target", f.src, "blocked-fresh", f.prompt, "--module", "first/sub")
+	if !strings.Contains(conflict, "target:p/first") {
+		t.Fatalf("fresh observation missed the registered writer: %s", conflict)
+	}
+}
+
+func clearClaimObservation(t *testing.T, project string) {
+	t.Helper()
 	cache, err := controllerCacheRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Remove(filepath.Join(cache, "submission-claims", "p", "observation.json")); err != nil {
+	if err = os.Remove(filepath.Join(cache, "submission-claims", project, "observation.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
-	}
-	_, conflict = cliStreams(t, 15, nil, f.cx, "run", "target", f.src, "blocked-fresh", f.prompt, "--module", "first/sub")
-	if !strings.Contains(conflict, "target:p/first") {
-		t.Fatalf("fresh observation missed the registered writer: %s", conflict)
 	}
 }
 
