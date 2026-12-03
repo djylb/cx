@@ -744,13 +744,15 @@ type cacheScanStamp struct {
 	Measurement *cacheMeasurement `json:"measurement"`
 }
 
-// Bytes are logical sizes of registered entries at sizing time, before eviction.
+// Bytes are logical sizes at sizing time, before eviction. Cargo category
+// totals include inventory outside the managed object accounting.
 // A run pin protects the shared package stores and the build caches it uses.
 type cacheMeasurement struct {
 	AsOf                   time.Time               `json:"as_of"`
 	CategoryBytes          map[string]uint64       `json:"category_bytes"`
 	AllocatedCategoryBytes map[string]uint64       `json:"allocated_category_bytes,omitempty"`
 	Objects                *cacheObjectMeasurement `json:"objects,omitempty"`
+	CargoTarget            *cargoTargetMeasurement `json:"cargo_target,omitempty"`
 	CheckedPins            bool                    `json:"checked_pins"`
 	PinnedEntries          []pinnedCacheEntry      `json:"pinned_entries,omitempty"`
 	RunPins                []cacheRunPin           `json:"run_pins,omitempty"`
@@ -778,6 +780,67 @@ type pinnedCacheEntry struct {
 	Path     string    `json:"path"`
 	Bytes    uint64    `json:"bytes"`
 	Source   string    `json:"source"`
+}
+
+type unmanagedCargoEntry struct {
+	Path           string  `json:"path"`
+	Reason         string  `json:"reason"`
+	Bytes          uint64  `json:"bytes"`
+	AllocatedBytes *uint64 `json:"allocated_bytes,omitempty"`
+	Partial        bool    `json:"partial,omitempty"`
+}
+
+type cargoTargetTotal struct {
+	Bytes          uint64  `json:"bytes"`
+	AllocatedBytes *uint64 `json:"allocated_bytes,omitempty"`
+	Entries        int     `json:"entries"`
+}
+
+type cargoTargetMeasurement struct {
+	Registered     cargoTargetTotal            `json:"registered"`
+	Unmanaged      map[string]cargoTargetTotal `json:"unmanaged_by_reason,omitempty"`
+	Entries        []unmanagedCargoEntry       `json:"unmanaged_entries,omitempty"`
+	OmittedEntries int                         `json:"omitted_unmanaged_entries,omitempty"`
+	Partial        bool                        `json:"partial,omitempty"`
+}
+
+func (t *cargoTargetTotal) add(row cacheCandidate, partial bool) *uint64 {
+	var entryAllocated *uint64
+	if !partial && !row.allocationUnknown {
+		entryAllocated = &row.allocated
+		if t.Entries == 0 {
+			t.AllocatedBytes = new(uint64)
+		}
+		if t.AllocatedBytes != nil {
+			*t.AllocatedBytes += row.allocated
+		}
+	} else {
+		t.AllocatedBytes = nil
+	}
+	t.Bytes += row.bytes
+	t.Entries++
+	return entryAllocated
+}
+
+func (m *cacheMeasurement) addCargoTarget(row cacheCandidate, partial bool) {
+	if m.CargoTarget == nil {
+		m.CargoTarget = &cargoTargetMeasurement{}
+	}
+	report := m.CargoTarget
+	report.Partial = report.Partial || partial
+	if row.unmanaged == "" {
+		report.Registered.add(row, partial)
+		return
+	}
+	if report.Unmanaged == nil {
+		report.Unmanaged = make(map[string]cargoTargetTotal)
+	}
+	total := report.Unmanaged[row.unmanaged]
+	allocated := total.add(row, partial)
+	report.Unmanaged[row.unmanaged] = total
+	report.Entries = append(report.Entries, unmanagedCargoEntry{
+		Path: row.path, Reason: row.unmanaged, Bytes: row.bytes, AllocatedBytes: allocated, Partial: partial,
+	})
 }
 
 type cacheRunPin struct {
@@ -820,6 +883,19 @@ func (m *cacheMeasurement) finish(at time.Time) uint64 {
 	if len(m.ReleasedPins) > cacheReportRows {
 		m.OmittedReleasedPins = len(m.ReleasedPins) - cacheReportRows
 		m.ReleasedPins = m.ReleasedPins[:cacheReportRows]
+	}
+	if report := m.CargoTarget; report != nil {
+		sort.Slice(report.Entries, func(i, j int) bool {
+			a, b := report.Entries[i], report.Entries[j]
+			if a.Bytes != b.Bytes {
+				return a.Bytes > b.Bytes
+			}
+			return a.Path < b.Path
+		})
+		if len(report.Entries) > cacheReportRows {
+			report.OmittedEntries = len(report.Entries) - cacheReportRows
+			report.Entries = report.Entries[:cacheReportRows]
+		}
 	}
 	return total
 }
@@ -939,6 +1015,8 @@ type cacheCandidate struct {
 	path              string
 	lease             string
 	identity          string
+	registration      cacheIdentity
+	unmanaged         string
 	bytes             uint64
 	unsharedBytes     uint64
 	allocated         uint64
@@ -965,42 +1043,80 @@ type cacheFileLinks struct {
 	seen      uint64 // Links counted within the scanned cache trees.
 }
 
+func loadCacheCandidate(cache *os.Root, root, path, lease string, inventory bool) (cacheCandidate, error) {
+	var registered cacheIdentity
+	regErr := readJSON(cacheRecord(root, path), &registered)
+	if !inventory && regErr != nil {
+		if errors.Is(regErr, fs.ErrNotExist) {
+			return cacheCandidate{}, nil
+		}
+		return cacheCandidate{}, regErr
+	}
+	var lastUsed time.Time
+	for parent := path; parent != "."; parent = filepath.Dir(parent) {
+		info, err := cache.Lstat(parent)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && !cacheDirectory(info)) {
+			return cacheCandidate{}, nil
+		}
+		if err != nil {
+			return cacheCandidate{}, err
+		}
+		if parent == path {
+			lastUsed = info.ModTime()
+		}
+	}
+	row := cacheCandidate{path: filepath.ToSlash(path), lease: lease, registration: registered, lastUsed: lastUsed}
+	switch {
+	case errors.Is(regErr, fs.ErrNotExist):
+		row.unmanaged = "unregistered"
+		if name := filepath.Base(path); name == "debug" || name == "release" {
+			row.unmanaged = "legacy_layout"
+		}
+	case regErr != nil || registered.Directory == "" || registered.Nonce == "":
+		row.unmanaged = "invalid_registration"
+	default:
+		key, err := jobDirectoryKey(filepath.Join(cache.Name(), path))
+		if inventory && errors.Is(err, fs.ErrNotExist) {
+			return cacheCandidate{}, nil
+		}
+		if err != nil {
+			return cacheCandidate{}, err
+		}
+		if !inventory && key != registered.Directory {
+			return cacheCandidate{}, nil
+		}
+		row.identity = key
+		markerPath := filepath.Join(path, cacheIdentityFile)
+		info, err := cache.Lstat(markerPath)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular():
+			row.unmanaged = "nonce_mismatch"
+		case err != nil:
+			return cacheCandidate{}, err
+		default:
+			marker, readErr := cache.ReadFile(markerPath)
+			if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+				return cacheCandidate{}, readErr
+			}
+			if string(marker) != registered.Nonce {
+				row.unmanaged = "nonce_mismatch"
+			} else if key != registered.Directory {
+				row.unmanaged = "identity_mismatch"
+			}
+		}
+	}
+	if row.unmanaged != "" && !inventory {
+		return cacheCandidate{}, nil
+	}
+	return row, nil
+}
+
 func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
 	var candidates []cacheCandidate
-	add := func(path, lease string) error {
-		var registered cacheIdentity
-		if err := readJSON(cacheRecord(root, path), &registered); err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		for parent := path; parent != "."; parent = filepath.Dir(parent) {
-			info, err := cache.Lstat(parent)
-			if os.IsNotExist(err) || (err == nil && !cacheDirectory(info)) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-		}
-		key, err := jobDirectoryKey(filepath.Join(cache.Name(), path))
-		if err != nil {
-			return err
-		}
-		if key != registered.Directory || registered.Nonce == "" {
-			return nil
-		}
-		marker, err := cache.ReadFile(filepath.Join(path, cacheIdentityFile))
-		if os.IsNotExist(err) || (err == nil && string(marker) != registered.Nonce) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		info, err := cache.Lstat(path)
-		if err == nil {
-			candidates = append(candidates, cacheCandidate{path: filepath.ToSlash(path), lease: lease, identity: registered.Directory, lastUsed: info.ModTime()})
+	add := func(path, lease string, inventory bool) error {
+		row, err := loadCacheCandidate(cache, root, path, lease, inventory)
+		if row.path != "" {
+			candidates = append(candidates, row)
 		}
 		return err
 	}
@@ -1031,13 +1147,13 @@ func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
 				continue
 			}
 			key := project.Name() + "/" + repo.Name()
-			if err = add(filepath.Join("cargo-target", key), cargoTargetLease(root, key)); err != nil {
+			if err = add(filepath.Join("cargo-target", key), cargoTargetLease(root, key), true); err != nil {
 				return nil, err
 			}
 		}
 	}
 	lease := filepath.Join(packageCachePath(root), ".lease")
-	if err = add(legacyGoBuild, lease); err != nil {
+	if err = add(legacyGoBuild, lease, false); err != nil {
 		return nil, err
 	}
 	if info, statErr := cache.Lstat(goBuildPartitions); statErr == nil && cacheDirectory(info) {
@@ -1050,7 +1166,7 @@ func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
 			if !partition.IsDir() || pathErr != nil {
 				continue
 			}
-			if err = add(path, goBuildLease(root, partition.Name())); err != nil {
+			if err = add(path, goBuildLease(root, partition.Name()), false); err != nil {
 				return nil, err
 			}
 		}
@@ -1059,7 +1175,7 @@ func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
 	}
 	for _, pkg := range packageCaches {
 		if pkg.dir != "cargo" {
-			if err = add(filepath.Join("packages", pkg.dir), lease); err != nil {
+			if err = add(filepath.Join("packages", pkg.dir), lease, false); err != nil {
 				return nil, err
 			}
 		}
@@ -1067,7 +1183,7 @@ func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
 	// Leave credentials, binaries, configuration and locks in CARGO_HOME.
 	for _, group := range cargoDownloads {
 		for _, name := range group.children {
-			if err = add(filepath.Join("packages", "cargo", group.dir, name), lease); err != nil {
+			if err = add(filepath.Join("packages", "cargo", group.dir, name), lease, false); err != nil {
 				return nil, err
 			}
 		}
@@ -1079,31 +1195,43 @@ func trimCaches(ctx context.Context, root string, limit uint64, probe func() dis
 	return trimCacheTrees(ctx, root, limit, probe, cacheMountID)
 }
 
-func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func() diskStatus, mountID func(*os.File) (uint64, error)) (diskStatus, error) {
+func openCacheTree(root string, mountID func(*os.File) (uint64, error)) (*os.Root, uint64, error) {
 	state, err := os.OpenRoot(root)
 	if err != nil {
-		return diskStatus{}, err
+		return nil, 0, err
 	}
 	defer closeBestEffort(state)
 	info, err := state.Lstat("cache")
 	if err != nil {
-		return diskStatus{}, err
+		return nil, 0, err
 	}
 	if !cacheDirectory(info) {
-		return probe(), nil
+		return nil, 0, nil
+	}
+	mount, err := rootedMount(state, ".", mountID)
+	if err != nil {
+		return nil, 0, err
 	}
 	cache, err := state.OpenRoot("cache")
 	if err != nil {
-		return diskStatus{}, err
+		return nil, 0, err
 	}
-	defer closeBestEffort(cache)
-	mount, err := rootedMount(state, ".", mountID)
+	if id, mountErr := rootedMount(cache, ".", mountID); mountErr != nil || mount != id {
+		closeBestEffort(cache)
+		return nil, 0, mountErr
+	}
+	return cache, mount, nil
+}
+
+func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func() diskStatus, mountID func(*os.File) (uint64, error)) (diskStatus, error) {
+	cache, mount, err := openCacheTree(root, mountID)
 	if err != nil {
 		return diskStatus{}, err
 	}
-	if id, mountErr := rootedMount(cache, ".", mountID); mountErr != nil || mount != id {
-		return probe(), mountErr
+	if cache == nil {
+		return probe(), nil
 	}
+	defer closeBestEffort(cache)
 	candidates, err := cacheCandidates(cache, root)
 	if err != nil {
 		return diskStatus{}, err
@@ -1111,11 +1239,23 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 	var incomplete bool
 	measurement := &cacheMeasurement{CategoryBytes: make(map[string]uint64), AllocatedCategoryBytes: make(map[string]uint64)}
 	var total, allocated uint64
-	var allocationUnknown bool
+	var allocationUnknown, cargoAllocationUnknown bool
 	shared := make(map[cacheFileID]cacheFileLinks)
 	for i := range candidates {
 		row := &candidates[i]
 		partial, sizeErr := sizeCacheTree(ctx, cache, row, mount, mountID)
+		if row.unmanaged != "" {
+			if err = ctx.Err(); err != nil {
+				return diskStatus{}, err
+			}
+			partial = partial || sizeErr != nil
+			measurement.addCargoTarget(*row, partial)
+			measurement.CategoryBytes["cargo-target"] += row.bytes
+			measurement.AllocatedCategoryBytes["cargo-target"] += row.allocated
+			cargoAllocationUnknown = cargoAllocationUnknown || partial || row.allocationUnknown
+			row.lease = ""
+			continue
+		}
 		incomplete = incomplete || partial
 		if sizeErr != nil {
 			if errors.Is(sizeErr, errUnsafeCacheTree) || errors.Is(sizeErr, fs.ErrNotExist) {
@@ -1128,6 +1268,9 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 		allocated += row.unsharedAllocated
 		allocationUnknown = allocationUnknown || row.allocationUnknown
 		category := cacheCategory(row.path)
+		if category == "cargo-target" {
+			measurement.addCargoTarget(*row, partial)
+		}
 		measurement.CategoryBytes[category] += row.bytes
 		measurement.AllocatedCategoryBytes[category] += row.allocated
 		for id, object := range row.shared {
@@ -1156,6 +1299,9 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 		measurement.AllocatedCategoryBytes = nil
 	} else {
 		objects.AllocatedBytes = &allocated
+		if cargoAllocationUnknown {
+			delete(measurement.AllocatedCategoryBytes, "cargo-target")
+		}
 	}
 	measurement.Objects = &objects
 	disk := probe()
@@ -1399,6 +1545,11 @@ func sizeCacheTree(ctx context.Context, cache *os.Root, row *cacheCandidate, mou
 				return nil
 			}
 			row.allocationUnknown = row.allocationUnknown || !file.allocationKnown
+			if row.unmanaged != "" {
+				row.bytes += size
+				row.allocated += file.allocated
+				return nil
+			}
 			if file.links > 1 {
 				if row.shared == nil {
 					row.shared = make(map[cacheFileID]cacheFileLinks)

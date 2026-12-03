@@ -915,6 +915,73 @@ func TestCacheScanDeduplicatesObjectsAndProtectsCurrentRunPins(t *testing.T) {
 	}
 }
 
+func TestCargoTargetInventoryKeepsUnmanagedTreesOutOfEviction(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"owned", "old-device", "changed-nonce"} {
+		prepareCacheFixture(t, root, "p", name)
+	}
+	record := cacheRecord(root, filepath.Join("cargo-target", "p", "old-device"))
+	var registration cacheIdentity
+	if err := readJSON(record, &registration); err != nil {
+		t.Fatal(err)
+	}
+	registration.Directory = "different-device"
+	if err := writeJSON(record, registration); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(cargoCachePath(root), "p")
+	if err = os.WriteFile(filepath.Join(base, "changed-nonce", cacheIdentityFile), []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[string]int{"owned": 4, "old-device": 20, "debug": 6, "release": 8, "foreign": 12, "changed-nonce": 10}
+	for name, size := range sizes {
+		dir := filepath.Join(base, name)
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, "artifact"), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := func() diskStatus { return diskStatus{free: 100, minimum: 10} }
+	if err = coordinateCacheScan(t.Context(), root, 0, false, probe, trimCaches); err != nil {
+		t.Fatal(err)
+	}
+	var stamp cacheScanStamp
+	if err = readJSON(cacheScanPath(root), &stamp); err != nil {
+		t.Fatal(err)
+	}
+	m := stamp.Measurement
+	if m == nil || m.Objects == nil || m.CargoTarget == nil {
+		t.Fatalf("missing Cargo inventory: %+v", stamp)
+	}
+	if m.CategoryBytes["cargo-target"] != 60 || m.Objects.UniqueBytes != 4 || m.Objects.ReclaimedBytes != 4 {
+		t.Fatalf("inventory changed the automatic cache budget: %+v", m)
+	}
+	report := m.CargoTarget
+	if report.Partial || report.Registered.Bytes != 4 || len(report.Entries) != 5 {
+		t.Fatalf("unexpected Cargo inventory: %+v", report)
+	}
+	for reason, bytes := range map[string]uint64{"identity_mismatch": 20, "legacy_layout": 14, "unregistered": 12, "nonce_mismatch": 10} {
+		if got := report.Unmanaged[reason].Bytes; got != bytes {
+			t.Errorf("%s: measured %d bytes, want %d", reason, got, bytes)
+		}
+	}
+	for name := range sizes {
+		_, statErr := os.Stat(filepath.Join(base, name, "artifact"))
+		if name == "owned" && !os.IsNotExist(statErr) || name != "owned" && statErr != nil {
+			t.Errorf("%s: unexpected artifact state %v", name, statErr)
+		}
+	}
+	if after, readErr := os.ReadFile(record); readErr != nil || string(before) != string(after) {
+		t.Fatalf("inventory modified the stale registration: %v", readErr)
+	}
+}
+
 func TestGoBuildPartitionRotationKeepsLiveCache(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()

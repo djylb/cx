@@ -40,7 +40,7 @@ var ctlCommands = map[string]ctlCommand{
 	"fork":         {"JOB --job CHILD [--through TURN] [--profile NAME]", "Fork an agent thread on its current host.", "job through profile module-override " + submissionSessionFlags},
 	"gate":         {"DIR [GATE-ARGS ...]", "Run the source directory's scripts/gate.sh.", ""},
 	"history":      {"JOB [read|turns|items]", "Read agent thread history.", ""},
-	"host":         {"HOST", "Inspect the last cache scan or read and update node configuration.", "set cache"},
+	"host":         {"HOST [--cache | --cache-reclaim PROJECT/REPO [--cache-token TOKEN]]", "Inspect or reclaim node caches, or read and update node configuration.", "set cache cache-reclaim cache-token"},
 	"hosts":        {"[HOST]", "Print current execution host facts.", ""},
 	"context":      {"push HOST", "Copy this controller's context layers to HOST for a manager running there.", ""},
 	"integrate":    {"JOB [--turn N (--revision OID | --tree DIGEST) --module NAME ...]", "Record external integration and release selected claims, or print the job’s handoff history.", "turn revision tree module run-id"},
@@ -260,6 +260,8 @@ var ctlFlagDescriptions = map[string]string{
 	"submission":      "show the originating controller's JSON submission record, including snapshot transfers",
 	"reads":           "show best-effort paths read during the selected turn",
 	"cache":           "show the last managed-cache scan, measured sizes and pin sources",
+	"cache-reclaim":   "preview reclaiming a registered Cargo cache with a directory identity mismatch",
+	"cache-token":     "reclaim the previewed Cargo cache with `TOKEN` (expires after 10 minutes)",
 
 	"keep-path":       "keep staged and working copies of this changed `FILE` for the selected range (repeatable, one repository, at least one file must remain to apply)",
 	"since-turn":      "start at turn `N` inclusive, through --turn or the latest sealed turn (a start before the selected baseline is clipped to its first turn)",

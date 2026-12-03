@@ -311,6 +311,20 @@ func nodeControl(ctx context.Context, a []string) error {
 	case "host-config":
 		return hostSettings(ctx, root, a[1:], false)
 	case "host-cache":
+		if len(a) == 2 || len(a) == 3 {
+			token := ""
+			if len(a) == 3 {
+				token = a[2]
+				if token == "" {
+					return errors.New("empty cache reclaim token")
+				}
+			}
+			view, err := reclaimCargoCache(ctx, root, a[1], token)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(view)
+		}
 		if len(a) == 1 {
 			var stamp cacheScanStamp
 			err := readJSON(cacheScanPath(root), &stamp)

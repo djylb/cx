@@ -24,6 +24,7 @@ type ctlOptions struct {
 	requiredCapability                                                              commandRequirement
 	revision, tree, runID                                                           string
 	lookup                                                                          string
+	cacheReclaim, cacheToken                                                        string
 	contextWarn, usageTop, usageTurns, usageContext                                 string
 	modules, accept, keepPaths                                                      []string
 	moduleOverride, changeset, acceptTimeout                                        string
@@ -65,6 +66,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"messages": &o.messages, "any": &o.any, "wait": &o.wait, "raw": &o.raw, "from-start": &o.fromStart, "latest": &o.latest,
 	}
 	stringsByName := map[string]*string{
+		"cache-reclaim": &o.cacheReclaim, "cache-token": &o.cacheToken,
 		"revision": &o.revision, "tree": &o.tree, "run-id": &o.runID,
 		"context-warn": &o.contextWarn, "usage-top": &o.usageTop, "usage-turns": &o.usageTurns, "usage-context": &o.usageContext,
 		"module-override": &o.moduleOverride, "changeset": &o.changeset, "accept-timeout": &o.acceptTimeout,
@@ -540,13 +542,27 @@ func controller(ctx context.Context, a []string) error {
 		return retryTransfer(ctx, func() error { return deployOnce(ctx, hs, name, true) })
 	case "host":
 		args := append([]string{"host-config"}, o.sets...)
-		if o.cache {
+		limit := 30 * time.Second
+		replay := true
+		switch {
+		case o.cacheReclaim != "":
+			if o.cache || len(o.sets) != 0 {
+				return ctlUsage(op, errors.New("--cache-reclaim cannot be combined with --cache or --set"))
+			}
+			args = []string{"host-cache", o.cacheReclaim}
+			if o.cacheToken != "" {
+				args = append(args, o.cacheToken)
+				limit, replay = cacheReclaimLimit, false
+			}
+		case o.cacheToken != "":
+			return ctlUsage(op, errors.New("--cache-token requires --cache-reclaim PROJECT/REPO"))
+		case o.cache:
 			if len(o.sets) > 0 {
 				return ctlUsage(op, errors.New("--cache and --set are mutually exclusive"))
 			}
 			args = []string{"host-cache"}
 		}
-		r, callErr := h.call(ctx, 30*time.Second, args...)
+		r, callErr := h.invoke(ctx, limit, replay, args...)
 		if callErr != nil {
 			return callErr
 		}
