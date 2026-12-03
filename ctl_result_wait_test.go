@@ -159,7 +159,7 @@ func TestResultWaitTimeoutAndUnavailableDiagnostics(t *testing.T) {
 	if out, diag := cliStreams(t, 44, nil, f.cx, "result", "--wait", "--turn", "3", "p/busy"); len(out) != 0 || !strings.Contains(diag, "turn 3") || !strings.Contains(diag, "done") {
 		t.Fatalf("future turn after terminal state: stdout=%q stderr=%q", out, diag)
 	}
-	if out, diag := cliStreams(t, 44, nil, f.cx, "node", "result-download", "p/busy", s.RunID, "1", "0"); len(out) != 0 || !strings.Contains(diag, "turn 1 report missing") {
+	if out, diag := cliStreams(t, 44, nil, f.cx, "node", "result-download", "p/busy", s.RunID, "1", "0"); len(out) != 0 || !strings.Contains(diag, "seal result turn: turn 1 report missing") {
 		t.Fatalf("node missing report: stdout=%q stderr=%q", out, diag)
 	}
 }
@@ -305,6 +305,118 @@ case "$request" in
 esac
 `)
 	expireResultOperation(t, entered, 44, "remote:p/result-deadline")
+}
+
+func TestResultRetriesInterruptedTransportForSameCommandTurn(t *testing.T) {
+	for _, phase := range []string{"before archive", "during download", "relay idle"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newControllerFixture(t)
+			executions := filepath.Join(f.home, "executions")
+			cliOutput(t, 7, nil, f.cx, "exec", "local", "--tag", "download", "--wait", "--",
+				"sh", "-c", "echo once >> "+shellQuote(executions)+"; echo output; exit 7")
+			dir, err := jobDir(os.Getenv("CXRUN_STATE"), "p/download")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s status
+			if err = loadJobStatusInto(dir, &s); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = sealTurn(t.Context(), dir, s, 1); err != nil {
+				t.Fatal(err)
+			}
+			marker := shellQuote(filepath.Join(f.home, "dropped"))
+			node := "printf '%s\\n' \"$request\" | " + shellQuote(f.cx) + " node wire"
+			config := "[hosts.remote]\nssh='worker'\ncx='" + f.cx + "'\n"
+			failure, offset := "printf 'Connection timed out during banner exchange\\n' >&2", "0"
+			switch phase {
+			case "during download":
+				failure = node + " | { IFS= read -r size; printf '%s\\n' \"$size\"; dd bs=1 count=30 2>/dev/null; }; printf 'Connection reset\\n' >&2"
+				offset = "30"
+			case "relay idle":
+				config += "via='relay'\n[hosts.relay]\nssh='relay'\ncx='" + f.cx + "'\n"
+				t.Setenv("CX_TRANSFER_IDLE", "1")
+				failure = "printf 'cx-wire: ready\\n' >&2; exec sleep 60"
+			}
+			snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), config)
+			t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+			script := `#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+shift
+if [ "$1" = relay ]; then
+  shift
+  exec /bin/sh -c "$1"
+fi
+IFS= read -r request || :
+printf '%s\n' "$request" >> ` + shellQuote(filepath.Join(f.home, "requests")) + `
+case "$request" in
+  *'"result-download"'*)
+    if [ ! -f ` + marker + ` ]; then
+      touch ` + marker + `
+      ` + failure + `
+      exit 255
+    fi
+    ;;
+esac
+` + node + "\n"
+			if err = os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			out, diag := cliStreams(t, 7, nil, f.cx, "result", "remote:p/download", "--log", "--exit-code")
+			if string(out) != "output\n" || !strings.Contains(diag, "command exit code 7") {
+				t.Fatalf("result stdout=%q stderr=%q", out, diag)
+			}
+			requests, err := os.ReadFile(filepath.Join(f.home, "requests"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var downloads []string
+			for _, line := range strings.Split(string(requests), "\n") {
+				if strings.Contains(line, `"result-download"`) {
+					downloads = append(downloads, line)
+				}
+			}
+			prefix := `"result-download","p/download","` + s.RunID + `","1","`
+			if len(downloads) != 2 || !strings.Contains(downloads[0], prefix+`0","details"`) ||
+				!strings.Contains(downloads[1], prefix+offset+`","details"`) {
+				t.Fatalf("result attempts changed job, turn or offset: %s", requests)
+			}
+			if count, err := os.ReadFile(executions); err != nil || string(count) != "once\n" {
+				t.Fatalf("command execution history=%q err=%v", count, err)
+			}
+		})
+	}
+}
+
+func TestResultReportsPackingAndDownloadFailures(t *testing.T) {
+	f := newControllerFixture(t)
+	s := status{Job: "stage", Project: "p", RunID: "stage-run", State: "waiting", Engine: "codex",
+		Finished: 1, Turn: "one", LastCompleted: "one", TurnStatus: "completed"}
+	r := waitFixture(t, os.Getenv("CXRUN_STATE"), "p/stage", s)
+	if err := r.publishTurnReport("one", []byte("completed")); err != nil {
+		t.Fatal(err)
+	}
+	folder, err := sealTurn(t.Context(), r.dir, r.s, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(folder, "unexpected-link")
+	if err = os.Symlink("last.md", link); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"node", "result-download", "p/stage", s.RunID, "1", "0"}
+	out, diag := cliStreams(t, 1, nil, f.cx, args...)
+	if len(out) != 0 || !strings.Contains(diag, "pack result archive: unexpected result entry") {
+		t.Fatalf("packing failure stdout=%q stderr=%q", out, diag)
+	}
+	if err = os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	args[5] = "999999"
+	out, diag = cliStreams(t, 1, nil, f.cx, args...)
+	if len(out) != 0 || !strings.Contains(diag, "download result archive: invalid result offset") {
+		t.Fatalf("download failure stdout=%q stderr=%q", out, diag)
+	}
 }
 
 func TestResultStatusDeadlineWithoutWait(t *testing.T) {

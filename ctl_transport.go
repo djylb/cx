@@ -349,10 +349,12 @@ func nodeCLI(ctx context.Context, args []string) error {
 			}
 			return errors.New("invalid clean arguments")
 		case "claim-info":
-			if len(args) == 2 {
-				return nodeClaimInfo(ctx, args[1])
+			if len(args) == 2 || len(args) == 3 {
+				return nodeClaimInfo(ctx, args[1], args[2:]...)
 			}
 			return errors.New("invalid claim info request")
+		case "integrate-job":
+			return nodeIntegrate(ctx, args[1:])
 		case "refresh-job":
 			return nodeRefresh(ctx, args[1:])
 		case "rebase-worker":
@@ -692,7 +694,7 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 			return reply{}, fmt.Errorf("%w: %w", ctlExit(9), err)
 		}
 		if opts.observation != "" && h.observationRelay != nil && ctx.Err() == nil {
-			canFailOver, identityRejected := observationRouteFailure(err, diag.String())
+			canFailOver, identityRejected := sshRouteFailure(err, diag.String())
 			if identityRejected {
 				opts.replay = false
 			}

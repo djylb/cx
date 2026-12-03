@@ -250,7 +250,7 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 		if scan.nodes != nil {
 			e = scan.refreshConflicts(ctx, hs, target, work)
 		} else {
-			e = scan.sample(ctx, hs, target.project())
+			e = scan.sampleForAdmission(ctx, hs, target.project())
 		}
 		if e != nil {
 			return e
@@ -260,6 +260,10 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 			return e
 		}
 		defer releaseAdmission()
+		// A released writer can reacquire after the initial scan.
+		if e = scan.refreshAfterRestart(ctx, hs, target.project(), admission); e != nil {
+			return e
+		}
 	}
 	unverified, e := scan.checkModuleClaims(ctx, hs, target, q.ClaimSource, work)
 	if e != nil {

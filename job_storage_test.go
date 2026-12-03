@@ -20,6 +20,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_apply.go":   {"installPlans": 2, "applyTurn": 1, "writeApplyLog": 1},
 		"ctl_center.go":  {"freezeCompilerSource": 2, "compileSnapshot": 1},
 		"ctl_chat.go":    {"ctlChat": 1},
+		"ctl_claims.go":  {"withRestartClaim": 1}, // Controller-private project admission marker, under the admission lock.
 		// Controller configuration mirrors, outside every job directory.
 		"ctl_context.go":          {"writeConfigFile": 1, "pushContext": 1},
 		"ctl_deploy.go":           {"configRelease": 1, "rememberPlatformVersion": 1, "cacheArtifact": 1, "cacheNode": 1},
@@ -55,7 +56,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_apply.go":       {"planApply": 4, "sameIndex": 1, "installPlans": 3, "applyTurn": 1, "writeApplyLog": 1},
 		"ctl_baseline.go":    {"submitRebase": 1, "rebaseAttachments": 3}, // Controller-local sealed results and prompt file.
 		"ctl_center.go":      {"freezeCompilerSource": 2},
-		"ctl_cli.go":         {"preview": 1},
+		"ctl_cli.go":         {"saveFullPreview": 1},
 		"ctl_deploy.go":      {"cacheArtifact": 1, "writeStream": 1, "copyFile": 1, "moduleDir": 1},
 		"ctl_incremental.go": {"incrementalResult": 1, "incrementalPatch": 1},
 		"node_refresh.go":    {"planRefresh": 3}, // Git index of the private checkout, as in planApply.

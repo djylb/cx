@@ -12,6 +12,7 @@ type moduleClaim struct {
 }
 
 type moduleListing struct {
+	Released         []string      `json:"released_modules,omitempty"`
 	FoldPaths        bool          `json:"module_fold_paths,omitempty"`
 	Modules          []string      `json:"modules,omitempty"`
 	ModuleClaims     []moduleClaim `json:"module_claims,omitempty"`
@@ -37,7 +38,16 @@ func (d moduleDefinition) claim() moduleClaim {
 	return moduleClaim{Name: d.Name, Paths: d.Paths, ExcludePaths: d.ExcludePaths}
 }
 
+func (m moduleListing) withoutReleased(names []string) moduleListing {
+	m.Released = names
+	m.ModuleClaims = slices.DeleteFunc(m.ModuleClaims, func(c moduleClaim) bool { return slices.Contains(names, c.Name) })
+	return m
+}
+
 func (m moduleListing) addModuleListing(row fields) {
+	if len(m.Released) != 0 {
+		row["released_modules"] = m.Released
+	}
 	if len(m.Modules) != 0 {
 		row["modules"] = m.Modules
 	}

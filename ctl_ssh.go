@@ -289,7 +289,7 @@ var errSSHMasterUnsupported = fmt.Errorf("%w: SSH multiplexing unsupported", ctl
 
 // SSH's exit 255 also covers identity and authentication failures. A proxy
 // can report a closed connection after either, so check those first.
-func observationRouteFailure(err error, diag string) (canFailOver, identityRejected bool) {
+func sshRouteFailure(err error, diag string) (interrupted, identityRejected bool) {
 	diag = strings.ToLower(diag)
 	for _, rejection := range []string{"host key verification failed", "remote host identification has changed",
 		"permission denied", "authentication failed", "authentication failures"} {
@@ -304,8 +304,11 @@ func observationRouteFailure(err error, diag string) (canFailOver, identityRejec
 	if !ok || exit.ExitCode() != 255 {
 		return false, false
 	}
+	if strings.Contains(diag, "cx: relay to ") && strings.Contains(diag, "wire silence: context deadline exceeded") {
+		return true, false
+	}
 	for _, interruption := range []string{"connection reset", "connection closed", "connection refused", "connection timed out",
-		"operation timed out", "broken pipe", "no route to host", "network is unreachable", "disconnected from"} {
+		"operation timed out", "timed out during banner exchange", "broken pipe", "no route to host", "network is unreachable", "disconnected from"} {
 		if strings.Contains(diag, interruption) {
 			return true, false
 		}

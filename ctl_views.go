@@ -214,7 +214,15 @@ func nodeRows(ctx context.Context, root, p, session, chatProject string) error {
 				}
 			}
 		}
-		meta.listing().addModuleListing(r)
+		listing := meta.listing()
+		if len(listing.ModuleClaims) != 0 {
+			history, err := readClaimHistory(dir, s.RunID)
+			if err != nil {
+				return false, err
+			}
+			listing = listing.withoutReleased(history.released())
+		}
+		listing.addModuleListing(r)
 		rows = append(rows, r)
 		return false, nil
 	})

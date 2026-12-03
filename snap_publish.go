@@ -636,7 +636,7 @@ func (w payloadWriter) Write(p []byte) (int, error) {
 
 func Publish(ctx context.Context, hub endpoint, sid SnapshotID, progress func(int64)) error {
 	if len(hub.SnapshotSources) == 0 {
-		return publishSnapshot(ctx, hub, sid, progress, nil)
+		return publishSnapshot(ctx, hub, sid, progress, nil, true)
 	}
 	hs, err := loadEndpoints()
 	if err != nil {
@@ -646,7 +646,7 @@ func Publish(ctx context.Context, hub endpoint, sid SnapshotID, progress func(in
 	return err
 }
 
-func publishSnapshot(ctx context.Context, hub endpoint, sid SnapshotID, progress func(int64), traffic *packetTraffic) error {
+func publishSnapshot(ctx context.Context, hub endpoint, sid SnapshotID, progress func(int64), traffic *packetTraffic, probePublished bool) error {
 	store, e := snapStore()
 	if e != nil {
 		return e
@@ -684,6 +684,25 @@ func publishSnapshot(ctx context.Context, hub endpoint, sid SnapshotID, progress
 	}
 	defer closeBestEffort(l)
 	p := filepath.Join(receipts, id+".tar")
+	if !local && probePublished && publishedSnapshot(receipts, id, m) {
+		// The incremental bases only hint that a probe may pay off. The
+		// receiving store can have been cleaned or replaced since publication.
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		state, err := hub.snapshotState(probe, id)
+		cancel()
+		if err == nil && *state.Ready {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if traffic != nil {
+				traffic.CacheHit = true
+			}
+			if progress != nil {
+				progress(0)
+			}
+			return nil
+		}
+	}
 	full := false
 	return retryTransfer(ctx, func() error {
 		for {
@@ -738,6 +757,16 @@ func publishSnapshot(ctx context.Context, hub endpoint, sid SnapshotID, progress
 func snapshotReceipts(store string, hub endpoint) string {
 	dest, _ := json.Marshal(hub)
 	return filepath.Join(store, "published", snapSum(dest))
+}
+
+func publishedSnapshot(receipts, id string, m Manifest) bool {
+	for k := range snapGroups(m) {
+		prior, err := readSharedFile(filepath.Join(receipts, k))
+		if err != nil || string(prior) != id {
+			return false
+		}
+	}
+	return true
 }
 
 func recordPublishedGroups(receipts, id string, m Manifest) error {

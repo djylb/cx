@@ -17,6 +17,19 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func commandTokenElevated() (bool, error) {
+	var elevated, size uint32
+	// IsElevated suppresses query errors. Keep an unavailable measurement
+	// distinct from a confirmed unelevated token.
+	if err := windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenElevation, (*byte)(unsafe.Pointer(&elevated)), uint32(unsafe.Sizeof(elevated)), &size); err != nil {
+		return false, fmt.Errorf("GetTokenInformation(TokenElevation): %w", err)
+	}
+	if size != uint32(unsafe.Sizeof(elevated)) {
+		return false, fmt.Errorf("GetTokenInformation(TokenElevation) returned %d bytes, expected 4", size)
+	}
+	return elevated != 0, nil
+}
+
 func ownGroup(*exec.Cmd) {}
 func killTree(cmd *exec.Cmd) {
 	if cmd.Process != nil {

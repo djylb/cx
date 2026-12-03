@@ -114,7 +114,22 @@ cx ls --all --changeset release-7 --json
 
 Repeat `--module` to claim several modules. An active writer with the same module or an overlapping path scope can block submission. Coordinate with the listed job or pass `--module-override "reason"` to continue and record the decision. Active writers for direct dependencies also produce a warning. Overlapping scopes still conflict. Claims are checked against reachable nodes at dispatch. Controllers sharing the same cache reserve pending writes before registration. A batch observes refreshes, resumes and work from independent controllers at the time it reads the nodes. Check `claims_unchecked` in `cx run --json`. Fork and rebase report an active source so you can close it before starting a second writer. Refresh checks the new scope. For a job that only inspects the checkout, use `--sandbox read-only`.
 
+After verifying a patch you integrated outside cx, record where it landed and release its write claim on the execution node:
+
+```sh
+cx integrate builder:demo/update-api --turn 1 --revision "$(git rev-parse HEAD)" --module api
+cx integrate builder:demo/update-api
+```
+
+Use the latest sealed turn of an idle job. Run the Git command in the integration target. Repeat `--module` to release specific modules, or supply `--tree "$(git write-tree)"` in place of the revision to record an index tree. The second command reads the job's handoff history. The report and patch remain available. Resuming work reacquires the job's declared write scope through the usual conflict checks. A job still running an older runner needs an updated runner before it can release claims.
+
 A parent module can leave a subtree to another job. For example, declare `"paths": ["src/**"], "exclude_paths": ["src/parser"]` on the parent and `"paths": ["src/parser"]` on the parser module. Each exclusion is a literal repository-relative path and covers its descendants. With exclusions enabled, acceptance checks the sealed patch against the combined scope of the job's selected modules. Use `--own` when the agent also needs an enforced filesystem write boundary.
+
+### Require an elevated Windows command token
+
+For a test that skips privileged cases, run `cx run win ./app native-test --cmd --require windows-elevated -- go test -v ./...`. For a direct command, use `cx exec win --require windows-elevated --wait -- whoami`. cx checks the command worker's Windows token before launching the payload. If that token lacks elevation or the check fails, the job fails with a reason. A successful check only confirms token elevation. The test still needs to verify its own service, driver or operating-system capabilities.
+
+Inspect `windows_elevated` in `cx status JOB --json` or `cx result JOB --json`. An ordinary Windows command job also records the observation and keeps its usual permissions.
 
 ### Dispatch and observe a batch
 
@@ -125,6 +140,8 @@ printf '%s\t%s\t%s\n' update-api api.txt '["api"]' update-parser parser.txt '["p
 cx run builder ./app --batch jobs.tsv --project demo --session release-7 --json
 cx ls --session release-7 --host builder --brief --json
 ```
+
+To limit build concurrency across a batch, add `--env GOMAXPROCS=4 --env UV_THREADPOOL_SIZE=4` to the submission. New single-agent jobs accept the same options. GOMAXPROCS limits simultaneous Go execution per process. UV_THREADPOOL_SIZE sets the libuv worker pool used by Node.js tools (1–1024). Tools with their own build worker options may need separate configuration. Command jobs accept other environment names, for example `cx run builder ./app build --cmd --env GOFLAGS=-p=4 -- go build ./...`.
 
 Use the same session on each destination. To inspect individual receipts across sessions, run `cx ls --all --job builder:demo/update-api --job tester:demo/check-parser --brief --json`. Each output row identifies its host. A controller's `submitting` row confirms receipt. The node supplies the running state, `queue_reason` when queued and `completed_turns` when turns seal. If the node is offline and no cached row exists, a known registration appears as `submitted` with `node_unavailable: true`. A cached node row has `stale: true` and an `as_of` timestamp.
 

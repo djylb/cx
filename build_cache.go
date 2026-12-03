@@ -72,6 +72,10 @@ func addCacheWarning(f fields, root string, limit uint64) {
 			}
 		}
 		f["cache_warning"] = fmt.Sprintf("pinned cache exceeds cache_max_bytes (%d > %d bytes %s)", stamp.PinnedBytes, limit, when)
+		if m := stamp.Measurement; m != nil && m.Objects != nil {
+			f["cache_warning"] = fmt.Sprintf("%s; %d protected bytes, %d reclaimable bytes before maintenance, %d released terminal run pins",
+				f["cache_warning"], m.Objects.ProtectedBytes, m.Objects.ReclaimableBytes, len(m.ReleasedPins)+m.OmittedReleasedPins)
+		}
 	}
 }
 
@@ -389,8 +393,11 @@ func (r *runner) releaseCaches() {
 		if use.pin.Target != "" {
 			_ = touchCache(filepath.Join(cargoCachePath(r.root), use.pin.Target))
 		}
-		if use.path != "" && cacheRunProtection(r.c.RunID, use.pin.Groups) == "" {
-			removeBestEffort(use.path)
+		if use.path != "" {
+			state := cachePinState(r.root, use.pin.Job, r.c.RunID)
+			if (state == "" || state == "terminal") && cacheRunProtection(r.c.RunID, use.pin.Groups) == "" {
+				removeBestEffort(use.path)
+			}
 		}
 	}
 	closeBestEffort(r.targetLease)
@@ -482,15 +489,17 @@ func (c *config) startScopedCommand(cmd *exec.Cmd, named bool) (commandTree, err
 	return tree, nil
 }
 
-// Active runner leases are authoritative while the runner is alive. The pins
-// extend protection to surviving payloads after their runner closes its leases.
-func activeCachePins(root string, measurement *cacheMeasurement) (map[string]bool, error) {
+// Run pins protect surviving payloads and registered runs that can still resume.
+func scanCachePins(ctx context.Context, root string, measurement *cacheMeasurement) (map[string]bool, error) {
 	entries, err := os.ReadDir(cachePins(root))
 	if err != nil {
 		return nil, err
 	}
 	targets := make(map[string]bool)
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
@@ -506,21 +515,45 @@ func activeCachePins(root string, measurement *cacheMeasurement) (map[string]boo
 		if pin.PID <= 0 || !sameProcess(pin.Started, processStart(pin.PID)) {
 			reason = cacheRunProtection(entry.Name(), pin.Groups)
 		}
-		if reason != "" {
-			measurement.RunPins = append(measurement.RunPins, cacheRunPin{
-				Run: entry.Name(), Job: pin.Job, Target: pin.Target, Reason: reason,
-			})
+		if reason == "" && pin.Job != "" {
+			reason = cachePinState(root, pin.Job, entry.Name())
+		}
+		row := cacheRunPin{Run: entry.Name(), Job: pin.Job, Target: pin.Target, Reason: reason}
+		if reason != "" && reason != "terminal" {
+			measurement.RunPins = append(measurement.RunPins, row)
 			if pin.Target != "" {
 				targets[pin.Target] = true
 			}
 		} else {
-			// The maintenance lock keeps a resumed runner from re-registering
-			// until this check and removal are complete.
-			removeBestEffort(path)
+			measurement.expiredPinFiles = append(measurement.expiredPinFiles, path)
 			measurement.ExpiredPins++
+			if reason == "terminal" {
+				measurement.ReleasedPins = append(measurement.ReleasedPins, row)
+			}
 		}
 	}
 	return targets, nil
+}
+
+func cachePinState(root, job, run string) string {
+	dir, err := jobDir(root, job)
+	if err != nil {
+		return ""
+	}
+	var s status
+	if _, err = readJobStatus(dir, &s); err != nil {
+		if os.IsNotExist(err) {
+			return ""
+		}
+		return "state_unavailable"
+	}
+	if s.RunID != run {
+		return ""
+	}
+	if s.final {
+		return "terminal"
+	}
+	return "resumable"
 }
 
 func maintainReleasedCaches(ctx context.Context, root string, limit time.Duration) {
@@ -552,14 +585,28 @@ type cacheScanStamp struct {
 // Maintenance examines pins only while trying to reclaim space. A run pin
 // protects all package caches and, when set, one Cargo target.
 type cacheMeasurement struct {
-	AsOf           time.Time          `json:"as_of"`
-	CategoryBytes  map[string]uint64  `json:"category_bytes"`
-	CheckedPins    bool               `json:"checked_pins"`
-	PinnedEntries  []pinnedCacheEntry `json:"pinned_entries,omitempty"`
-	RunPins        []cacheRunPin      `json:"run_pins,omitempty"`
-	ExpiredPins    int                `json:"expired_run_pins,omitempty"`
-	OmittedEntries int                `json:"omitted_pinned_entries,omitempty"`
-	OmittedRuns    int                `json:"omitted_run_pins,omitempty"`
+	AsOf                time.Time               `json:"as_of"`
+	CategoryBytes       map[string]uint64       `json:"category_bytes"`
+	Objects             *cacheObjectMeasurement `json:"objects,omitempty"`
+	CheckedPins         bool                    `json:"checked_pins"`
+	PinnedEntries       []pinnedCacheEntry      `json:"pinned_entries,omitempty"`
+	RunPins             []cacheRunPin           `json:"run_pins,omitempty"`
+	ReleasedPins        []cacheRunPin           `json:"released_terminal_run_pins,omitempty"`
+	ExpiredPins         int                     `json:"expired_run_pins,omitempty"`
+	OmittedEntries      int                     `json:"omitted_pinned_entries,omitempty"`
+	OmittedRuns         int                     `json:"omitted_run_pins,omitempty"`
+	OmittedReleasedPins int                     `json:"omitted_released_terminal_run_pins,omitempty"`
+	expiredPinFiles     []string
+}
+
+type cacheObjectMeasurement struct {
+	// These are logical file bytes with hard links counted once. Reclaimable
+	// bytes require every link to be in an eligible cache entry. Reclaimed
+	// bytes estimate the benefit using the link count observed during sizing.
+	UniqueBytes      uint64 `json:"unique_bytes"`
+	ProtectedBytes   uint64 `json:"protected_bytes"`
+	ReclaimableBytes uint64 `json:"reclaimable_bytes"`
+	ReclaimedBytes   uint64 `json:"reclaimed_bytes"`
 }
 
 type pinnedCacheEntry struct {
@@ -585,6 +632,9 @@ func (m *cacheMeasurement) finish(at time.Time) uint64 {
 	for _, entry := range m.PinnedEntries {
 		total += entry.Bytes
 	}
+	if m.Objects != nil {
+		total = m.Objects.ProtectedBytes
+	}
 	sort.Slice(m.PinnedEntries, func(i, j int) bool {
 		a, b := m.PinnedEntries[i], m.PinnedEntries[j]
 		if a.Bytes != b.Bytes {
@@ -599,6 +649,10 @@ func (m *cacheMeasurement) finish(at time.Time) uint64 {
 	if len(m.RunPins) > cacheReportRows {
 		m.OmittedRuns = len(m.RunPins) - cacheReportRows
 		m.RunPins = m.RunPins[:cacheReportRows]
+	}
+	if len(m.ReleasedPins) > cacheReportRows {
+		m.OmittedReleasedPins = len(m.ReleasedPins) - cacheReportRows
+		m.ReleasedPins = m.ReleasedPins[:cacheReportRows]
 	}
 	return total
 }
@@ -681,6 +735,7 @@ func scanCaches(ctx context.Context, root, stampPath string, limit uint64, after
 	// throttles the next scan. Keep the previous measurement if this scan
 	// failed or missed part of a cache tree.
 	if ctx.Err() == nil {
+		var expired []string
 		stamp.Started, stamp.Finished = started, clock.Now()
 		stamp.Limit, stamp.Minimum, stamp.Pressure = limit, disk.minimum, pressure
 		switch {
@@ -694,18 +749,40 @@ func scanCaches(ctx context.Context, root, stampPath string, limit uint64, after
 			stamp.Status = "complete"
 			stamp.Measurement = result.cacheMeasurement
 			stamp.PinnedBytes = stamp.Measurement.finish(stamp.Finished)
+			expired = stamp.Measurement.expiredPinFiles
 		}
-		err = errors.Join(err, writeJSON(stampPath, stamp))
+		if stampErr := writeJSON(stampPath, stamp); stampErr != nil {
+			err = errors.Join(err, stampErr)
+		} else {
+			// Keep pin cleanup evidence until the complete report is durable.
+			// The scan still holds the maintenance lock during removal.
+			for _, path := range expired {
+				removeBestEffort(path)
+			}
+		}
 	}
 	return 0, err
 }
 
 type cacheCandidate struct {
-	lastUsed time.Time
-	path     string
-	lease    string
-	identity string
-	bytes    uint64
+	lastUsed      time.Time
+	path          string
+	lease         string
+	identity      string
+	bytes         uint64
+	unsharedBytes uint64
+	shared        map[cacheFileID]cacheFileLinks
+}
+
+type cacheFileID struct {
+	volume uint64
+	index  uint64
+}
+
+type cacheFileLinks struct {
+	bytes uint64
+	links uint64 // Link count on the filesystem.
+	seen  uint64 // Links counted within the scanned cache trees.
 }
 
 func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
@@ -831,9 +908,10 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 	if err != nil {
 		return diskStatus{}, err
 	}
-	var total uint64
 	var incomplete bool
 	measurement := &cacheMeasurement{CategoryBytes: make(map[string]uint64)}
+	var total uint64
+	shared := make(map[cacheFileID]cacheFileLinks)
 	for i := range candidates {
 		row := &candidates[i]
 		partial, sizeErr := sizeCacheTree(ctx, cache, row, mount, mountID)
@@ -845,23 +923,80 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 			}
 			return diskStatus{}, sizeErr
 		}
-		total += row.bytes
+		total += row.unsharedBytes
 		measurement.CategoryBytes[cacheCategory(row.path)] += row.bytes
+		for id, object := range row.shared {
+			all := shared[id]
+			if all.seen > 0 && (all.bytes != object.bytes || all.links != object.links) {
+				incomplete = true
+			}
+			all.bytes, all.links = max(all.bytes, object.bytes), max(all.links, object.links)
+			all.seen += object.seen
+			shared[id] = all
+		}
+	}
+	for _, object := range shared {
+		if object.seen > object.links {
+			incomplete = true
+		}
+		total += object.bytes
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].lastUsed.Before(candidates[j].lastUsed)
 	})
+	objects := cacheObjectMeasurement{UniqueBytes: total}
+	measurement.Objects = &objects
 	disk := probe()
+	targetsPinned, err := scanCachePins(ctx, root, measurement)
+	if err != nil {
+		return disk, err
+	}
 	if total <= limit && !disk.belowMinimum() {
 		disk.cacheMeasurement = measurement
 		disk.cacheScanIncomplete = incomplete
 		return disk, nil
 	}
-	targetsPinned, err := activeCachePins(root, measurement)
-	if err != nil {
-		return disk, err
-	}
 	measurement.CheckedPins = true
+	protected := make(map[cacheFileID]bool)
+	eligible := make(map[cacheFileID]uint64)
+	for i := range candidates {
+		if err := ctx.Err(); err != nil {
+			return disk, err
+		}
+		row := &candidates[i]
+		if row.lease == "" || row.bytes == 0 && !disk.belowMinimum() {
+			continue
+		}
+		source, err := cacheProtection(*row, targetsPinned, len(measurement.RunPins) > 0)
+		if err != nil {
+			return disk, err
+		}
+		if source == "missing_lease" {
+			row.lease = ""
+			continue
+		}
+		if source != "" {
+			measurement.PinnedEntries = append(measurement.PinnedEntries, pinnedCacheEntry{row.path, row.bytes, source})
+			objects.ProtectedBytes += row.unsharedBytes
+			for id := range row.shared {
+				protected[id] = true
+			}
+			row.lease = ""
+			continue
+		}
+		objects.ReclaimableBytes += row.unsharedBytes
+		for id, object := range row.shared {
+			eligible[id] += object.seen
+		}
+	}
+	for id, object := range shared {
+		if protected[id] {
+			objects.ProtectedBytes += object.bytes
+		}
+		if eligible[id] == object.seen && object.seen == object.links {
+			objects.ReclaimableBytes += object.bytes
+		}
+	}
 	for _, row := range candidates {
 		if total <= limit && !disk.belowMinimum() {
 			break
@@ -872,31 +1007,43 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 		if row.lease == "" || (row.bytes == 0 && !disk.belowMinimum()) {
 			continue
 		}
-		target, cargo := strings.CutPrefix(row.path, "cargo-target/")
-		if cargo && targetsPinned[target] || !cargo && len(measurement.RunPins) > 0 {
-			measurement.PinnedEntries = append(measurement.PinnedEntries, pinnedCacheEntry{row.path, row.bytes, "run_pin"})
-			continue
-		}
+		// Recheck the lease at the removal boundary even if the entry was
+		// eligible when collecting the report.
 		lease, err := lockPath(row.lease, 0)
 		if os.IsNotExist(err) {
+			incomplete = true
 			continue
 		}
 		if err != nil {
 			return disk, err
 		}
 		if lease == nil {
-			measurement.PinnedEntries = append(measurement.PinnedEntries, pinnedCacheEntry{row.path, row.bytes, "held_lease"})
+			incomplete = true
 			continue
 		}
 		err = removeCacheTree(ctx, cache, filepath.FromSlash(row.path), row.identity, mount, mountID, row.path == "packages/"+goModuleCacheDir)
 		closeBestEffort(lease)
 		if errors.Is(err, errUnsafeCacheTree) {
+			incomplete = true
 			continue
 		}
 		if err != nil {
 			return disk, err
 		}
-		total -= row.bytes
+		total -= row.unsharedBytes
+		objects.ReclaimedBytes += row.unsharedBytes
+		for id, object := range row.shared {
+			all := shared[id]
+			all.seen -= object.seen
+			all.links -= min(all.links, object.seen)
+			if all.seen == 0 {
+				total -= all.bytes
+				if all.links == 0 {
+					objects.ReclaimedBytes += all.bytes
+				}
+			}
+			shared[id] = all
+		}
 		if disk.belowMinimum() {
 			disk = probe()
 		}
@@ -904,6 +1051,25 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 	disk.cacheMeasurement = measurement
 	disk.cacheScanIncomplete = incomplete
 	return disk, nil
+}
+
+func cacheProtection(row cacheCandidate, targets map[string]bool, packagesPinned bool) (string, error) {
+	target, cargo := strings.CutPrefix(row.path, "cargo-target/")
+	if cargo && targets[target] || !cargo && packagesPinned {
+		return "run_pin", nil
+	}
+	lease, err := lockPath(row.lease, 0)
+	if os.IsNotExist(err) {
+		return "missing_lease", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if lease == nil {
+		return "held_lease", nil
+	}
+	closeBestEffort(lease)
+	return "", nil
 }
 
 var errUnsafeCacheTree = errors.New("cache tree identity or mount changed")
@@ -975,7 +1141,36 @@ func sizeCacheTree(ctx context.Context, cache *os.Root, row *cacheCandidate, mou
 			}
 		}
 		if info.Mode().IsRegular() {
-			row.bytes += uint64(info.Size())
+			size := uint64(info.Size())
+			id, links, err := cacheFileLinkCount(cache, path, info)
+			if errors.Is(err, fs.ErrNotExist) {
+				return skipMissing(d)
+			}
+			if err != nil {
+				// A file may deny a metadata handle while a build uses it.
+				// Leave this tree alone and continue measuring other entries.
+				incomplete = true
+				row.lease = ""
+				return nil
+			}
+			if links > 1 {
+				if row.shared == nil {
+					row.shared = make(map[cacheFileID]cacheFileLinks)
+				}
+				object := row.shared[id]
+				if object.seen > 0 && (object.bytes != size || object.links != links) {
+					incomplete = true
+				}
+				if object.seen == 0 {
+					object.bytes, object.links = size, links
+				}
+				object.seen++
+				row.shared[id] = object
+				size = object.bytes
+			} else {
+				row.unsharedBytes += size
+			}
+			row.bytes += size
 			if accessed := cacheAccessTime(info); accessed.After(row.lastUsed) {
 				row.lastUsed = accessed
 			}

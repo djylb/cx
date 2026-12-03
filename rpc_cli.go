@@ -319,6 +319,16 @@ func publishedReply(dir, id string) (*envelope, error) {
 	return &original, nil
 }
 
+// Raw RPC calls can start work. Observation aliases remain available after
+// a handoff; other calls require the controller to reacquire first.
+func readOnlyClaimRPC(method string) bool {
+	switch method {
+	case "account/rateLimits/read", "account/usage/read", "thread/list", "mcpServerStatus/list", "mcpServer/resource/read", "thread/turns/list", "thread/items/list", "thread/loaded/list", "thread/read":
+		return true
+	}
+	return false
+}
+
 func (o *options) publish(ctx context.Context, dir string, identity jobIdentity, e envelope) error {
 	id := o.opID
 	if id == "" {
@@ -349,6 +359,11 @@ func (o *options) publish(ctx context.Context, dir string, identity jobIdentity,
 		eng, engineErr := liveAgentEngine(s)
 		if engineErr != nil {
 			return engineErr
+		}
+		if e.Kind == "call" && !readOnlyClaimRPC(e.Method) {
+			if claimErr := requireModuleClaims(dir, s); claimErr != nil {
+				return claimErr
+			}
 		}
 		if !eng.caps().RPC && !e.agentAskReply() {
 			return eng.unsupported("engine RPC")

@@ -143,6 +143,7 @@ func observedTurnActivity(ctx context.Context, dir, turnID string) (string, erro
 
 // ResultDetails records the engine state and log of a sealed turn.
 type ResultDetails struct {
+	commandPrivilege
 	Status   *string `json:"status"`
 	ExitCode *int64  `json:"exit_code"`
 	Engine   string  `json:"engine"`
@@ -182,7 +183,7 @@ func stageResultDetails(ctx context.Context, dir, folder, extra string, s status
 	sealed := m.ResultDetails
 	m.ResultDetails = &ResultDetails{Engine: s.Engine, Log: log}
 	if sealed != nil {
-		m.Status, m.ExitCode = sealed.Status, sealed.ExitCode
+		m.Status, m.ExitCode, m.commandPrivilege = sealed.Status, sealed.ExitCode, sealed.commandPrivilege
 	}
 	if latest {
 		var after status
@@ -193,7 +194,7 @@ func stageResultDetails(ctx context.Context, dir, folder, extra string, s status
 			return errJobReplaced
 		}
 		if s.Finished == after.Finished && s.Turn == after.Turn && readyResult(after) {
-			m.Status, m.ExitCode = &after.State, after.ExitCode
+			m.Status, m.ExitCode, m.commandPrivilege = &after.State, after.ExitCode, after.commandPrivilege
 		} else if !bounded && log != "" {
 			// An unbounded log belongs to the result only while it is current.
 			if err = os.Remove(filepath.Join(extra, log)); err != nil {
@@ -302,6 +303,7 @@ func turnLogRange(ctx context.Context, in io.Reader, id string, size int64) (sta
 }
 
 type resultOutput struct {
+	commandPrivilege
 	CumulativeUsage  *usageCounters     `json:"cumulative_usage"`
 	Usage            *usageSummary      `json:"usage"`
 	ContextWarning   *contextWarning    `json:"context_warning,omitempty"`
@@ -435,7 +437,7 @@ func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode b
 	}
 	return json.NewEncoder(out).Encode(resultOutput{
 		ContextVersion: m.ContextVersion, Usage: m.Usage, CumulativeUsage: m.CumulativeUsage, ContextWarning: m.ContextWarning, AcceptanceStatus: m.AcceptanceStatus, Acceptance: m.Acceptance, Changeset: m.Changeset, ReadsPath: path, ReadsStatus: reads.Status,
-		Job: id, Engine: m.Engine, Status: m.Status, ExitCode: m.ExitCode, Turn: m.Turn,
+		commandPrivilege: m.commandPrivilege, Job: id, Engine: m.Engine, Status: m.Status, ExitCode: m.ExitCode, Turn: m.Turn,
 		Outcome: recordedOutcome, EndReason: reason, ReportKind: resultReportKind(dir, m),
 		ReportPath: report, LogPath: logPath, PatchManifest: manifest, Artifacts: artifacts,
 	})
@@ -452,6 +454,14 @@ func collectedCommandExit(details *ResultDetails) error {
 				return ctlExit(code)
 			}
 			return nil
+		}
+	}
+	// A failed precondition prevents process creation, so there is no child
+	// exit code. Preserve that fact and return the failed job’s exit status.
+	if details.Status != nil && *details.Status == "failed" && (details.WindowsElevated != nil || details.WindowsElevationError != "") {
+		if err := details.checkRequiredCapability(); err != nil {
+			diagnosticf("cx: %s\n", err)
+			return ctlExit(1)
 		}
 	}
 	return resultUnavailable("command exit code unavailable for the selected result")

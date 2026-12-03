@@ -139,7 +139,7 @@ func displayChangeset(ctx context.Context, hs endpoints, o ctlOptions, names []s
 				renderLSRow(&out, &header, o.brief, group.Job, group.Host, row["role"], fmt.Sprint(row["status"]), row)
 			}
 		}
-		if err := preview(out.Bytes(), o); err != nil {
+		if err := previewListing(out.Bytes(), o); err != nil {
 			return err
 		}
 		if !o.watch {

@@ -206,7 +206,7 @@ func checkNodeJobOperation(ctx context.Context, op string) error {
 		}
 		return ensureNodeStateFormat(ctx, root)
 	case "start-installed-task", "continue-job", "find-reuse", "clean-job",
-		"claim-info", "refresh-job", "reads-history", "result-acceptance", "result-download", "result-report-kind", "worktree-patch",
+		"claim-info", "integrate-job", "refresh-job", "reads-history", "result-acceptance", "result-download", "result-report-kind", "worktree-patch",
 		"observe-result", "restart-job", "control-action", "outbox-all", "forward-message",
 		"adopt-job", "follow", "observe-one", "wait-ack", "show", "overview", "rows", "wait-poll":
 		root, err := stateRoot()
@@ -414,7 +414,7 @@ func checkSubmission(dir string, want config, profile string, args []string) err
 	if e := readJobConfig(dir, &old); e != nil {
 		return e
 	}
-	if s.Profile != profile || !maps.Equal(old.Env, want.Env) || !slices.Equal(old.Argv, args) || old.Dir != want.Dir || old.Session != want.Session || old.Timeout != want.Timeout || old.Quiet != want.Quiet || old.Shell {
+	if s.Profile != profile || old.RequiredCapability != want.RequiredCapability || !maps.Equal(old.Env, want.Env) || !slices.Equal(old.Argv, args) || old.Dir != want.Dir || old.Session != want.Session || old.Timeout != want.Timeout || old.Quiet != want.Quiet || old.Shell {
 		return errors.New("job already registered with different input")
 	}
 	return nil

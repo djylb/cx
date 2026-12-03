@@ -146,8 +146,8 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 	}
 	action := []string{"control-action", op, id}
 	if op == "say" {
-		var override string
-		argv, override, e = sayClaimOperands(argv)
+		var override, replayID string
+		argv, override, replayID, e = sayClaimOperands(argv)
 		if e != nil {
 			return ctlUsage(op, e)
 		}
@@ -158,7 +158,7 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 				return reply{}, err
 			}
 			return h.invoke(ctx, controlCallIdle, false, append(append(action, info.wire()), argv...)...)
-		})
+		}, replayID)
 		if err != nil {
 			return err
 		}
@@ -296,17 +296,20 @@ func controlOperands(op string, args []string) ([]string, error) {
 	return flags, nil
 }
 
-func sayClaimOperands(args []string) ([]string, string, error) {
+func sayClaimOperands(args []string) ([]string, string, string, error) {
 	var out []string
-	var override string
+	var override, replayID string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if value, ok := strings.CutPrefix(arg, "--module-override="); ok {
 			if strings.TrimSpace(value) == "" {
-				return nil, "", errors.New("--module-override requires a reason")
+				return nil, "", "", errors.New("--module-override requires a reason")
 			}
 			override = value
 			continue
+		}
+		if value, ok := strings.CutPrefix(arg, "--op-id="); ok {
+			replayID = value
 		}
 		n := 1
 		switch arg {
@@ -318,7 +321,7 @@ func sayClaimOperands(args []string) ([]string, string, error) {
 		out = append(out, args[i:i+n]...)
 		i += n - 1
 	}
-	return out, override, nil
+	return out, override, replayID, nil
 }
 
 func nodeAction(ctx context.Context, a []string, binding ...jobClaimInfo) error {
@@ -499,7 +502,7 @@ func say(ctx context.Context, dir, host, id string, opts options, args []string,
 			}
 		}
 	}
-	if err = publishMessage(ctx, dir, name, msg, identity); err != nil {
+	if err = publishMessage(ctx, dir, name, msg, identity, binding...); err != nil {
 		return err
 	}
 	fmt.Println(name)

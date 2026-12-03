@@ -48,9 +48,10 @@ const (
 const dangerFullAccess = "danger-full-access"
 
 type config struct {
-	ContextWarn                         *float64    `json:"context_warn,omitempty"`
-	Work                                *moduleWork `json:"work,omitempty"`
-	Preamble                            string      `json:"preamble,omitempty"`
+	RequiredCapability                  commandRequirement `json:"required_capability,omitempty"`
+	ContextWarn                         *float64           `json:"context_warn,omitempty"`
+	Work                                *moduleWork        `json:"work,omitempty"`
+	Preamble                            string             `json:"preamble,omitempty"`
 	secret                              *secretFilter
 	Env                                 map[string]string `json:"env,omitempty"`
 	Engine                              string            `json:"engine,omitempty"`
@@ -89,6 +90,7 @@ func (c *config) privileged() bool {
 }
 
 type status struct {
+	commandPrivilege
 	OutputDrain string `json:"output_drain,omitempty"`
 	// TurnContext is the context share sampled for the last completed turn;
 	// nil when that turn had no sample of its own.
@@ -143,6 +145,7 @@ type status struct {
 	Finished             int64  `json:"completed_turns"`
 	StallCount           int    `json:"stall_count,omitempty"`
 	CompletedRateLimited bool   `json:"last_completed_rate_limited,omitempty"`
+	ModuleHandoff        bool   `json:"module_handoff,omitempty"`
 	Privileged           bool   `json:"privileged,omitempty"`
 	final                bool
 }
@@ -528,7 +531,8 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	var prompt, preamblePath, stallNudgePath, moduleWorkFile string
 	if op == "start" {
 		fs.BoolVar(&command, "cmd", false, "start a command")
-		fs.Func("env", "command environment NAME=VALUE", func(v string) error {
+		fs.Func("require", "require command capability windows-elevated", c.RequiredCapability.set)
+		fs.Func("env", "job environment NAME=VALUE", func(v string) error {
 			return addCommandEnv(&c.Env, v, runtime.GOOS == "windows")
 		})
 		fs.BoolVar(&c.Shell, "cmd-shell", false, "execute one explicit shell script")
@@ -622,6 +626,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		*project, *job = p, j
 	}
 	if op == "start" {
+		if c.RequiredCapability != "" && !command && !c.Shell {
+			return errors.New("--require is only available on command jobs")
+		}
 		top := *project
 		if top == "" {
 			top = *job
@@ -844,6 +851,11 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			if err = sourceIdentity.check(sourceDir, from); err != nil {
 				return err
 			}
+			if expectedBaseline == "" {
+				if err = holdRestartClaims(ctx, sourceDir, sourceIdentity); err != nil {
+					return err
+				}
+			}
 			if expectedBaseline != "" {
 				binding := jobClaimInfo{RunID: sourceIdentity.run, Directory: sourceIdentity.key, Baseline: expectedBaseline}
 				if err = binding.check(sourceDir, from); err != nil {
@@ -930,6 +942,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 				c.SlotClass = testSlotClass
 			}
 			s.Engine = "cmd"
+			s.RequiredCapability = c.RequiredCapability
 		} else {
 			c.Quiet = 0
 			eng, engineErr := lookupEngine(c.Engine)
@@ -1120,6 +1133,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	s = current
 	if op == "resume" {
+		if err = holdRestartClaims(ctx, dir, identity); err != nil {
+			return err
+		}
 		if err = checkResumeProfile(root, s.Profile, requestedProfile); err != nil {
 			return err
 		}
@@ -1265,6 +1281,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	r.s.Mux = workerWindow(ctx)
 	r.s.RunnerStart = processStart(os.Getpid())
 	r.s.RunnerBinary = executableIdentity()
+	r.s.ModuleHandoff = r.c.Work != nil && r.c.Work.writableClaim()
 	r.s.PID = os.Getpid()
 	r.s.EnginePID = 0
 	r.s.CommandPID = 0

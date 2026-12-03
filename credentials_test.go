@@ -523,6 +523,8 @@ set -eu
 test "${CLAUDE_CONFIG_DIR##*/}" = claude-home
 test "$AUTH_VALUE" = "$CX_FIXTURE_AUTH"
 if [ "$1" = auth ]; then echo '{"loggedIn":true}'; exit 0; fi
+test "$GOMAXPROCS" = 2
+test "$UV_THREADPOOL_SIZE" = 3
 read -r input
 printf '%s\n' "$AUTH_VALUE" >&2
 printf '{"type":"result","session_id":"fixture-session","result":"%s"}\n' "$AUTH_VALUE"
@@ -530,7 +532,7 @@ printf '{"type":"result","session_id":"fixture-session","result":"%s"}\n' "$AUTH
 	t.Setenv("CX_FIXTURE_AUTH", value)
 	writeCredentialFixture(t, filepath.Join(f.home, "claude"), fake, 0700)
 	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, _ := credentialCLI(t, f, 0, "agent", "--host", "local", "--dir", t.TempDir(), "--tag", "claude", "--profile", "claude-test", "--engine", "claude", "--inplace", "--idle-exit", "250ms", "task")
+	out, _ := credentialCLI(t, f, 0, "agent", "--host", "local", "--dir", t.TempDir(), "--tag", "claude", "--env", "GOMAXPROCS=2", "--env", "UV_THREADPOOL_SIZE=3", "--profile", "claude-test", "--engine", "claude", "--inplace", "--idle-exit", "250ms", "task")
 	if strings.Contains(out, value) || !strings.Contains(out, hiddenValue) {
 		t.Fatal("expected redacted Claude result")
 	}

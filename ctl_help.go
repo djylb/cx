@@ -15,8 +15,8 @@ type ctlCommand struct {
 }
 
 const submissionSessionFlags = "session no-session"
-const submitFlags = "project profile engine model effort sandbox own role parent snapshot with-history input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept " + submissionSessionFlags
-const runFlags = submitFlags + " batch cmd env reuse timeout quiet-timeout json"
+const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept " + submissionSessionFlags
+const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json require"
 const projectInitUsage = "NAME --repo DIR [DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
 
 var ctlCommands = map[string]ctlCommand{
@@ -36,13 +36,14 @@ var ctlCommands = map[string]ctlCommand{
 	"diff":         {"JOB", "Read recorded diff events.", ""},
 	"doctor":       {"[HOST ...]", "Check execution hosts.", "json lookup"},
 	"events":       {"JOB", "Read recorded events.", ""},
-	"exec":         {"HOST [options] -- ARGV...\n  cx exec HOST --script FILE [--shell SHELL] [options]", "Submit a command job.", "project tag cwd timeout quiet-timeout queue-timeout now wait script shell reuse env profile " + submissionSessionFlags},
+	"exec":         {"HOST [options] -- ARGV...\n  cx exec HOST --script FILE [--shell SHELL] [options]", "Submit a command job.", "project tag cwd timeout quiet-timeout queue-timeout now wait script shell reuse env profile require " + submissionSessionFlags},
 	"fork":         {"JOB --job CHILD [--through TURN] [--profile NAME]", "Fork an agent thread on its current host.", "job through profile module-override " + submissionSessionFlags},
 	"gate":         {"DIR [GATE-ARGS ...]", "Run the source directory's scripts/gate.sh.", ""},
 	"history":      {"JOB [read|turns|items]", "Read agent thread history.", ""},
 	"host":         {"HOST", "Inspect the last cache scan or read and update node configuration.", "set cache"},
 	"hosts":        {"[HOST]", "Print current execution host facts.", ""},
 	"context":      {"push HOST", "Copy this controller's context layers to HOST for a manager running there.", ""},
+	"integrate":    {"JOB [--turn N (--revision OID | --tree DIGEST) --module NAME ...]", "Record external integration and release selected claims, or print the job’s handoff history.", "turn revision tree module run-id"},
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
 	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue and the load check.", ""},
 	"limits":       {"HOST [--profile NAME]\n  cx limits JOB [options]", "Read the Codex account's rate limits.", "profile"},
@@ -301,7 +302,28 @@ var ctlFlagDescriptions = map[string]string{
 }
 
 func ctlFlagHelp(op, key string) string {
+	if key == "require" {
+		return "require the command worker’s CAPABILITY (windows-elevated) before executing the payload"
+	}
+	if op == "integrate" {
+		switch key {
+		case "revision":
+			return "full target commit object ID"
+		case "tree":
+			return "full target tree digest"
+		case "run-id":
+			return "require this job registration"
+		case "turn":
+			return "latest sealed turn number (required to record integration)"
+		case "module":
+			return "release declared module NAME (repeatable)"
+		}
+	}
 	switch key {
+	case "env":
+		if op == "run" || op == "submit" || op == "agent" {
+			return "set `NAME=VALUE` (repeatable); new agents and batches accept " + agentEnvNames + " only; command jobs accept any valid name"
+		}
 	case "refresh":
 		if op == "patch" {
 			return "look up the current job registration before reading the sealed turn"

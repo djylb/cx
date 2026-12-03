@@ -532,7 +532,11 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				}
 			}
 		}
-		if e := preview(output.Bytes(), o); e != nil {
+		if op == "doctor" {
+			if e := preview(output.Bytes(), o); e != nil {
+				return e
+			}
+		} else if e := previewListing(output.Bytes(), o); e != nil {
 			return e
 		}
 		if !o.watch {
@@ -548,6 +552,40 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 	}
 	return ctx.Err()
 }
+
+func previewListing(b []byte, o ctlOptions) error {
+	budget := o.previewBudget(len(b))
+	if budget == len(b) {
+		_, err := os.Stdout.Write(b)
+		return err
+	}
+	path, err := saveFullPreview(b)
+	if err != nil {
+		return err
+	}
+	end := bytes.LastIndexByte(b[:budget], '\n') + 1
+	omitted := bytes.Count(b[end:], []byte("\n"))
+	var footer string
+	for {
+		footer = fmt.Sprintf("# %d lines omitted\n", omitted)
+		if len(footer) <= budget-end {
+			break
+		}
+		if end == 0 {
+			footer = ""
+			break
+		}
+		end = bytes.LastIndexByte(b[:end-1], '\n') + 1
+		omitted++
+	}
+	diagnosticf("cx: %d lines omitted; full output: %s\n", omitted, path)
+	if _, err = os.Stdout.Write(b[:end]); err != nil {
+		return err
+	}
+	_, err = os.Stdout.WriteString(footer)
+	return err
+}
+
 func renderLSRow(output *bytes.Buffer, header *bool, brief bool, id, name string, role any, state string, row fields) {
 	var failure any
 	if v, ok := row["failed_command"].(map[string]any); ok {

@@ -121,6 +121,49 @@ func checkBatchOutput(t *testing.T, out []byte, want []string, unchecked ...stri
 	}
 }
 
+func TestAgentBuildEnvCLI(t *testing.T) {
+	f := newBatchCLIFixture(t)
+	snapWriteTest(t, f.batch, f.row("batch-env")+"\n")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{f.args("--env", "GOMAXPROCS=2", "--env", "PATH=secret-value"), agentEnvNames},
+		{[]string{"agent", "--continue", "unknown", "--env", "GOMAXPROCS=2", "again"}, "new agent job"},
+		{[]string{"run", "unknown", f.src, "bad", f.prompt, "--env", "UV_THREADPOOL_SIZE=1025"}, "between 1 and 1024"},
+		{f.args("--env", "GOMAXPROCS=0"), "positive integer"},
+	} {
+		_, diag := cliStreams(t, 2, nil, f.cx, tc.args...)
+		if !strings.Contains(diag, tc.want) || strings.Contains(diag, "secret-value") {
+			t.Fatal(diag)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.home, "calls")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preflight contacted node: %v", err)
+	}
+	for _, tc := range []struct {
+		id   string
+		args []string
+	}{
+		{"batch-env", f.args()},
+		{"single-env", []string{"run", "target", f.src, "single-env", f.prompt, "--profile", "test", "--sync"}},
+	} {
+		opts := []string{"--env", "GOMAXPROCS=2", "--env", "UV_THREADPOOL_SIZE=3"}
+		cliOutput(t, 0, nil, f.cx, append(tc.args, opts...)...)
+		dir, err := submissionDir("target", "p/"+tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved queuedJob
+		if err := readJSON(filepath.Join(dir, "input.json"), &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(saved.Request.Options, "\x00"), strings.Join(opts, "\x00")) {
+			t.Fatalf("saved options = %v", saved.Request.Options)
+		}
+	}
+}
+
 func TestNativeBatchClaimsCLI(t *testing.T) {
 	f := newBatchCLIFixture(t)
 	accepted := []string{f.row("legacy"), f.row("q/other", `["docs"]`)}

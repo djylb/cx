@@ -285,6 +285,11 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 		}
 		return nil, errors.New("request already resolved or expired")
 	case "call":
+		if r.s.ModuleHandoff && !readOnlyClaimRPC(e.Method) {
+			if err := requireModuleClaims(r.dir, r.s); err != nil {
+				return nil, err
+			}
+		}
 		if e.Method == "" {
 			return nil, errors.New("missing RPC method")
 		}

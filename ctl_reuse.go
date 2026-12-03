@@ -15,12 +15,14 @@ import (
 )
 
 type reuseQuery struct {
+	RequiredCapability                    commandRequirement `json:"required_capability,omitempty"`
 	Env                                   map[string]string
 	Profile                               string `json:",omitempty"`
 	Host, ID, Key, Dir, ScriptHash, Shell string
 	Argv                                  []string
 }
 type reuseHit struct {
+	commandPrivilege
 	Job    string `json:"job"`
 	Host   string `json:"host"`
 	Log    string `json:"log"`
@@ -46,6 +48,9 @@ func lookupReuse(ctx context.Context, h endpoint, q reuseQuery) (bool, error) {
 	var hit reuseHit
 	if e = json.Unmarshal(r.data, &hit); e != nil {
 		return false, e
+	}
+	if !hit.matchesRequirement(q.RequiredCapability) {
+		return false, nil
 	}
 	if e = r.output(); e != nil {
 		return false, e
@@ -88,7 +93,7 @@ func findReuse(ctx context.Context, raw string) error {
 	var hit *reuseHit
 	var newest time.Time
 	e = scanJobs(ctx, root, p, "", func(s status) (bool, error) {
-		if s.Profile != profile || s.Engine != "cmd" || s.ExitCode == nil || s.State != "done" && s.State != "failed" || s.LastEvent.Before(newest) {
+		if !s.matchesRequirement(q.RequiredCapability) || s.Profile != profile || s.Engine != "cmd" || s.ExitCode == nil || s.State != "done" && s.State != "failed" || s.LastEvent.Before(newest) {
 			return false, nil
 		}
 		id := s.Project + "/" + s.Job
@@ -160,7 +165,7 @@ func findReuse(ctx context.Context, raw string) error {
 			}
 		}
 		newest = s.LastEvent
-		hit = &reuseHit{Job: id, Reused: true, Exit: *s.ExitCode, Host: q.Host, Log: filepath.Join(path, "output.log")}
+		hit = &reuseHit{commandPrivilege: s.commandPrivilege, Job: id, Reused: true, Exit: *s.ExitCode, Host: q.Host, Log: filepath.Join(path, "output.log")}
 		return false, nil
 	})
 	if e != nil {

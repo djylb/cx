@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -86,6 +87,33 @@ func ctlSubmitWithRebase(ctx context.Context, hs endpoints, op string, o ctlOpti
 	return ctlSubmitJob(ctx, hs, op, o, rebase, nil)
 }
 
+// Agent jobs expose only build parallelism settings on the controller CLI.
+const (
+	agentGoMaxProcs       = "GOMAXPROCS"
+	agentUVThreadpoolSize = "UV_THREADPOOL_SIZE"
+	agentEnvNames         = agentGoMaxProcs + " and " + agentUVThreadpoolSize
+)
+
+func validateAgentEnv(entries []string) error {
+	for _, entry := range entries {
+		key, value, err := parseCommandEnv(entry)
+		if err != nil {
+			return err
+		}
+		if key != agentGoMaxProcs && key != agentUVThreadpoolSize {
+			return fmt.Errorf("agent --env accepts only %s", agentEnvNames)
+		}
+		n, err := strconv.ParseUint(value, 10, 31)
+		if err != nil || n == 0 {
+			return fmt.Errorf("agent --env %s requires a positive integer", key)
+		}
+		if key == agentUVThreadpoolSize && n > 1024 {
+			return fmt.Errorf("agent --env %s must be between 1 and 1024", key)
+		}
+	}
+	return nil
+}
+
 func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, rebase rebaseInput, batch *batchRow) error {
 	if op == "snapshot" {
 		if len(o.pos) != 1 {
@@ -118,6 +146,17 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		}
 		fmt.Println(id)
 		return nil
+	}
+	if o.requiredCapability != "" && !o.command {
+		return ctlUsage(op, errors.New("--require needs --cmd"))
+	}
+	if len(o.env) > 0 && !o.command {
+		if o.previous != "" {
+			return ctlUsage(op, errors.New("--env applies to a new agent job"))
+		}
+		if err := validateAgentEnv(o.env); err != nil {
+			return ctlUsage(op, err)
+		}
 	}
 	if o.batch == "" {
 		if err := o.validateModuleOptions(); err != nil {
@@ -276,9 +315,6 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	if o.reuse && !o.command {
 		return errors.New("--reuse requires a command job")
 	}
-	if len(o.env) > 0 && !o.command {
-		return errors.New("--env requires a command job")
-	}
 	if o.contextWarn != "" && (o.command || o.previous != "") {
 		return ctlUsage(op, errors.New("--context-warn applies to a new agent job"))
 	}
@@ -432,9 +468,12 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	if e = prepareModuleWork(ctx, &req, def, o); e != nil {
 		return e
 	}
+	for _, entry := range o.env {
+		req.Options = append(req.Options, "--env", entry)
+	}
 	if o.command {
-		for _, entry := range o.env {
-			req.Options = append(req.Options, "--env", entry)
+		if o.requiredCapability != "" {
+			req.Options = append(req.Options, "--require", string(o.requiredCapability))
 		}
 		req.ReuseKey = runReuseKey(req.Snapshot, src, req.Command, o.env)
 		if req.hasModuleWork() {
@@ -445,7 +484,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 			req.ReuseKey = snapSum(append([]byte(req.ReuseKey), metadata...))
 		}
 		if o.reuse {
-			found, reuseErr := lookupReuse(ctx, h, reuseQuery{ID: id, Host: host, Key: req.ReuseKey, Profile: o.profile})
+			found, reuseErr := lookupReuse(ctx, h, reuseQuery{RequiredCapability: o.requiredCapability, ID: id, Host: host, Key: req.ReuseKey, Profile: o.profile})
 			if reuseErr != nil || found {
 				return reuseErr
 			}
@@ -561,9 +600,6 @@ func batchModules(raw string) ([]string, error) {
 }
 
 func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
-	if len(o.env) > 0 {
-		return errors.New("--env requires a command job")
-	}
 	if len(o.pos) != 2 || o.command || o.inplace || len(o.argv) != 0 {
 		return errors.New("batch needs HOST DIR and snapshot jobs")
 	}

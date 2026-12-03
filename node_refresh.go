@@ -68,7 +68,10 @@ func nodeRefresh(ctx context.Context, args []string) error {
 			return nil
 		}
 		_, engineErr := liveAgentEngine(current)
-		return engineErr
+		if engineErr != nil {
+			return engineErr
+		}
+		return requireModuleClaims(dir, current)
 	})
 	return err
 }
@@ -178,6 +181,11 @@ func (r *runner) installRefresh(record stateRecord) (string, error) {
 		return "", err
 	}
 	defer closeBestEffort(lock)
+	if r.s.ModuleHandoff {
+		if claimErr := requireModuleClaims(r.dir, r.s); claimErr != nil {
+			return "", claimErr
+		}
+	}
 	work, err := workDir(r.dir, r.s)
 	if err != nil {
 		return "", err

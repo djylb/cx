@@ -113,7 +113,7 @@ func publishPeerCopy(ctx context.Context, store, id, target, expectedStore strin
 	if *state.Ready {
 		return "cached", rememberConfirmedSnapshot(h, id)
 	}
-	if err = publishSnapshot(ctx, h, SnapshotID(id), nil, traffic); err != nil {
+	if err = publishSnapshot(ctx, h, SnapshotID(id), nil, traffic, false); err != nil {
 		return "", err
 	}
 	if traffic.CacheHit && traffic.PayloadBytes == 0 {
@@ -151,7 +151,7 @@ func (hs endpoints) publishWithSources(ctx context.Context, h endpoint, id Snaps
 		return report, err
 	}
 	var traffic packetTraffic
-	err := publishSnapshot(ctx, h, id, progress, &traffic)
+	err := publishSnapshot(ctx, h, id, progress, &traffic, len(h.SnapshotSources) == 0)
 	report.ControllerBytes = traffic.PayloadBytes
 	result := snapshotAttempt{Source: "controller", PayloadBytes: &traffic.PayloadBytes, Status: "sent"}
 	if err != nil {

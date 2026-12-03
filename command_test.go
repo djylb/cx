@@ -19,6 +19,13 @@ import (
 
 func commandFixture(args []string) int {
 	switch args[0] {
+	case "windows-token":
+		elevated, err := commandTokenElevated()
+		if err != nil {
+			return 2
+		}
+		fmt.Println(elevated)
+		return 0
 	case "package-cache-env":
 		if err := json.NewEncoder(os.Stdout).Encode(packageCacheFixtureEnv()); err != nil {
 			return 2

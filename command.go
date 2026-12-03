@@ -125,6 +125,9 @@ func (r *runner) serveCommand() (err error) {
 		}
 		err = errors.Join(err, sealErr, r.publishOutputTail())
 	}()
+	if err = r.checkCommandPrivilege(out); err != nil {
+		return err
+	}
 	if r.c.Work != nil && r.c.Work.hasModuleContext() {
 		r.modulePreamble()
 	}

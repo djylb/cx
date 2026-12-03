@@ -11,6 +11,11 @@ import (
 
 func cacheDirectory(info os.FileInfo) bool { return info.IsDir() }
 
+func cacheFileLinkCount(_ *os.Root, _ string, info os.FileInfo) (cacheFileID, uint64, error) {
+	stat := info.Sys().(*syscall.Stat_t)
+	return cacheFileID{uint64(stat.Dev), stat.Ino}, uint64(stat.Nlink), nil
+}
+
 func cacheProcessGroup(cmd *exec.Cmd) int { return cmd.Process.Pid }
 
 func cacheRunProtection(run string, groups []int) string {

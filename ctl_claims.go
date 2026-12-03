@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -41,8 +43,9 @@ type claimObservation struct {
 // rows are point-in-time observations. Controller submissions are read again
 // at admission, including jobs that finished registering after the node scan.
 type moduleClaimScan struct {
-	nodes, before map[string]claimObservation
-	unchecked     []string
+	admissionVersion string
+	nodes, before    map[string]claimObservation
+	unchecked        []string
 }
 
 func (s *moduleClaimScan) sample(ctx context.Context, hs endpoints, project string) error {
@@ -111,7 +114,7 @@ func (s *moduleClaimScan) refreshConflicts(ctx context.Context, hs endpoints, ta
 			if readErr == nil && info.RunID == row.RunID && info.State != "" {
 				row.State = info.State
 				if info.Work != nil {
-					row.moduleListing = info.Work.listing()
+					row.moduleListing = info.Work.listing().withoutReleased(info.Released)
 				}
 				s.nodes[key] = row
 			}
@@ -119,6 +122,43 @@ func (s *moduleClaimScan) refreshConflicts(ctx context.Context, hs endpoints, ta
 		}
 	}
 	return ctx.Err()
+}
+
+// A new writer created by resume or fork has no submission reservation.
+// Invalidate controller scans before dispatch, under the same project lock
+// held until the node confirms the operation.
+func claimVersionPath(lock *os.File) string {
+	return filepath.Join(filepath.Dir(lock.Name()), "restart-version")
+}
+func readClaimVersion(lock *os.File) (string, error) {
+	data, err := readSharedFile(claimVersionPath(lock))
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	return string(data), err
+}
+func (s *moduleClaimScan) sampleForAdmission(ctx context.Context, hs endpoints, project string) error {
+	lock, err := lockClaimAdmission(ctx, project)
+	if err != nil {
+		return err
+	}
+	// A previous restart may have set the version before the node committed
+	// its new claims. Join that critical section before sampling nodes.
+	s.admissionVersion, err = readClaimVersion(lock)
+	closeBestEffort(lock)
+	if err != nil {
+		return err
+	}
+	return s.sample(ctx, hs, project)
+}
+func (s *moduleClaimScan) refreshAfterRestart(ctx context.Context, hs endpoints, project string, lock *os.File) error {
+	version, err := readClaimVersion(lock)
+	if err != nil || version == s.admissionVersion {
+		return err
+	}
+	s.nodes = nil
+	s.admissionVersion = version
+	return s.sample(ctx, hs, project)
 }
 
 func (r claimObservation) relation(w moduleWork, h endpoint) ([]string, []string) {
@@ -225,6 +265,9 @@ func (s *moduleClaimScan) checkModuleClaims(ctx context.Context, hs endpoints, t
 }
 
 type jobClaimInfo struct {
+	Released     []string `json:"released_modules,omitempty"`
+	ClaimVersion int      `json:"claim_version,omitempty"`
+	TurnID       string   `json:"last_completed_turn_id,omitempty"`
 	modelOptions
 	RunID      string      `json:"run_id"`
 	Engine     string      `json:"engine,omitempty"`
@@ -233,13 +276,15 @@ type jobClaimInfo struct {
 	Directory  string      `json:"directory"`
 	Baseline   string      `json:"baseline"`
 	ActiveOnly bool        `json:"active_only,omitempty"`
+	Replay     bool        `json:"operation_exists,omitempty"`
+	Reacquire  bool        `json:"reacquire,omitempty"`
 	Override   string      `json:"override,omitempty"`
 	State      string      `json:"status"`
 	TurnStatus string      `json:"turn_status,omitempty"`
 	Work       *moduleWork `json:"work,omitempty"`
 }
 
-func nodeClaimInfo(ctx context.Context, id string) error {
+func nodeClaimInfo(ctx context.Context, id string, replayID ...string) error {
 	root, err := stateRoot()
 	if err != nil {
 		return err
@@ -255,34 +300,61 @@ func nodeClaimInfo(ctx context.Context, id string) error {
 	if _, err = projectJobStatus(ctx, dir, &s, identity); err != nil {
 		return err
 	}
-	var c config
-	if err = readJobConfig(dir, &c); err != nil {
-		return err
-	}
 	work, err := workDir(dir, s)
 	if err != nil {
 		return err
 	}
-	base, err := readJobBaseline(work)
+	c, base, err := readClaimConfig(dir, work, s.RunID)
 	if err != nil {
 		return err
-	}
-	if base.Work != nil {
-		c.Work = base.Work
 	}
 	digest, err := claimBaseline(base)
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(jobClaimInfo{
+	history, err := readClaimHistory(dir, s.RunID)
+	if err != nil {
+		return err
+	}
+	var replay bool
+	if len(replayID) != 0 {
+		prior, readErr := inboxRecord(dir, replayID[0])
+		if readErr != nil {
+			return readErr
+		}
+		replay = prior.Seq != 0
+	}
+	if err = identity.checkDir(dir); err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(jobClaimInfo{Replay: replay,
+		Released: history.released(), ClaimVersion: len(history), TurnID: s.LastCompleted,
 		RunID: s.RunID, Directory: identity.key, Baseline: digest, State: s.State, TurnStatus: s.TurnStatus, Work: c.Work,
 		Engine: s.Engine, modelOptions: modelOptions{Model: c.Model, Effort: c.Effort}, Profile: s.Profile, Sandbox: c.Sandbox,
 	})
 }
 
-func getJobClaimInfo(ctx context.Context, h endpoint, id string) (jobClaimInfo, error) {
+func readClaimConfig(dir, work, run string) (config, jobBaseline, error) {
+	var c config
+	base, err := readJobBaseline(work)
+	if err != nil {
+		return c, base, err
+	}
+	if err = readJobConfig(dir, &c); err != nil {
+		return c, base, err
+	}
+	if c.RunID != run {
+		return c, base, errJobReplaced
+	}
+	if base.Work != nil {
+		c.Work = base.Work
+	}
+	return c, base, nil
+}
+
+func getJobClaimInfo(ctx context.Context, h endpoint, id string, replayID ...string) (jobClaimInfo, error) {
 	var info jobClaimInfo
-	response, err := h.call(ctx, 15*time.Second, "claim-info", id)
+	response, err := h.call(ctx, 15*time.Second, append([]string{"claim-info", id}, replayID...)...)
 	if err != nil {
 		return info, err
 	}
@@ -325,10 +397,25 @@ func (info jobClaimInfo) wire() string {
 	return string(data)
 }
 
-func withRestartClaim(ctx context.Context, hs endpoints, h endpoint, source, target claimAddress, override, profile string, model modelOptions, dispatch func(jobClaimInfo) (reply, error)) (reply, error) {
+func withRestartClaim(ctx context.Context, hs endpoints, h endpoint, source, target claimAddress, override, profile string, model modelOptions, dispatch func(jobClaimInfo) (reply, error), replayID ...string) (reply, error) {
 	info, err := getJobClaimInfo(ctx, h, source.Job)
 	if err != nil {
 		return reply{}, err
+	}
+	if len(info.Released) != 0 && len(replayID) != 0 && replayID[0] != "" {
+		// Replaying a published message performs no work and does not reclaim
+		// anything. The mailbox still rejects a different body for the same ID.
+		observed, readErr := getJobClaimInfo(ctx, h, source.Job, replayID[0])
+		if readErr != nil {
+			return reply{}, readErr
+		}
+		if observed.RunID != info.RunID || observed.Directory != info.Directory {
+			return reply{}, errJobReplaced
+		}
+		if observed.Replay {
+			return dispatch(observed)
+		}
+		info = observed
 	}
 	source.RunID = info.RunID
 	info.ActiveOnly = model.empty() && source.key() == target.key() && activeClaimState(info.State)
@@ -341,11 +428,25 @@ func withRestartClaim(ctx context.Context, hs endpoints, h endpoint, source, tar
 		}
 	}
 	info.Override = override
-	if info.Work != nil && !info.ActiveOnly {
+	info.Reacquire = len(info.Released) != 0 && source.key() == target.key()
+	if info.Reacquire && (info.Work == nil || !info.Work.writableClaim()) {
+		return reply{}, errors.New("released job has no writable module contract")
+	}
+	if info.Work != nil && (!info.ActiveOnly || info.Reacquire) {
 		work := *info.Work
 		work.ModuleOverride = override
-		if _, err := checkModuleClaims(ctx, hs, target, &source, work); err != nil {
-			return reply{}, err
+		if work.writableClaim() && target.project() != "" {
+			admission, err := lockClaimAdmission(ctx, target.project())
+			if err != nil {
+				return reply{}, err
+			}
+			defer closeBestEffort(admission)
+			if _, err = checkModuleClaims(ctx, hs, target, &source, work); err != nil {
+				return reply{}, err
+			}
+			if err = atomicWrite(claimVersionPath(admission), []byte(rand.Text())); err != nil {
+				return reply{}, err
+			}
 		}
 	}
 	return dispatch(info)

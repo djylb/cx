@@ -156,5 +156,9 @@ func (r *runner) continuePending() (bool, error) {
 	}
 	text := r.pending
 	r.pending = ""
-	return true, r.input(text, fmt.Sprintf("continue-%d", time.Now().UnixNano()), false)
+	err := r.input(text, fmt.Sprintf("continue-%d", time.Now().UnixNano()), false)
+	if errors.Is(err, errClaimsReleased) {
+		return true, r.writeProgress("module/handoff", "internal continuation canceled after integration")
+	}
+	return true, err
 }

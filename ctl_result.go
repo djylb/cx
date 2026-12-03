@@ -208,7 +208,7 @@ func sealTurn(ctx context.Context, dir string, s status, n int64) (string, error
 		// Fix the turn's state at seal time so later details do not depend on
 		// when the result is first collected.
 		state := s.State
-		meta.ResultDetails = &ResultDetails{Status: &state, ExitCode: s.ExitCode, Engine: s.Engine}
+		meta.ResultDetails = &ResultDetails{commandPrivilege: s.commandPrivilege, Status: &state, ExitCode: s.ExitCode, Engine: s.Engine}
 	}
 	var req jobSubmission
 	if err := readJSON(filepath.Join(work, "request.json"), &req); err == nil {
@@ -398,12 +398,22 @@ func nodeResult(ctx context.Context, a []string) error {
 	}
 	folder, e := sealTurn(ctx, dir, s, n)
 	if e != nil {
-		return e
+		if unavailable, ok := errors.AsType[resultUnavailable](e); ok {
+			return resultUnavailable("seal result turn: " + unavailable.Error())
+		}
+		return fmt.Errorf("seal result turn: %w", e)
 	}
 	archive, e := resultArchive(ctx, folder, dir, s, details)
 	if e != nil {
-		return e
+		return fmt.Errorf("pack result archive: %w", e)
 	}
+	if e = sendResultArchive(ctx, archive, offset); e != nil {
+		return fmt.Errorf("download result archive: %w", e)
+	}
+	return nil
+}
+
+func sendResultArchive(ctx context.Context, archive string, offset int64) error {
 	f, e := openJobFile(archive, jobFileRead)
 	if e != nil {
 		return e
@@ -613,7 +623,7 @@ func collectResultTurn(ctx context.Context, h endpoint, id, dest string, details
 		return e
 	}
 	if e = installResultTurn(ctx, partial, dest, target); e != nil {
-		return e
+		return fmt.Errorf("install result archive: %w", e)
 	}
 	removeBestEffort(dest + ".total")
 	return nil
@@ -630,12 +640,30 @@ func installResultTurn(ctx context.Context, partial, dest string, target observe
 }
 
 func downloadTurn(ctx context.Context, h endpoint, id, dest string, details bool, target observedResult, f *os.File, offset int64) error {
-	args := []string{"result-download", id, target.RunID, strconv.FormatInt(target.Number, 10), strconv.FormatInt(offset, 10)}
+	args := []string{"result-download", id, target.RunID, strconv.FormatInt(target.Number, 10), ""}
 	if details {
 		args = append(args, "details")
 	}
-	sink := resultStream{file: f, offset: offset, total: -1, progress: dest + ".total"}
-	diag, err := h.runIdle(ctx, &sink, args...)
+	var sink resultStream
+	var diag string
+	var err error
+	// The result is immutable once sealed. Retry a dropped remote transport
+	// once under the original budget, using the same run, turn and archive.
+	for range 2 {
+		args[4] = strconv.FormatInt(offset, 10)
+		sink = resultStream{file: f, offset: offset, total: -1, progress: dest + ".total"}
+		diag, err = h.runIdle(ctx, &sink, args...)
+		if sink.writeErr != nil {
+			return fmt.Errorf("download result archive: %w", sink.writeErr)
+		}
+		if err == nil || ctx.Err() != nil || h.SSH == "" && h.relay == nil {
+			break
+		}
+		if retry, _ := sshRouteFailure(err, diag); !retry {
+			break
+		}
+		offset = sink.offset
+	}
 	if err != nil {
 		step := "download result archive"
 		if sink.total < 0 {
@@ -657,7 +685,7 @@ func downloadTurn(ctx context.Context, h endpoint, id, dest string, details bool
 		return idleCallError(ctx, step, diag, err)
 	}
 	if sink.total < 0 || sink.offset != sink.total {
-		return fmt.Errorf("%w: interrupted result transfer", ctlExit(9))
+		return fmt.Errorf("download result archive: %w: interrupted result transfer", ctlExit(9))
 	}
 	return nil
 }
@@ -1222,9 +1250,11 @@ type resultStream struct {
 	progress      string
 	header        []byte
 	offset, total int64
+	writeErr      error
 }
 
-func (s *resultStream) Write(b []byte) (int, error) {
+func (s *resultStream) Write(b []byte) (_ int, err error) {
+	defer func() { s.writeErr = err }()
 	n := len(b)
 	if s.total < 0 {
 		i := bytes.IndexByte(b, '\n')

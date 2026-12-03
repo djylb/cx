@@ -21,6 +21,8 @@ import (
 )
 
 type ctlOptions struct {
+	requiredCapability                                                              commandRequirement
+	revision, tree, runID                                                           string
 	lookup                                                                          string
 	contextWarn, usageTop, usageTurns, usageContext                                 string
 	modules, accept, keepPaths                                                      []string
@@ -63,6 +65,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"messages": &o.messages, "any": &o.any, "wait": &o.wait, "raw": &o.raw, "from-start": &o.fromStart, "latest": &o.latest,
 	}
 	stringsByName := map[string]*string{
+		"revision": &o.revision, "tree": &o.tree, "run-id": &o.runID,
 		"context-warn": &o.contextWarn, "usage-top": &o.usageTop, "usage-turns": &o.usageTurns, "usage-context": &o.usageContext,
 		"module-override": &o.moduleOverride, "changeset": &o.changeset, "accept-timeout": &o.acceptTimeout,
 		"type": &o.kind, "mention": &o.mention, "repo": &o.repo,
@@ -110,8 +113,14 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 			continue
 		}
 		switch k {
+		case "require":
+			f.Func(k, ctlFlagHelp(op, k), o.requiredCapability.set)
 		case "max-bytes":
-			f.IntVar(&o.max, k, defaultPreviewBytes, "preview budget in bytes")
+			help := "preview budget in bytes"
+			if op == "ls" || op == "overview" {
+				help = "preview budget in bytes for one-shot text output"
+			}
+			f.IntVar(&o.max, k, defaultPreviewBytes, help)
 		case "interval":
 			o.interval = time.Second
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error {
@@ -223,7 +232,7 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 				return o, fmt.Errorf("%s needs a value", v)
 			}
 			flags = append(flags, args[i])
-			if key == "chat" || key == "env" || (key == "host" || key == "project") && op == "wait" {
+			if key == "chat" || key == "env" && op != "agent" || (key == "host" || key == "project") && op == "wait" {
 				for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 					i++
 					flags = append(flags, "--"+key, args[i])
@@ -513,6 +522,8 @@ func controller(ctx context.Context, a []string) error {
 		return ctlAdopt(ctx, h, id, o.session)
 	case "clean":
 		return cleanControllerJob(ctx, h, name, id)
+	case "integrate":
+		return ctlIntegrate(ctx, h, id, o)
 	case "refresh":
 		return ctlRefresh(ctx, hs, h, name, id, o)
 	case "rebase":
@@ -563,7 +574,7 @@ func controller(ctx context.Context, a []string) error {
 			if err != nil {
 				return err
 			}
-			q := reuseQuery{Host: name, ID: id, Dir: o.cwd, Argv: o.argv, Shell: o.shell, Env: env, Profile: o.profile}
+			q := reuseQuery{RequiredCapability: o.requiredCapability, Host: name, ID: id, Dir: o.cwd, Argv: o.argv, Shell: o.shell, Env: env, Profile: o.profile}
 			if o.script != "" {
 				q.ScriptHash, e = fileHash(o.script)
 				if e != nil {
@@ -580,6 +591,9 @@ func controller(ctx context.Context, a []string) error {
 			return ctlUsage(op, e)
 		}
 		args := []string{"submit-command", id, o.cwd, "--job-host", name}
+		if o.requiredCapability != "" {
+			args = append(args, "--require", string(o.requiredCapability))
+		}
 		for _, entry := range o.env {
 			args = append(args, "--env", entry)
 		}
@@ -771,26 +785,41 @@ func recordedCommandExit(state string, code *int64) (int64, bool) {
 	}
 	return *code, true
 }
+func (o ctlOptions) previewBudget(size int) int {
+	if o.json || o.watch || o.full {
+		return size
+	}
+	return min(size, max(0, o.max))
+}
+
 func preview(b []byte, o ctlOptions) error {
-	if o.json || o.watch || o.full || len(b) <= o.max {
+	n := o.previewBudget(len(b))
+	if n == len(b) {
 		_, e := os.Stdout.Write(b)
 		return e
 	}
-	f, e := os.CreateTemp("", "cx-output-*")
+	path, e := saveFullPreview(b)
 	if e != nil {
 		return e
 	}
-	_, e = f.Write(b)
-	if e = errors.Join(e, f.Close()); e != nil {
-		return e
-	}
-	diagnosticf("%v\n", f.Name())
-	n := o.max
-	for n > 0 && n < len(b) && b[n]&0xc0 == 0x80 {
+	diagnosticf("%s\n", path)
+	for n > 0 && b[n]&0xc0 == 0x80 {
 		n--
 	}
 	_, e = os.Stdout.Write(b[:n])
 	return e
+}
+
+func saveFullPreview(b []byte) (string, error) {
+	f, e := os.CreateTemp("", "cx-output-*")
+	if e != nil {
+		return "", e
+	}
+	_, e = f.Write(b)
+	if e = errors.Join(e, f.Close()); e != nil {
+		return "", errors.Join(e, os.Remove(f.Name()))
+	}
+	return f.Name(), nil
 }
 func cursorFile(parts ...string) (string, error) {
 	home, e := controllerCacheRoot()

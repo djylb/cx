@@ -38,10 +38,24 @@ cd "$HOME"
 if test "${CX_PEER_LOSE_REPLY:-}" = 1 && test "$alias" = peer-node; then
   case "$1" in *" node watch-wire") sh -c "$1" >/dev/null && exit 255 ;; esac
 fi
-if test "${CX_PEER_LEGACY:-}" = 1 && test "$alias" = dest-node; then
-  case "$1" in *" node wire")
+if test "$alias" = dest-node; then
+  case "$1" in
+  *" node wire "*)
+    if test -n "${CX_PEER_EXPECT_NO_ARCHIVE:-}" && test -f "$CX_PEER_EXPECT_NO_ARCHIVE"; then
+      printf 'archive\n' >> "$CX_PEER_FIXTURES/direct-probes"
+    fi
+    ;;
+  *" node wire")
     request=$(cat)
-    case "$request" in *'"snap-ready"'*) exit 2 ;; esac
+    case "$request" in *'"snap-ready"'*)
+      if test -n "${CX_PEER_EXPECT_NO_ARCHIVE:-}"; then
+        test ! -e "$CX_PEER_EXPECT_NO_ARCHIVE" || exit 88
+        printf 'ready\n' >> "$CX_PEER_FIXTURES/direct-probes"
+      fi
+      if test "${CX_PEER_LEGACY:-}" = 1; then exit 2; fi
+      if test "${CX_PEER_STALLED_PROBE:-}" = 1; then exec sleep 60; fi
+      ;;
+    esac
     printf '%s' "$request" | sh -c "$1"
     exit $?
   esac
@@ -132,8 +146,51 @@ exec sh -c "$1"
 		t.Fatalf("legacy destination did not use direct publication: %+v", legacy)
 	}
 	sources("")
-	direct := run("direct", freeze("local", "no source policy"))
+	directID := freeze("local", "no source policy")
+	direct := run("direct", directID)
 	if direct.Source != "controller" || direct.ControllerBytes <= 0 || len(direct.Attempts) != 1 {
 		t.Fatalf("direct publication: %+v", direct)
+	}
+	hosts, err := loadEndpoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := snapStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := snapshotReceipts(store, hosts["destination"])
+	t.Setenv("CX_PEER_EXPECT_NO_ARCHIVE", filepath.Join(receipts, string(directID)+".tar"))
+	checkDirectHit := func(tag string) {
+		t.Helper()
+		got := run(tag, directID)
+		if got.Source != "destination" || !got.CacheHit || got.ControllerBytes != 0 || len(got.Attempts) != 1 {
+			t.Fatalf("direct cache hit: %+v", got)
+		}
+	}
+	checkDirectHit("direct-hot")
+	t.Setenv("CX_PEER_LEGACY", "1")
+	checkDirectHit("direct-legacy-hot")
+	t.Setenv("CX_PEER_LEGACY", "")
+	t.Setenv("CX_PEER_STALLED_PROBE", "1")
+	checkDirectHit("direct-stalled-probe")
+	t.Setenv("CX_PEER_STALLED_PROBE", "")
+	if err := os.RemoveAll(filepath.Join(f.home, "destination", "state", "snapshot")); err != nil {
+		t.Fatal(err)
+	}
+	restored := run("direct-restored", directID)
+	if restored.Source != "controller" || restored.CacheHit || restored.ControllerBytes <= 0 || len(restored.Attempts) != 1 {
+		t.Fatalf("direct republish after collection: %+v", restored)
+	}
+	sources(`snapshot_sources=["peer"]`)
+	t.Setenv("CX_PEER_LEGACY", "1")
+	peerFallback := run("peer-fallback-hot", directID)
+	if !peerFallback.CacheHit || len(peerFallback.Attempts) != 2 || peerFallback.Attempts[0].Status != "probe_failed" ||
+		peerFallback.Attempts[1].Status != "cached" {
+		t.Fatalf("expected legacy peer probe failure followed by a cache hit: %+v", peerFallback)
+	}
+	const expected = "ready\nready\narchive\nready\narchive\nready\narchive\narchive\nready\narchive\n"
+	if data, err := os.ReadFile(filepath.Join(f.home, "direct-probes")); err != nil || string(data) != expected {
+		t.Fatalf("expected no archive on probe hit and republish on unavailable or collected snapshots: %q, %v", data, err)
 	}
 }

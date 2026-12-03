@@ -474,7 +474,7 @@ func TestHealthyDiskPeriodicScanReclaimsUnleasedCache(t *testing.T) {
 	}
 	f := fields{}
 	addCacheWarning(f, root, limit)
-	if got := f["cache_warning"]; got != "pinned cache exceeds cache_max_bytes (30 > 20 bytes at last scan)" {
+	if got := f["cache_warning"]; got != "pinned cache exceeds cache_max_bytes (30 > 20 bytes at last scan); 30 protected bytes, 18 reclaimable bytes before maintenance, 0 released terminal run pins" {
 		t.Errorf("unexpected warning for pinned cache over budget: %v", got)
 	}
 	closeBestEffort(pinned)
@@ -588,6 +588,15 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(idle, "data"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	expiredPin := filepath.Join(cachePins(root), "closed-run")
+	if err = writeFixtureStatus(filepath.Join(root, "p", "closed"), status{
+		Job: "closed", Project: "p", RunID: "closed-run", State: "done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeJSON(expiredPin, cachePin{Job: "p/closed", Target: "p/idle"}); err != nil {
+		t.Fatal(err)
+	}
 	base := filepath.Join(cargoCachePath(root), "p", "pinned")
 	for _, name := range []string{"a-before", "z-after"} {
 		if writeErr := os.WriteFile(filepath.Join(base, name), make([]byte, 6), 0600); writeErr != nil {
@@ -608,7 +617,7 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 	clock := timeshim.NewFake(time.Unix(1000, 0))
 	ctx := clockContext(t.Context(), clock)
 	previous := clock.Now().Add(-time.Hour)
-	if err := writeJSON(cacheScanPath(root), cacheScanStamp{PinnedBytes: 30, Measurement: &cacheMeasurement{
+	if err = writeJSON(cacheScanPath(root), cacheScanStamp{PinnedBytes: 30, Measurement: &cacheMeasurement{
 		AsOf: previous, PinnedEntries: []pinnedCacheEntry{{Path: "cargo-target/p/pinned", Bytes: 30, Source: "held_lease"}},
 	}}); err != nil {
 		t.Fatal(err)
@@ -623,13 +632,13 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 			return 1, nil
 		})
 	}
-	if err := coordinateCacheScan(ctx, root, limit, false, probe, trim); err != nil {
+	if err = coordinateCacheScan(ctx, root, limit, false, probe, trim); err != nil {
 		t.Fatal(err)
 	}
 	if faults != 1 {
 		t.Fatalf("expected one missing subdirectory during sizing, got %d", faults)
 	}
-	if _, err := os.Stat(idle); !os.IsNotExist(err) {
+	if _, err = os.Stat(idle); !os.IsNotExist(err) {
 		t.Errorf("measured siblings should put the cache over budget and trigger eviction: %v", err)
 	}
 	f := fields{}
@@ -638,18 +647,30 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 		t.Errorf("partial scan should preserve the previous warning, got %v", got)
 	}
 	var stamp cacheScanStamp
-	if err := readJSON(cacheScanPath(root), &stamp); err != nil || stamp.Status != "partial" ||
+	if err = readJSON(cacheScanPath(root), &stamp); err != nil || stamp.Status != "partial" ||
 		stamp.Measurement == nil || !stamp.Measurement.AsOf.Equal(previous) || stamp.PinnedBytes != 30 {
 		t.Fatalf("partial scan replaced the earlier measurement: %+v, %v", stamp, err)
 	}
+	if _, err = os.Stat(expiredPin); err != nil {
+		t.Fatalf("partial scan discarded unpublished pin release: %v", err)
+	}
 
-	if err := os.Remove(filepath.Join(base, "m-vanished")); err != nil {
+	if err = os.Remove(filepath.Join(base, "m-vanished")); err != nil {
 		t.Fatal(err)
 	}
 	closeBestEffort(pinned)
 	clock.Advance(diskRecoveryInterval)
-	if err := coordinateCacheScan(ctx, root, limit, false, probe, trimCaches); err != nil {
+	if err = coordinateCacheScan(ctx, root, 12, false, probe, trimCaches); err != nil {
 		t.Fatal(err)
+	}
+	if err = readJSON(cacheScanPath(root), &stamp); err != nil || stamp.Status != "complete" ||
+		stamp.Measurement == nil || !slices.Contains(stamp.Measurement.ReleasedPins, cacheRunPin{
+		Run: "closed-run", Job: "p/closed", Target: "p/idle", Reason: "terminal",
+	}) {
+		t.Fatalf("healthy scan did not retain evidence of the terminal pin release: %+v, %v", stamp.Measurement, err)
+	}
+	if _, err = os.Stat(expiredPin); !os.IsNotExist(err) {
+		t.Fatalf("published terminal pin was not removed: %v", err)
 	}
 	clear(f)
 	addCacheWarning(f, root, limit)
@@ -792,5 +813,89 @@ func TestCacheReportKeepsLargestEntriesAndCompleteTotal(t *testing.T) {
 		len(m.RunPins) != cacheReportRows || m.OmittedRuns != 3 || m.PinnedEntries[0].Bytes != cacheReportRows+3 ||
 		m.PinnedEntries[cacheReportRows-1].Bytes != 4 {
 		t.Fatalf("retained %d entries, %d runs, %d of %d bytes", len(m.PinnedEntries), len(m.RunPins), got, want)
+	}
+}
+
+func TestCacheScanDeduplicatesObjectsAndProtectsCurrentRunPins(t *testing.T) {
+	f := newControllerFixture(t)
+	root := filepath.Join(f.home, "state")
+	cliOutput(t, 0, nil, f.cx, "host", "local", "--set", "cache_max_bytes=1")
+	for _, job := range []struct {
+		name, state string
+		size        int
+	}{
+		{"active", "running", 4},
+		{"resumable", "waiting", 8},
+		{"closed-one", "done", 0},
+		{"closed-two", "done", 0},
+	} {
+		name := job.name
+		prepareCacheFixture(t, root, "p", name)
+		r := waitFixture(t, root, "p/"+name, status{Job: name, Project: "p", RunID: name, State: job.state})
+		pin := cachePin{Job: "p/" + name, Target: "p/" + name}
+		switch job.state {
+		case "running":
+			pin.PID, pin.Started = os.Getpid(), processStart(os.Getpid())
+		case "done":
+			if err := r.saveTerminal(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writeJSON(filepath.Join(cachePins(root), name), pin); err != nil {
+			t.Fatal(err)
+		}
+		if job.size > 0 {
+			if err := os.WriteFile(filepath.Join(cargoCachePath(root), "p", name, "private"), make([]byte, job.size), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	entry := func(name, file string) string { return filepath.Join(cargoCachePath(root), "p", name, file) }
+	outside := filepath.Join(root, "outside")
+	for _, file := range []struct {
+		from, to string
+		size     int
+	}{
+		{entry("active", "shared"), entry("closed-one", "shared"), 32},
+		{entry("closed-one", "reclaim"), entry("closed-two", "reclaim"), 12},
+		{outside, entry("closed-two", "external"), 16},
+	} {
+		if err := os.WriteFile(file.from, make([]byte, file.size), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(file.from, file.to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := func() diskStatus { return diskStatus{free: 100, minimum: 10} }
+	if err := coordinateCacheScan(t.Context(), root, 1, false, probe, trimCaches); err != nil {
+		t.Fatal(err)
+	}
+	var stamp cacheScanStamp
+	if err := json.Unmarshal(cliOutput(t, 0, nil, f.cx, "host", "local", "--cache"), &stamp); err != nil {
+		t.Fatal(err)
+	}
+	want := cacheObjectMeasurement{UniqueBytes: 72, ProtectedBytes: 44, ReclaimableBytes: 12, ReclaimedBytes: 12}
+	m := stamp.Measurement
+	if stamp.Status != "complete" || stamp.PinnedBytes != 44 || m == nil || m.Objects == nil || *m.Objects != want {
+		t.Fatalf("shared cache measurement: %+v, %+v", stamp, m)
+	}
+	if len(m.RunPins) != 2 || m.RunPins[0].Reason != "runner" || m.RunPins[1].Reason != "resumable" ||
+		len(m.ReleasedPins) != 2 || m.ReleasedPins[0].Job != "p/closed-one" || m.ReleasedPins[1].Job != "p/closed-two" {
+		t.Fatalf("pin attribution: active=%+v released=%+v", m.RunPins, m.ReleasedPins)
+	}
+	for _, path := range []string{entry("active", "shared"), entry("resumable", "private"), outside} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("protected file %s: %v", path, err)
+		}
+	}
+	for _, path := range []string{entry("closed-one", "shared"), entry("closed-two", "reclaim")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("released path %s: %v", path, err)
+		}
+	}
+	_, diag := cliStreams(t, 0, nil, f.cx, "ls", "--all", "--brief")
+	if !strings.Contains(diag, "44 protected bytes, 12 reclaimable bytes before maintenance, 2 released terminal run pins") {
+		t.Fatalf("batch cache warning: %s", diag)
 	}
 }

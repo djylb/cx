@@ -316,6 +316,8 @@ func fixtureServer() error {
 					result = fields{"data": []fields{{"id": "first", "status": "completed"}}}
 				}
 			}
+		case "fixture/finish-review":
+			send(fields{"method": "turn/completed", "params": fields{"threadId": "review", "turn": fields{"id": "reviewTurn", "status": "completed"}}})
 		case "fixture/noop":
 		case "fixture/disconnect":
 			return nil

@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -771,7 +773,7 @@ func TestListWatchBriefRemovalColumns(t *testing.T) {
 	defer func() { os.Stdout = prior }()
 	done := make(chan error, 1)
 	go func() {
-		err := displayHosts(ctx, endpoints{"local": {State: root}}, "ls", ctlOptions{brief: true, watch: true})
+		err := displayHosts(ctx, endpoints{"local": {State: root}}, "ls", ctlOptions{brief: true, watch: true, max: 1})
 		_ = writer.Close()
 		done <- err
 	}()
@@ -803,6 +805,128 @@ func TestListWatchBriefRemovalColumns(t *testing.T) {
 		return
 	}
 	t.Fatalf("missing removal: %v", scanner.Err())
+}
+
+func TestListPreviewAndStructuredOutput(t *testing.T) {
+	f := newControllerFixture(t)
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp)
+	const count = 36
+	const last = "sample-35"
+	var applyLog bytes.Buffer
+	applied := json.NewEncoder(&applyLog)
+	for i := range count {
+		job := fmt.Sprintf("sample-%02d", i)
+		s := status{Project: "p", Job: job, Session: "fixture", State: "done", RunID: job,
+			turnSummary: turnSummary{PlanStep: strings.Repeat("任务 ", 45)}}
+		if err := writeFixtureStatus(filepath.Join(f.home, "state", "p", job), s); err != nil {
+			t.Fatal(err)
+		}
+		if err := applied.Encode(fields{"host": "local", "job": "p/" + job, "run_id": job,
+			"repo": "app", "turn": 1, "changeset": "batch", "session": "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project, projectErr := outputProject("p")
+	if projectErr != nil {
+		t.Fatal(projectErr)
+	}
+	if err := os.WriteFile(filepath.Join(project, "apply-log.jsonl"), applyLog.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	checkPreview := func(args []string, budget int, full []byte) []byte {
+		t.Helper()
+		out, diag := cliStreams(t, 0, nil, f.cx, args...)
+		if len(out) > budget || len(full) <= budget {
+			t.Fatalf("preview %d bytes, full output %d bytes, budget %d", len(out), len(full), budget)
+		}
+		var preview []byte
+		if budget == 1 {
+			if len(out) != 0 {
+				t.Fatalf("one byte budget produced %q", out)
+			}
+		} else {
+			var footer []byte
+			preview, footer, _ = bytes.Cut(out, []byte("# "))
+			omitted := bytes.Count(full[len(preview):], []byte("\n"))
+			if len(preview) == 0 || preview[len(preview)-1] != '\n' || string(footer) != fmt.Sprintf("%d lines omitted\n", omitted) {
+				t.Fatalf("incomplete preview or wrong omission count: %q", out)
+			}
+		}
+		if !bytes.HasPrefix(full, preview) {
+			t.Fatal("preview differs from the corresponding complete lines")
+		}
+		omitted := bytes.Count(full[len(preview):], []byte("\n"))
+		path, found := strings.CutPrefix(strings.TrimSuffix(diag, "\n"), fmt.Sprintf("cx: %d lines omitted; full output: ", omitted))
+		if !found {
+			t.Fatalf("missing continuation: %q", diag)
+		}
+		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, full) {
+			t.Fatalf("incorrect full output at %q: %v", path, err)
+		}
+		return out
+	}
+	brief := []string{"ls", "--session", "fixture", "--brief"}
+	full := cliOutput(t, 0, nil, f.cx, append(slices.Clone(brief), "--max-bytes=65536")...)
+	if out := checkPreview(brief, 8192, full); bytes.Contains(out, []byte("p/"+last+"\t")) {
+		t.Fatalf("expected the last fixture job to fall beyond the default preview")
+	}
+	checkPreview(append(slices.Clone(brief), "--max-bytes=1"), 1, full)
+	if out := cliOutput(t, 0, nil, f.cx, append(slices.Clone(brief), "local:p/"+last)...); !bytes.Contains(out, []byte("p/"+last+"\t")) {
+		t.Fatalf("could not select the job omitted from the preview: %s", out)
+	}
+
+	changeset := append(slices.Clone(brief), "--changeset=batch")
+	full = cliOutput(t, 0, nil, f.cx, changeset...)
+	checkPreview(append(slices.Clone(changeset), "--max-bytes=280"), 280, full)
+	for _, args := range [][]string{brief, changeset} {
+		out, diag := cliStreams(t, 0, nil, f.cx, append(slices.Clone(args), "--json", "--max-bytes=1")...)
+		lines := bytes.Split(bytes.TrimSuffix(out, []byte("\n")), []byte("\n"))
+		if len(lines) != count || diag != "" {
+			t.Fatalf("%v produced %d JSON lines; stderr %q", args, len(lines), diag)
+		}
+		for _, line := range lines {
+			var row fields
+			if err := json.Unmarshal(line, &row); err != nil || row["host"] != "local" || row["job"] == nil {
+				t.Fatalf("invalid JSON row: %s (%v)", line, err)
+			}
+		}
+	}
+	for _, args := range [][]string{{"ls", "--usage"}, {"overview"}} {
+		out, diag := cliStreams(t, 0, nil, f.cx, append(args, "--json", "--max-bytes=1")...)
+		if !json.Valid(out) || diag != "" {
+			t.Fatalf("%v produced invalid JSON %q; stderr %q", args, out, diag)
+		}
+	}
+
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, f.cx, append(slices.Clone(brief), "--watch", "--json", "--max-bytes=1")...)
+	stream, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = cmd.Wait()
+	}()
+	seen := map[string]bool{}
+	lines := bufio.NewScanner(stream)
+	for range count {
+		if !lines.Scan() {
+			t.Fatalf("watch produced only %d rows: %v", len(seen), lines.Err())
+		}
+		var row struct{ Job string }
+		if err := json.Unmarshal(lines.Bytes(), &row); err != nil || row.Job == "" || seen[row.Job] {
+			t.Fatalf("invalid watch row: %q (%v)", lines.Text(), err)
+		}
+		seen[row.Job] = true
+	}
 }
 
 func TestListActiveAcrossHostsAndSessions(t *testing.T) {

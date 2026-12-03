@@ -963,6 +963,18 @@ func (r *runner) input(text, id string, steer bool) error {
 	return r.sendInput([]fields{{"type": "text", "text": text}}, id, steer)
 }
 func (r *runner) sendInput(input any, id string, steer bool) (err error) {
+	if r.s.ModuleHandoff && !steer && r.s.Finished > 0 {
+		// Serialize every start, including autonomous stall/engine recovery,
+		// with the handoff until the engine's new turn is published.
+		start, e := lockUntil(r.baseContext(), filepath.Join(r.dir, moduleTurnLock))
+		if e != nil {
+			return e
+		}
+		defer closeBestEffort(start)
+		if e = requireModuleClaims(r.dir, r.s); e != nil {
+			return e
+		}
+	}
 	if !steer && r.s.Finished > 0 && r.s.LastCompleted != "" && canSealResult(r.s) {
 		folder, sealErr := sealTurn(r.ctx, r.dir, r.s, r.s.Finished)
 		if sealErr != nil {

@@ -587,7 +587,7 @@ func prepareMessage(o options, args []string) (string, inboxMessage, error) {
 	return name, msg, nil
 }
 
-func publishMessage(ctx context.Context, dir, id string, msg inboxMessage, identity jobIdentity) error {
+func publishMessage(ctx context.Context, dir, id string, msg inboxMessage, identity jobIdentity, binding ...jobClaimInfo) error {
 	record, err := newRecord("msg", msg)
 	if err != nil {
 		return err
@@ -598,10 +598,15 @@ func publishMessage(ctx context.Context, dir, id string, msg inboxMessage, ident
 			return nil
 		}
 		eng, engineErr := liveAgentEngine(s)
-		if engineErr != nil || len(msg.Input) == 0 {
+		if engineErr != nil {
 			return engineErr
 		}
-		return eng.checkInput(msg.Input)
+		if len(msg.Input) != 0 {
+			if claimErr := eng.checkInput(msg.Input); claimErr != nil {
+				return claimErr
+			}
+		}
+		return requireModuleClaims(dir, s, binding...)
 	})
 	return err
 }
@@ -801,6 +806,11 @@ func (r *runner) deliver(record stateRecord) error {
 			msg.Text = fmt.Sprintf("[In reply to %s]\n%s", msg.InReplyTo, msg.Text)
 		}
 		err = r.input(msg.Text, record.ID, steer)
+	}
+	if errors.Is(err, errClaimsReleased) {
+		r.releaseSlot()
+		r.deriveState()
+		return errors.Join(r.ackInbox(record, "withdrawn"), r.save())
 	}
 	var rejection *rpcError
 	if steer && errors.As(err, &rejection) {

@@ -370,6 +370,9 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 			return e
 		}
 		if activeClaimState(s.State) && req.Overrides.empty() {
+			if e = holdRestartClaims(ctx, dir, identity, binding...); e != nil {
+				return e
+			}
 			return json.NewEncoder(out).Encode(s.view(statusTime(ctx)))
 		}
 	}
@@ -408,6 +411,9 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 		if e = req.checkResumeConfig(root, s.Profile, &saved); e != nil {
 			return e
 		}
+		if e = holdRestartClaims(ctx, dir, identity, binding...); e != nil {
+			return e
+		}
 		// An empty turn target withdraws the close if the runner starts a turn.
 		// Wait outside the workspace lock so that a concurrent refresh can finish.
 		idle := ""
@@ -434,6 +440,9 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 		if op == "resume" && activeClaimState(s.State) {
 			if !req.Overrides.empty() {
 				return errJobOwnerBusy
+			}
+			if e = holdRestartClaims(ctx, dir, identity, binding...); e != nil {
+				return e
 			}
 			return json.NewEncoder(out).Encode(s.view(statusTime(ctx)))
 		}
@@ -519,6 +528,11 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 		argv = append([]string{argv[0], "--expect-baseline", binding[0].Baseline}, argv[1:]...)
 		if binding[0].Override != "" {
 			argv = append([]string{argv[0], "--claim-override", binding[0].Override}, argv[1:]...)
+		}
+	}
+	if op == "resume" {
+		if e = holdRestartClaims(ctx, dir, identity, binding...); e != nil {
+			return e
 		}
 	}
 	return launchRunner(ctx, root, dir, work, argv, env, identity, bound, unlock, out)
