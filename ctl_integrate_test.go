@@ -79,7 +79,7 @@ func TestIntegrateSealedModuleClaimsCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var staleScan moduleClaimScan
-	if err = staleScan.sampleForAdmission(ctx, hs, "p"); err != nil {
+	if _, err = staleScan.sampleForAdmission(ctx, hs, "p"); err != nil {
 		t.Fatal(err)
 	}
 	if got := staleScan.nodes["local:p/author"].Released; !slices.Equal(got, []string{"a"}) {

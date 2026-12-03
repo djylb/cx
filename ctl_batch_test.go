@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/djylb/timeshim"
 )
 
 type batchCLIFixture struct {
@@ -54,8 +56,12 @@ elif op == "check-profile":
 elif op == "version":
     print("fixture")
 elif op == "rows":
-    if host == "offline":
+    if host == "offline" and not (root / "both-reachable").exists():
         sys.exit(9)
+    if host == "target" and (root / "retry-rows").exists():
+        (root / "retry-rows").unlink()
+        print("Connection reset by peer", file=sys.stderr)
+        sys.exit(255)
     rows = []
     if args[1] == "p":
         rows.append({"project": "p", "job": "existing", "status": "running",
@@ -315,4 +321,74 @@ func TestNativeBatchConcurrentWriterCLI(t *testing.T) {
 		t.Fatalf("batch missed the concurrent registration: %v\n%s", err, &diag)
 	}
 	checkBatchOutput(t, out.Bytes(), []string{"p/hold"}, "offline")
+}
+
+func TestConcurrentBatchesShareClaimObservation(t *testing.T) {
+	f := newBatchCLIFixture(t)
+	snapWriteTest(t, filepath.Join(f.home, "both-reachable"), "")
+	snapWriteTest(t, filepath.Join(f.home, "retry-rows"), "")
+	snapWriteTest(t, f.batch, f.row("first", `["first"]`)+"\n")
+	second := filepath.Join(f.home, "second.tsv")
+	snapWriteTest(t, second, f.row("second", `["second"]`)+"\n")
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	var cmds []*exec.Cmd
+	var out, diag [2]bytes.Buffer
+	for i, batch := range []string{f.batch, second} {
+		cmd := exec.CommandContext(ctx, f.cx, f.args("--batch", batch)...)
+		cmd.Stdout, cmd.Stderr = &out[i], &diag[i]
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmds = append(cmds, cmd)
+	}
+	for i, cmd := range cmds {
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("batch %d: %v\n%s", i, err, &diag[i])
+		}
+	}
+	checkBatchOutput(t, out[0].Bytes(), []string{"p/first"})
+	checkBatchOutput(t, out[1].Bytes(), []string{"p/second"})
+	calls := make(map[string]int)
+	for _, call := range observationCalls(t, f.controllerFixture) {
+		if call[1] == "rows" {
+			calls[call[0]]++
+		}
+	}
+	if calls["target"] != 2 || calls["offline"] != 1 {
+		t.Fatalf("want one shared listing with one target reconnect, got %v", calls)
+	}
+	_, conflict := cliStreams(t, 15, nil, f.cx, "run", "target", f.src, "blocked", f.prompt, "--module", "first/sub")
+	if !strings.Contains(conflict, "target:p/first") {
+		t.Fatalf("reused scan did not include the newly admitted writer: %s", conflict)
+	}
+}
+
+func TestSharedClaimObservationExpiresAndChecksScope(t *testing.T) {
+	end := time.Unix(1000, 0)
+	clock := timeshim.NewFake(end)
+	ctx := clockContext(t.Context(), clock)
+	observation := sharedClaimObservation{
+		Started: end.Add(-time.Second), Finished: end, Hosts: "nodes", Version: "old",
+		Before: map[string]claimObservation{}, Nodes: map[string]claimObservation{},
+	}
+	if !observation.reusable(ctx, end, "nodes", "old") {
+		t.Fatal("a new submitter could not reuse a fresh successful observation")
+	}
+	if observation.reusable(ctx, end, "nodes", "restarted") || observation.reusable(ctx, end, "other-route", "old") {
+		t.Fatal("observation reused across a restarted writer or a different route")
+	}
+	observation.Failures = map[string]string{"worker": "connection interrupted"}
+	if !observation.reusable(ctx, end.Add(-time.Millisecond), "nodes", "old") {
+		t.Fatal("concurrent scans should share the failed lookup")
+	}
+	clock.Advance(time.Millisecond)
+	if observation.reusable(ctx, clock.Now(), "nodes", "old") {
+		t.Fatal("a new scan should retry the failed lookup")
+	}
+	observation.Failures = nil
+	clock.Advance(2 * time.Second)
+	if observation.reusable(ctx, end, "nodes", "old") {
+		t.Fatal("an expired observation was reused")
+	}
 }

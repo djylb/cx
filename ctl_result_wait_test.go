@@ -259,7 +259,7 @@ func TestResultWaitBoundsSealing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expireResultOperation(t, dest+".part", 44, "--wait", "--full", "local:p/sealing")
+	_ = expireResultOperation(t, dest+".part", 9, "--wait", "--full", "local:p/sealing")
 	if err = lock.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -292,19 +292,47 @@ func TestResultSealsInPlaceTurnBeforeNodeContinuation(t *testing.T) {
 func TestResultDownloadDeadline(t *testing.T) {
 	f := newControllerFixture(t)
 	entered := filepath.Join(f.home, "download-started")
+	s := status{Job: "result-deadline", Project: "p", RunID: "run", Engine: "codex", State: "waiting",
+		Finished: 1, Turn: "first", LastCompleted: "first", TurnStatus: "completed", CompletedStatus: "completed"}
+	r := waitFixture(t, os.Getenv("CXRUN_STATE"), "p/result-deadline", s)
+	if err := r.publishTurnReport("first", []byte("completed before download")); err != nil {
+		t.Fatal(err)
+	}
 	setupPrefetchSSH(t, f, `
 case "$request" in
-  *'"status"'*)
-    printf '%s\n' '{"run_id":"run","completed_turns":1,"state":"done","last_completed_turn_id":"first","last_completed_status":"completed"}'
-    ;;
   *'"result-download"'*)
-    touch `+shellQuote(entered)+`
-    exec sleep 60
+    if [ ! -f `+shellQuote(entered)+` ]; then
+      touch `+shellQuote(entered)+`
+      exec sleep 60
+    fi
     ;;
-  *) exit 2 ;;
 esac
+`+"printf '%s\\n' \"$request\" | "+shellQuote(f.cx)+` node wire
 `)
-	expireResultOperation(t, entered, 44, "remote:p/result-deadline")
+	err := expireResultOperation(t, entered, 9, "remote:p/result-deadline", "--wait", "--turn", "1", "--full")
+	retry := "cx result 'remote:p/result-deadline' --turn 1 --run-id 'run' --full"
+	if !strings.Contains(err.Error(), "prepare result archive") || !strings.Contains(err.Error(), retry) {
+		t.Fatalf("timeout did not identify the pinned retry: %v", err)
+	}
+	out, diag := cliStreams(t, 2, nil, f.cx, "result", "remote:p/result-deadline", "--run-id", "replaced-run", "--turn", "1")
+	if len(out) != 0 || !strings.Contains(diag, "job directory or run changed") {
+		t.Fatalf("pinned retry accepted a different run: stdout=%q stderr=%q", out, diag)
+	}
+	out = cliOutput(t, 0, nil, f.cx, "result", "remote:p/result-deadline", "--run-id", s.RunID, "--turn", "1", "--full")
+	if !bytes.Contains(out, []byte("completed before download")) {
+		t.Fatalf("pinned retry lost the report: %q", out)
+	}
+	marker, before, err := resultMarkerSnapshot("remote", "p/result-deadline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = publishResultMarker(t.Context(), marker, before, "replacement", 1); err != nil {
+		t.Fatal(err)
+	}
+	out = cliOutput(t, 0, nil, f.cx, "result", "remote:p/result-deadline", "--run-id", s.RunID, "--turn", "1", "--path")
+	if !strings.Contains(string(out), filepath.Join(s.RunID, "result", "turn-1")) {
+		t.Fatalf("pinned cache lookup used the replacement marker: %q", out)
+	}
 }
 
 func TestResultRetriesInterruptedTransportForSameCommandTurn(t *testing.T) {
@@ -431,7 +459,7 @@ case "$request" in
   *) exit 2 ;;
 esac
 `)
-	expireResultOperation(t, entered, 124, "remote:p/result-status")
+	_ = expireResultOperation(t, entered, 124, "remote:p/result-status")
 }
 
 func TestResultStatusIdleTimeout(t *testing.T) {
@@ -460,7 +488,7 @@ func TestResultStatusIdleTimeout(t *testing.T) {
 	}
 }
 
-func expireResultOperation(t *testing.T, started string, want ctlExit, args ...string) {
+func expireResultOperation(t *testing.T, started string, want ctlExit, args ...string) error {
 	t.Helper()
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
@@ -485,12 +513,14 @@ func expireResultOperation(t *testing.T, started string, want ctlExit, args ...s
 	clock.Advance(limit)
 	select {
 	case err := <-done:
-		if !errors.Is(err, want) || want == 44 && !strings.Contains(err.Error(), "context deadline exceeded") {
+		if !errors.Is(err, want) || want == 9 && !strings.Contains(err.Error(), "context deadline exceeded") {
 			t.Fatalf("result timeout = %v, want exit %d", err, want)
 		}
+		return err
 	case <-ctx.Done():
 		t.Fatal("operation ignored the result deadline", ctx.Err())
 	}
+	return nil
 }
 
 func TestResultCollectionLimit(t *testing.T) {
@@ -569,8 +599,8 @@ esac
 			clock.Advance(limit)
 			select {
 			case err := <-done:
-				if !errors.Is(err, ctlExit(44)) || !strings.Contains(err.Error(), "deadline exceeded") {
-					t.Fatalf("collection timeout = %v, want exit 44 with deadline reason", err)
+				if !errors.Is(err, ctlExit(9)) || !strings.Contains(err.Error(), "deadline exceeded") {
+					t.Fatalf("collection timeout = %v, want exit 9 with deadline reason", err)
 				}
 			case <-ctx.Done():
 				t.Fatal("collection ignored its deadline", ctx.Err())

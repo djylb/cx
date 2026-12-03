@@ -62,6 +62,10 @@ type resultUnavailable string
 func (e resultUnavailable) Error() string { return string(e) }
 func (e resultUnavailable) Unwrap() error { return ctlExit(44) }
 
+type resultTransferInterrupted struct{ error }
+
+func (e resultTransferInterrupted) Unwrap() error { return e.error }
+
 func unsealedTurn(n int64) error {
 	return resultUnavailable(fmt.Sprintf("turn %d not sealed yet", n))
 }
@@ -682,10 +686,14 @@ func downloadTurn(ctx context.Context, h endpoint, id, dest string, details bool
 			}
 			return fmt.Errorf("%s: %w", step, ctlExit(code))
 		}
-		return idleCallError(ctx, step, diag, err)
+		failure := idleCallError(ctx, step, diag, err)
+		if retry, _ := sshRouteFailure(err, diag); retry {
+			return resultTransferInterrupted{failure}
+		}
+		return failure
 	}
 	if sink.total < 0 || sink.offset != sink.total {
-		return fmt.Errorf("download result archive: %w: interrupted result transfer", ctlExit(9))
+		return resultTransferInterrupted{fmt.Errorf("download result archive: %w: interrupted result transfer", ctlExit(9))}
 	}
 	return nil
 }
@@ -725,7 +733,7 @@ const (
 	latestSealedResult
 )
 
-func selectResultTurn(ctx context.Context, h endpoint, id, turn string, selection resultSelection) (status, observedResult, error) {
+func selectResultTurn(ctx context.Context, h endpoint, id, turn, runID string, selection resultSelection) (status, observedResult, error) {
 	var target observedResult
 	if turn != "" {
 		n, err := strconv.ParseInt(turn, 10, 64)
@@ -744,6 +752,9 @@ func selectResultTurn(ctx context.Context, h endpoint, id, turn string, selectio
 	var s status
 	if err = json.Unmarshal(r.data, &s); err != nil {
 		return s, target, err
+	}
+	if runID != "" && runID != s.RunID {
+		return s, target, errJobReplaced
 	}
 	target.RunID = s.RunID
 	if turn == "" {
@@ -812,7 +823,8 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		ctx, cancel = timeshim.WithTimeout(ctx, timeshim.Or(contextClock(ctx)), limit)
 		defer cancel()
 		defer func() {
-			if cause := ctx.Err(); err != nil && cause != nil && !errors.Is(err, ctlExit(44)) && !errors.Is(err, cause) {
+			_, interrupted := errors.AsType[resultTransferInterrupted](err)
+			if cause := ctx.Err(); err != nil && cause != nil && !interrupted && !errors.Is(err, ctlExit(44)) && !errors.Is(err, cause) {
 				err = cause
 			}
 		}()
@@ -830,7 +842,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	details := o.json || o.log
 	if op == "result" {
 		if o.turn != "" && !o.refresh {
-			cached, generation, e := cachedResultDir(host, id, o.turn, details, o.path)
+			cached, generation, e := cachedResultDir(host, id, o.turn, o.runID, details, o.path)
 			if e != nil {
 				return e
 			}
@@ -861,7 +873,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		return e
 	}
 	if op == "result" && o.reads && o.all {
-		_, target, err := selectResultTurn(ctx, h, id, o.turn, selection)
+		_, target, err := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
 		if err != nil {
 			return err
 		}
@@ -874,7 +886,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	// A historical lookup can use the last observed registration offline.
 	// Ranges must resolve the live registration, just like their matching apply.
 	if op == "patch" && selection == currentResult && o.turn != "" && !o.refresh {
-		cached, generation, cacheErr := cachedResultDir(host, id, o.turn, false, false)
+		cached, generation, cacheErr := cachedResultDir(host, id, o.turn, "", false, false)
 		if cacheErr != nil {
 			return cacheErr
 		}
@@ -891,7 +903,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 			return e
 		}
 	}
-	s, target, e := selectResultTurn(ctx, h, id, o.turn, selection)
+	s, target, e := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
 	if e != nil {
 		if op == "patch" && selection == includeInterruptedTurn && errors.Is(e, ctlExit(44)) && target.Number > 0 && target.Number == interruptedTurn(s) {
 			return collectWorktreePatch(ctx, h, id, s, o)
@@ -922,6 +934,10 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	if _, e = os.Stat(filepath.Join(dest, "result.json")); os.IsNotExist(e) {
 		if e = fetch(ctx, h, id, dest, details, target); e != nil {
 			if op == "result" && !errors.Is(e, ctlExit(44)) {
+				_, interrupted := errors.AsType[resultTransferInterrupted](e)
+				if interrupted || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, ctlExit(124)) {
+					return resultCollectionRetry(host, id, target, o, e)
+				}
 				return resultUnavailable(fmt.Sprintf("collect turn %d for %s: %v", n, id, e))
 			}
 			return e
@@ -945,6 +961,27 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		collectResultReportKind(ctx, h, id, dest, target)
 	}
 	return displayTurn(dest, id, op, o)
+}
+
+func resultCollectionRetry(host, id string, target observedResult, o ctlOptions, cause error) error {
+	args := []string{"cx", "result", shellQuote(host + ":" + id), "--turn", strconv.FormatInt(target.Number, 10)}
+	if target.RunID != "" {
+		args = append(args, "--run-id", shellQuote(target.RunID))
+	}
+	for _, flag := range []struct {
+		name string
+		set  bool
+	}{
+		{"--log", o.log}, {"--json", o.json}, {"--exit-code", o.exitCode},
+		{"--path", o.path}, {"--reads", o.reads}, {"--full", o.full},
+	} {
+		if flag.set {
+			args = append(args, flag.name)
+		}
+	}
+	message := fmt.Errorf("collect turn %d for %s: %v\nretry collection: %s", target.Number, id, cause, strings.Join(args, " "))
+	diagnosticf("cx: %s\n", message)
+	return resultTransferInterrupted{fmt.Errorf("%w: %w", ctlExit(9), message)}
 }
 
 func displayTurn(dir, id, op string, o ctlOptions) error {
@@ -1211,10 +1248,14 @@ func forgetResult(host, id string) error {
 	return writeJSON(path, resultReference{Epoch: old.Epoch + 1})
 }
 
-func cachedResultDir(host, id, turn string, details, reportOnly bool) (string, string, error) {
-	_, ref, e := resultMarkerSnapshot(host, id)
-	if e != nil {
-		return "", "", e
+func cachedResultDir(host, id, turn, runID string, details, reportOnly bool) (string, string, error) {
+	ref := resultReference{Generation: runID}
+	var e error
+	if runID == "" {
+		_, ref, e = resultMarkerSnapshot(host, id)
+		if e != nil {
+			return "", "", e
+		}
 	}
 	if ref.Generation == "" {
 		return "", "", nil

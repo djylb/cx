@@ -247,10 +247,12 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 	if work.writableClaim() && target.project() != "" {
 		// Sample nodes outside the admission lock. Every local writer checks
 		// the current reservations and publishes its own under the same lock.
-		if scan.nodes != nil {
+		recheck := scan.nodes != nil
+		if !recheck {
+			recheck, e = scan.sampleForAdmission(ctx, hs, target.project())
+		}
+		if e == nil && recheck {
 			e = scan.refreshConflicts(ctx, hs, target, work)
-		} else {
-			e = scan.sampleForAdmission(ctx, hs, target.project())
 		}
 		if e != nil {
 			return e

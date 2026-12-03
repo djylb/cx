@@ -264,6 +264,12 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 			if n, err := strconv.ParseInt(o.sinceTurn, 10, 64); err != nil || n < 1 {
 				e = errors.New("--since-turn requires a positive turn number")
 			}
+		case "run-id":
+			if op == "result" {
+				if _, err := jobPath("", o.runID); err != nil || o.turn == "" {
+					e = errors.New("--run-id requires a valid registration ID and --turn")
+				}
+			}
 		}
 	})
 	if op == "resume" && o.hard && o.effort != "" {

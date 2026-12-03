@@ -20,7 +20,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_apply.go":   {"installPlans": 2, "applyTurn": 1, "writeApplyLog": 1},
 		"ctl_center.go":  {"freezeCompilerSource": 2, "compileSnapshot": 1},
 		"ctl_chat.go":    {"ctlChat": 1},
-		"ctl_claims.go":  {"withRestartClaim": 1}, // Controller-private project admission marker, under the admission lock.
+		"ctl_claims.go":  {"withRestartClaim": 1, "sampleForAdmission": 1}, // Controller-private admission marker and shared observations.
 		// Controller configuration mirrors, outside every job directory.
 		"ctl_context.go":          {"writeConfigFile": 1, "pushContext": 1},
 		"ctl_deploy.go":           {"configRelease": 1, "rememberPlatformVersion": 1, "cacheArtifact": 1, "cacheNode": 1},

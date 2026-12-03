@@ -64,7 +64,7 @@ var ctlCommands = map[string]ctlCommand{
 	"rebase":       {"JOB TEXT", "Submit a follow-up on a fresh baseline or carry changes to another host.", "turn host profile module-override " + submissionSessionFlags},
 	"reply":        {"JOB [--request ID] (--result JSON|@FILE | --error JSON|@FILE)", "Reply to a pending engine request.", ""},
 	"requests":     {"JOB", "List pending engine requests.", ""},
-	"result":       {"JOB", "Collect a sealed turn and show its report, path, metadata, or log.", "turn full json log exit-code reads all path wait timeout refresh max-bytes"},
+	"result":       {"JOB", "Collect a sealed turn and show its report, path, metadata, or log.", "turn run-id full json log exit-code reads all path wait timeout refresh max-bytes"},
 	"resume":       {"JOB [--profile NAME] [--model MODEL] [--effort LEVEL|--hard]", "Restart a recoverable agent job with its recorded settings or model and effort overrides.", "profile model effort hard module-override"},
 	"review":       {"JOB --target JSON|@FILE", "Start an engine review.", ""},
 	"rpc":          {"JOB METHOD", "Invoke an engine RPC method.", ""},
@@ -226,7 +226,7 @@ func printCtlHelp(w io.Writer, op string) {
 			_, _ = fmt.Fprintln(w, "  8 child submission failed")
 		}
 		if op == "result" {
-			_, _ = fmt.Fprintln(w, "  12 background download in progress\n  124 observation timeout\n  130 observation canceled")
+			_, _ = fmt.Fprintln(w, "  9 also covers an interrupted collection with a retry command\n  12 background download in progress\n  124 observation timeout\n  130 observation canceled")
 			_, _ = fmt.Fprintln(w, "  Log and JSON collection exits 0 on success. With --exit-code, a recorded command exit code is returned after output.")
 		}
 		if op == "apply" {
@@ -318,6 +318,9 @@ func ctlFlagHelp(op, key string) string {
 		case "module":
 			return "release declared module NAME (repeatable)"
 		}
+	}
+	if op == "result" && key == "run-id" {
+		return "select the job registration RUN (requires --turn)"
 	}
 	switch key {
 	case "env":

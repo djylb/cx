@@ -636,8 +636,9 @@ func (h endpoint) invoke(parent context.Context, per time.Duration, replay bool,
 }
 
 type invocationOptions struct {
-	replay, diagnose bool
 	observation      string // Optional command label for retry and recovery diagnostics.
+	connectLimit     time.Duration
+	replay, diagnose bool
 }
 
 func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, opts invocationOptions, args ...string) (reply, error) {
@@ -660,6 +661,10 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 				return reply{}, errors.Join(ctlExit(9), cause)
 			}
 			return reply{}, err
+		}
+		if opts.connectLimit > 0 && h.SSH != "" {
+			cmd.connect = min(cmd.connect, opts.connectLimit)
+			cmd.connectUntilReady = true
 		}
 		if backup != nil {
 			// Leave enough of a wait poll's transport grace for the second
@@ -693,7 +698,7 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 		if _, admissionFailed := errors.AsType[sshSessionAdmissionError](err); admissionFailed {
 			return reply{}, fmt.Errorf("%w: %w", ctlExit(9), err)
 		}
-		if opts.observation != "" && h.observationRelay != nil && ctx.Err() == nil {
+		if opts.observation != "" && ctx.Err() == nil {
 			canFailOver, identityRejected := sshRouteFailure(err, diag.String())
 			if identityRejected {
 				opts.replay = false

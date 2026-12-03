@@ -48,17 +48,52 @@ type moduleClaimScan struct {
 	unchecked        []string
 }
 
+const claimObservationLimit = 30 * time.Second
+
+// Shared by overlapping submissions from the same controller cache.
+type sharedClaimObservation struct {
+	Started, Finished time.Time
+	Hosts, Version    string
+	Before, Nodes     map[string]claimObservation
+	Failures          map[string]string
+}
+
+func (o sharedClaimObservation) reusable(ctx context.Context, requested time.Time, hosts, version string) bool {
+	const freshness = 2 * time.Second
+	return o.Nodes != nil && o.Before != nil && o.Hosts == hosts && o.Version == version &&
+		!o.Started.Before(requested.Add(-freshness)) && observationFresh(ctx, o.Finished, freshness) &&
+		(len(o.Failures) == 0 || !o.Finished.Before(requested))
+}
+
+func (s *moduleClaimScan) useObservation(o sharedClaimObservation) {
+	s.before, s.nodes = o.Before, o.Nodes
+	s.unchecked = slices.Sorted(maps.Keys(o.Failures))
+	for _, host := range s.unchecked {
+		diagnosticf("cx: could not check module claims on %s (%s)\n", host, o.Failures[host])
+	}
+}
+
+func scanClaimObservation(ctx context.Context, hs endpoints, project string) (sharedClaimObservation, error) {
+	o := sharedClaimObservation{Started: observationTime(ctx)}
+	before, err := controllerClaims(ctx, hs, project)
+	if err != nil {
+		return o, err
+	}
+	o.Before = before
+	o.Nodes, o.Failures = observeClaims(ctx, hs, project)
+	o.Finished = observationTime(ctx)
+	return o, ctx.Err()
+}
+
 func (s *moduleClaimScan) sample(ctx context.Context, hs endpoints, project string) error {
 	if s.nodes != nil {
 		return ctx.Err()
 	}
-	before, err := controllerClaims(ctx, hs, project)
-	if err != nil {
-		return err
+	o, err := scanClaimObservation(ctx, hs, project)
+	if err == nil {
+		s.useObservation(o)
 	}
-	s.before = before
-	s.nodes, s.unchecked = observeClaims(ctx, hs, project)
-	return ctx.Err()
+	return err
 }
 
 func (s *moduleClaimScan) rows(ctx context.Context, hs endpoints, project string) (map[string][]claimObservation, error) {
@@ -137,19 +172,46 @@ func readClaimVersion(lock *os.File) (string, error) {
 	}
 	return string(data), err
 }
-func (s *moduleClaimScan) sampleForAdmission(ctx context.Context, hs endpoints, project string) error {
+func (s *moduleClaimScan) sampleForAdmission(ctx context.Context, hs endpoints, project string) (reused bool, err error) {
+	requested := observationTime(ctx)
 	lock, err := lockClaimAdmission(ctx, project)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// A previous restart may have set the version before the node committed
 	// its new claims. Join that critical section before sampling nodes.
 	s.admissionVersion, err = readClaimVersion(lock)
+	cache := filepath.Join(filepath.Dir(lock.Name()), "observation.json")
 	closeBestEffort(lock)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.sample(ctx, hs, project)
+	hosts := make(map[string]string, len(hs))
+	for name, h := range hs {
+		hosts[name] = hostObservationKey(h)
+	}
+	raw, _ := json.Marshal(hosts)
+	key := snapSum(raw)
+	observer, err := lockUntilFor(ctx, cache+".lock", claimObservationLimit+5*time.Second)
+	if err != nil {
+		return false, s.sample(ctx, hs, project)
+	}
+	defer closeBestEffort(observer)
+	var o sharedClaimObservation
+	if readJSON(cache, &o) == nil && o.reusable(ctx, requested, key, s.admissionVersion) {
+		s.useObservation(o)
+		return true, ctx.Err()
+	}
+	o, err = scanClaimObservation(ctx, hs, project)
+	if err != nil {
+		return false, err
+	}
+	o.Hosts, o.Version = key, s.admissionVersion
+	// Publication is an optimization. The successful queries from this
+	// process are still usable if the cache cannot be updated.
+	_ = writeJSON(cache, o)
+	s.useObservation(o)
+	return false, nil
 }
 func (s *moduleClaimScan) refreshAfterRestart(ctx context.Context, hs endpoints, project string, lock *os.File) error {
 	version, err := readClaimVersion(lock)
@@ -165,16 +227,18 @@ func (r claimObservation) relation(w moduleWork, h endpoint) ([]string, []string
 	return moduleClaimRelation(w, r.ModuleRepository, r.ModuleClaims, r.FoldPaths || foldTargetPaths(h.Platform))
 }
 
-func observeClaims(ctx context.Context, hs endpoints, project string) (map[string]claimObservation, []string) {
+func observeClaims(ctx context.Context, hs endpoints, project string) (map[string]claimObservation, map[string]string) {
 	names := slices.Sorted(maps.Keys(hs))
 	views := make([][]claimObservation, len(names))
-	failed := make([]bool, len(names))
+	failed := make([]string, len(names))
 	var queries sync.WaitGroup
 	for i, host := range names {
 		queries.Go(func() {
-			bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+			bounded, cancel := context.WithTimeout(ctx, claimObservationLimit)
 			defer cancel()
-			response, err := hs[host].call(bounded, 30*time.Second, "rows", project, "")
+			h := hs[host]
+			opts := invocationOptions{replay: true, observation: "cx module claims: " + host, connectLimit: 8 * time.Second}
+			response, err := h.invokeWithOptions(bounded, claimObservationLimit, opts, "rows", project, "")
 			if err == nil {
 				if response.code != 0 {
 					err = ctlExit(response.code)
@@ -185,18 +249,17 @@ func observeClaims(ctx context.Context, hs endpoints, project string) (map[strin
 					}
 				}
 			}
-			failed[i] = err != nil
 			if err != nil {
-				diagnosticf("cx: could not check module claims on %s (%v)\n", host, err)
+				failed[i] = brief(err.Error())
 			}
 		})
 	}
 	queries.Wait()
-	var unchecked []string
+	failures := make(map[string]string)
 	observed := make(map[string]claimObservation)
 	for i, host := range names {
-		if failed[i] {
-			unchecked = append(unchecked, host)
+		if failed[i] != "" {
+			failures[host] = failed[i]
 			continue
 		}
 		for _, row := range views[i] {
@@ -205,7 +268,7 @@ func observeClaims(ctx context.Context, hs endpoints, project string) (map[strin
 			}
 		}
 	}
-	return observed, unchecked
+	return observed, failures
 }
 
 func activeClaimState(state string) bool {
