@@ -748,6 +748,7 @@ func runnerFixture(t *testing.T) (root, work, prompt string) {
 	initFixtureState(t, root)
 	t.Setenv("CXRUN_STATE", root)
 	t.Setenv("CXRUN_PREAMBLE_FILE", "")
+	joinFixtureWorkers(t, tmp)
 	return
 }
 
