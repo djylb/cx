@@ -168,7 +168,12 @@ func cargoTargetLease(root, key string) string {
 	return filepath.Join(cargoCachePath(root), ".leases", ".target-"+snapSum([]byte(key)))
 }
 
-const goModuleCacheDir = "go-mod"
+const (
+	goModuleCacheDir     = "go-mod"
+	legacyGoBuild        = "packages/go-build"
+	goBuildPartitions    = "packages/go-build-partitions"
+	allGoBuildPartitions = "*"
+)
 
 var packageCaches = []struct {
 	dir  string
@@ -179,7 +184,6 @@ var packageCaches = []struct {
 	{dir: "yarn", keys: []string{"YARN_CACHE_FOLDER"}},
 	{dir: "pip", keys: []string{"PIP_CACHE_DIR"}},
 	{dir: "cargo", keys: []string{"CARGO_HOME"}},
-	{dir: "go-build", keys: []string{"GOCACHE"}},
 	{dir: goModuleCacheDir, keys: []string{"GOMODCACHE"}},
 	// The checksum database state lives under GOPATH/pkg/sumdb.
 	{dir: "go-path", keys: []string{"GOPATH"}},
@@ -321,23 +325,17 @@ func (r *runner) prepareCaches() error {
 	use := &cacheUse{}
 	defer func() {
 		if r.c.cacheUse != use {
-			for _, lease := range use.leases {
-				closeBestEffort(lease)
-			}
+			closeCacheLeases(use.leases)
 		}
 	}()
 	if key != "" {
-		r.targetLease, err = shareCache(cargoTargetLease(r.root, key))
-		if err != nil {
+		if err = use.share(cargoTargetLease(r.root, key)); err != nil {
 			return err
 		}
-		use.leases = append(use.leases, r.targetLease)
 	}
-	r.packageLease, err = shareCache(filepath.Join(packages, ".lease"))
-	if err != nil {
+	if err = use.share(filepath.Join(packages, ".lease")); err != nil {
 		return err
 	}
-	use.leases = append(use.leases, r.packageLease)
 	if r.c.RunID != "" {
 		use.path, err = jobPath(cachePins(r.root), r.c.RunID)
 		if err != nil {
@@ -345,15 +343,30 @@ func (r *runner) prepareCaches() error {
 		}
 		// A resume may share its run ID with surviving children. Keep the
 		// still-live process groups recorded by its previous runner.
-		if readErr := readJSON(use.path, &use.pin); readErr != nil && !os.IsNotExist(readErr) {
+		readErr := readJSON(use.path, &use.pin)
+		if readErr != nil && !os.IsNotExist(readErr) {
 			return readErr
 		}
+		use.goBuild, err = readGoBuildPin(r.root, r.c.RunID, use.pin)
+		if err != nil {
+			return err
+		}
+		if os.IsNotExist(readErr) {
+			use.goBuild.Legacy = false
+		}
+	}
+	if err = r.prepareGoBuildCache(use); err != nil {
+		return err
 	}
 	use.pin.Job = waitJobID(r.s.Project, r.s.Job)
 	use.pin.Target, use.pin.PID, use.pin.Started = key, r.s.PID, r.s.RunnerStart
 	if use.path != "" {
 		// Register before launching a child. Unlike a runner handle, this
 		// record survives a runner crash and an ordinary foreground exit.
+		if err = writeJSON(goBuildPinPath(r.root, r.c.RunID), use.goBuild); err != nil {
+			return err
+		}
+		use.pin.GoBuildPartitioned = true
 		if err = writeJSON(use.path, use.pin); err != nil {
 			return err
 		}
@@ -375,6 +388,126 @@ func (r *runner) prepareCaches() error {
 	return nil
 }
 
+func goBuildPartition(root string) (string, error) {
+	var name string
+	err := readJSON(filepath.Join(cacheRecords(root), "go-build-current.json"), &name)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err == nil {
+		_, err = jobPath("", name)
+	}
+	return name, err
+}
+
+func newGoBuildPartition(root string) (string, error) {
+	name := rand.Text()
+	if err := ensureCacheDir(filepath.Join(root, "cache", goBuildPartitions)); err != nil {
+		return "", err
+	}
+	if err := prepareCacheEntry(root, filepath.Join(goBuildPartitions, name)); err != nil {
+		return "", err
+	}
+	return name, writeJSON(filepath.Join(cacheRecords(root), "go-build-current.json"), name)
+}
+
+func goBuildLease(root, name string) string {
+	return filepath.Join(cacheRecords(root), "go-build-"+name+".lease")
+}
+
+type goBuildPin struct {
+	Partition string `json:"partition"`
+	Legacy    bool   `json:"legacy,omitempty"`
+}
+
+func goBuildPinPath(root, run string) string {
+	// Old runners skip this entry and can rewrite their main pin without
+	// forgetting an inherited partition or making it eligible for eviction.
+	return filepath.Join(cachePins(root), ".go-build-"+run)
+}
+
+func readGoBuildPin(root, run string, pin cachePin) (goBuildPin, error) {
+	var use goBuildPin
+	err := readJSON(goBuildPinPath(root, run), &use)
+	if os.IsNotExist(err) && !pin.GoBuildPartitioned {
+		return goBuildPin{Legacy: true}, nil
+	}
+	if err != nil {
+		return use, err
+	}
+	if use.Partition != allGoBuildPartitions {
+		if _, err = jobPath("", use.Partition); err != nil {
+			return use, err
+		}
+	}
+	use.Legacy = use.Legacy || !pin.GoBuildPartitioned
+	return use, nil
+}
+
+func (r *runner) prepareGoBuildCache(use *cacheUse) error {
+	for key := range r.c.Env {
+		if key == "GOCACHE" || runtime.GOOS == "windows" && strings.EqualFold(key, "GOCACHE") {
+			// An explicit path may point into a managed cache, including
+			// through an alias that the runner cannot resolve here.
+			use.goBuild.Partition = allGoBuildPartitions
+			return nil
+		}
+	}
+	name := use.goBuild.Partition
+	if name == "" || name == allGoBuildPartitions {
+		var err error
+		name, err = goBuildPartition(r.root)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			name, err = newGoBuildPartition(r.root)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	rel, err := jobPath(goBuildPartitions, name)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(r.root, "cache", rel)
+	if _, err = os.Lstat(path); os.IsNotExist(err) {
+		name, err = newGoBuildPartition(r.root)
+		path = filepath.Join(r.root, "cache", goBuildPartitions, name)
+	}
+	if err != nil {
+		return err
+	}
+	if err = ensureCacheDir(path); err != nil {
+		return err
+	}
+	if err = touchCache(path); err != nil {
+		return err
+	}
+	if err = use.share(goBuildLease(r.root, name)); err != nil {
+		return err
+	}
+	use.goBuild.Partition = name
+	r.c.Roots = append(r.c.Roots, path)
+	r.c.localEnv = append(r.c.localEnv, "GOCACHE="+path)
+	return nil
+}
+
+func (use *cacheUse) share(path string) error {
+	lease, err := shareCache(path)
+	if err == nil {
+		use.leases = append(use.leases, lease)
+	}
+	return err
+}
+
+func closeCacheLeases(leases []*os.File) {
+	for _, lease := range leases {
+		closeBestEffort(lease)
+	}
+}
+
 func shareCache(path string) (*os.File, error) {
 	lease, err := lockFile(path, os.O_CREATE, trySharedLock)
 	if err == nil && lease == nil {
@@ -393,15 +526,18 @@ func (r *runner) releaseCaches() {
 		if use.pin.Target != "" {
 			_ = touchCache(filepath.Join(cargoCachePath(r.root), use.pin.Target))
 		}
+		if path, err := jobPath(filepath.Join(r.root, "cache", goBuildPartitions), use.goBuild.Partition); err == nil {
+			_ = touchCache(path)
+		}
 		if use.path != "" {
 			state := cachePinState(r.root, use.pin.Job, r.c.RunID)
 			if (state == "" || state == "terminal") && cacheRunProtection(r.c.RunID, use.pin.Groups) == "" {
 				removeBestEffort(use.path)
+				removeBestEffort(goBuildPinPath(r.root, r.c.RunID))
 			}
 		}
+		closeCacheLeases(use.leases)
 	}
-	closeBestEffort(r.targetLease)
-	closeBestEffort(r.packageLease)
 }
 
 func cacheRecords(root string) string { return filepath.Join(root, "cache", ".entries") }
@@ -426,9 +562,9 @@ type cacheIdentity struct {
 	Nonce     string `json:"nonce"`
 }
 
-func prepareCacheEntry(root, rel string) error {
+func prepareCacheEntry(root, rel string) (err error) {
 	path := filepath.Join(root, "cache", rel)
-	if err := os.Mkdir(path, 0700); err != nil {
+	if err = os.Mkdir(path, 0700); err != nil {
 		if os.IsExist(err) {
 			// Pre-existing directories are available to tools but are never
 			// adopted for eviction. A replacement cannot inherit registration.
@@ -436,29 +572,37 @@ func prepareCacheEntry(root, rel string) error {
 		}
 		return err
 	}
+	defer func() {
+		if err != nil {
+			removeBestEffort(filepath.Join(path, cacheIdentityFile))
+			removeBestEffort(path)
+		}
+	}()
 	key, err := jobDirectoryKey(path)
 	if err != nil {
 		return err
 	}
 	nonce := rand.Text()
-	if err := writeJobBytes(filepath.Join(path, cacheIdentityFile), []byte(nonce)); err != nil {
+	if err = writeJobBytes(filepath.Join(path, cacheIdentityFile), []byte(nonce)); err != nil {
 		return err
 	}
 	return writeJSON(cacheRecord(root, rel), cacheIdentity{Directory: key, Nonce: nonce})
 }
 
 type cachePin struct {
-	Job     string `json:"job,omitempty"`
-	Target  string `json:"target"`
-	Groups  []int  `json:"groups,omitempty"`
-	PID     int    `json:"pid"`
-	Started uint64 `json:"started"`
+	Job                string `json:"job,omitempty"`
+	Target             string `json:"target"`
+	Groups             []int  `json:"groups,omitempty"`
+	PID                int    `json:"pid"`
+	Started            uint64 `json:"started"`
+	GoBuildPartitioned bool   `json:"go_build_partitioned,omitempty"`
 }
 
 type cacheUse struct {
-	path   string
-	leases []*os.File
-	pin    cachePin
+	path    string
+	leases  []*os.File
+	pin     cachePin
+	goBuild goBuildPin
 }
 
 func (c *config) startCachedCommand(cmd *exec.Cmd) (commandTree, error) {
@@ -489,16 +633,22 @@ func (c *config) startScopedCommand(cmd *exec.Cmd, named bool) (commandTree, err
 	return tree, nil
 }
 
+type cachePinsInUse struct {
+	targets, goBuild                    map[string]bool
+	packages, legacyGoBuild, allGoBuild bool
+}
+
 // Run pins protect surviving payloads and registered runs that can still resume.
-func scanCachePins(ctx context.Context, root string, measurement *cacheMeasurement) (map[string]bool, error) {
+func scanCachePins(ctx context.Context, root string, measurement *cacheMeasurement) (cachePinsInUse, error) {
+	var pins cachePinsInUse
 	entries, err := os.ReadDir(cachePins(root))
 	if err != nil {
-		return nil, err
+		return pins, err
 	}
-	targets := make(map[string]bool)
+	pins.targets, pins.goBuild = make(map[string]bool), make(map[string]bool)
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return pins, err
 		}
 		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") {
 			continue
@@ -509,7 +659,7 @@ func scanCachePins(ctx context.Context, root string, measurement *cacheMeasureme
 			if os.IsNotExist(err) {
 				continue
 			}
-			return nil, err
+			return pins, err
 		}
 		reason := "runner"
 		if pin.PID <= 0 || !sameProcess(pin.Started, processStart(pin.PID)) {
@@ -518,21 +668,34 @@ func scanCachePins(ctx context.Context, root string, measurement *cacheMeasureme
 		if reason == "" && pin.Job != "" {
 			reason = cachePinState(root, pin.Job, entry.Name())
 		}
-		row := cacheRunPin{Run: entry.Name(), Job: pin.Job, Target: pin.Target, Reason: reason}
+		use, readErr := readGoBuildPin(root, entry.Name(), pin)
+		if readErr != nil && reason != "" && reason != "terminal" {
+			// A damaged binding must never make a live partition evictable.
+			use = goBuildPin{Partition: allGoBuildPartitions, Legacy: true}
+		}
+		row := cacheRunPin{Run: entry.Name(), Job: pin.Job, Target: pin.Target, GoBuild: use.Partition, Reason: reason,
+			LegacyGoBuild: use.Legacy}
 		if reason != "" && reason != "terminal" {
 			measurement.RunPins = append(measurement.RunPins, row)
+			pins.packages = true
 			if pin.Target != "" {
-				targets[pin.Target] = true
+				pins.targets[pin.Target] = true
+			}
+			pins.legacyGoBuild = pins.legacyGoBuild || row.LegacyGoBuild
+			if use.Partition == allGoBuildPartitions {
+				pins.allGoBuild = true
+			} else if use.Partition != "" {
+				pins.goBuild[use.Partition] = true
 			}
 		} else {
-			measurement.expiredPinFiles = append(measurement.expiredPinFiles, path)
+			measurement.expiredPinFiles = append(measurement.expiredPinFiles, path, goBuildPinPath(root, entry.Name()))
 			measurement.ExpiredPins++
 			if reason == "terminal" {
 				measurement.ReleasedPins = append(measurement.ReleasedPins, row)
 			}
 		}
 	}
-	return targets, nil
+	return pins, nil
 }
 
 func cachePinState(root, job, run string) string {
@@ -542,7 +705,7 @@ func cachePinState(root, job, run string) string {
 	}
 	var s status
 	if _, err = readJobStatus(dir, &s); err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return ""
 		}
 		return "state_unavailable"
@@ -582,44 +745,48 @@ type cacheScanStamp struct {
 }
 
 // Bytes are logical sizes of registered entries at sizing time, before eviction.
-// Maintenance examines pins only while trying to reclaim space. A run pin
-// protects all package caches and, when set, one Cargo target.
+// A run pin protects the shared package stores and the build caches it uses.
 type cacheMeasurement struct {
-	AsOf                time.Time               `json:"as_of"`
-	CategoryBytes       map[string]uint64       `json:"category_bytes"`
-	Objects             *cacheObjectMeasurement `json:"objects,omitempty"`
-	CheckedPins         bool                    `json:"checked_pins"`
-	PinnedEntries       []pinnedCacheEntry      `json:"pinned_entries,omitempty"`
-	RunPins             []cacheRunPin           `json:"run_pins,omitempty"`
-	ReleasedPins        []cacheRunPin           `json:"released_terminal_run_pins,omitempty"`
-	ExpiredPins         int                     `json:"expired_run_pins,omitempty"`
-	OmittedEntries      int                     `json:"omitted_pinned_entries,omitempty"`
-	OmittedRuns         int                     `json:"omitted_run_pins,omitempty"`
-	OmittedReleasedPins int                     `json:"omitted_released_terminal_run_pins,omitempty"`
-	expiredPinFiles     []string
+	AsOf                   time.Time               `json:"as_of"`
+	CategoryBytes          map[string]uint64       `json:"category_bytes"`
+	AllocatedCategoryBytes map[string]uint64       `json:"allocated_category_bytes,omitempty"`
+	Objects                *cacheObjectMeasurement `json:"objects,omitempty"`
+	CheckedPins            bool                    `json:"checked_pins"`
+	PinnedEntries          []pinnedCacheEntry      `json:"pinned_entries,omitempty"`
+	RunPins                []cacheRunPin           `json:"run_pins,omitempty"`
+	ReleasedPins           []cacheRunPin           `json:"released_terminal_run_pins,omitempty"`
+	ExpiredPins            int                     `json:"expired_run_pins,omitempty"`
+	OmittedEntries         int                     `json:"omitted_pinned_entries,omitempty"`
+	OmittedRuns            int                     `json:"omitted_run_pins,omitempty"`
+	OmittedReleasedPins    int                     `json:"omitted_released_terminal_run_pins,omitempty"`
+	expiredPinFiles        []string
 }
 
 type cacheObjectMeasurement struct {
 	// These are logical file bytes with hard links counted once. Reclaimable
 	// bytes require every link to be in an eligible cache entry. Reclaimed
 	// bytes estimate the benefit using the link count observed during sizing.
-	UniqueBytes      uint64 `json:"unique_bytes"`
-	ProtectedBytes   uint64 `json:"protected_bytes"`
-	ReclaimableBytes uint64 `json:"reclaimable_bytes"`
-	ReclaimedBytes   uint64 `json:"reclaimed_bytes"`
+	UniqueBytes      uint64  `json:"unique_bytes"`
+	ProtectedBytes   uint64  `json:"protected_bytes"`
+	ReclaimableBytes uint64  `json:"reclaimable_bytes"`
+	ReclaimedBytes   uint64  `json:"reclaimed_bytes"`
+	AllocatedBytes   *uint64 `json:"allocated_bytes,omitempty"`
 }
 
 type pinnedCacheEntry struct {
-	Path   string `json:"path"`
-	Bytes  uint64 `json:"bytes"`
-	Source string `json:"source"`
+	LastUsed time.Time `json:"last_used,omitzero"`
+	Path     string    `json:"path"`
+	Bytes    uint64    `json:"bytes"`
+	Source   string    `json:"source"`
 }
 
 type cacheRunPin struct {
-	Run    string `json:"run_id"`
-	Job    string `json:"job,omitempty"`
-	Target string `json:"target,omitempty"`
-	Reason string `json:"reason"`
+	Run           string `json:"run_id"`
+	Job           string `json:"job,omitempty"`
+	Target        string `json:"target,omitempty"`
+	GoBuild       string `json:"go_build_partition,omitempty"`
+	Reason        string `json:"reason"`
+	LegacyGoBuild bool   `json:"legacy_go_build,omitempty"`
 }
 
 // The stamp is also read on the admission path. Keep the largest pinned
@@ -660,6 +827,9 @@ func (m *cacheMeasurement) finish(at time.Time) uint64 {
 func cacheCategory(path string) string {
 	if rest, ok := strings.CutPrefix(path, "packages/"); ok {
 		tool, _, _ := strings.Cut(rest, "/")
+		if tool == filepath.Base(goBuildPartitions) {
+			return legacyGoBuild
+		}
 		return "packages/" + tool
 	}
 	return "cargo-target"
@@ -765,13 +935,16 @@ func scanCaches(ctx context.Context, root, stampPath string, limit uint64, after
 }
 
 type cacheCandidate struct {
-	lastUsed      time.Time
-	path          string
-	lease         string
-	identity      string
-	bytes         uint64
-	unsharedBytes uint64
-	shared        map[cacheFileID]cacheFileLinks
+	lastUsed          time.Time
+	path              string
+	lease             string
+	identity          string
+	bytes             uint64
+	unsharedBytes     uint64
+	allocated         uint64
+	unsharedAllocated uint64
+	shared            map[cacheFileID]cacheFileLinks
+	allocationUnknown bool
 }
 
 type cacheFileID struct {
@@ -779,10 +952,17 @@ type cacheFileID struct {
 	index  uint64
 }
 
+type cacheFileInfo struct {
+	id               cacheFileID
+	links, allocated uint64
+	allocationKnown  bool
+}
+
 type cacheFileLinks struct {
-	bytes uint64
-	links uint64 // Link count on the filesystem.
-	seen  uint64 // Links counted within the scanned cache trees.
+	bytes     uint64
+	allocated uint64
+	links     uint64 // Link count on the filesystem.
+	seen      uint64 // Links counted within the scanned cache trees.
 }
 
 func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
@@ -857,6 +1037,26 @@ func cacheCandidates(cache *os.Root, root string) ([]cacheCandidate, error) {
 		}
 	}
 	lease := filepath.Join(packageCachePath(root), ".lease")
+	if err = add(legacyGoBuild, lease); err != nil {
+		return nil, err
+	}
+	if info, statErr := cache.Lstat(goBuildPartitions); statErr == nil && cacheDirectory(info) {
+		partitions, readErr := fs.ReadDir(cache.FS(), goBuildPartitions)
+		if readErr != nil {
+			return nil, readErr
+		}
+		for _, partition := range partitions {
+			path, pathErr := jobPath(goBuildPartitions, partition.Name())
+			if !partition.IsDir() || pathErr != nil {
+				continue
+			}
+			if err = add(path, goBuildLease(root, partition.Name())); err != nil {
+				return nil, err
+			}
+		}
+	} else if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return nil, statErr
+	}
 	for _, pkg := range packageCaches {
 		if pkg.dir != "cargo" {
 			if err = add(filepath.Join("packages", pkg.dir), lease); err != nil {
@@ -909,8 +1109,9 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 		return diskStatus{}, err
 	}
 	var incomplete bool
-	measurement := &cacheMeasurement{CategoryBytes: make(map[string]uint64)}
-	var total uint64
+	measurement := &cacheMeasurement{CategoryBytes: make(map[string]uint64), AllocatedCategoryBytes: make(map[string]uint64)}
+	var total, allocated uint64
+	var allocationUnknown bool
 	shared := make(map[cacheFileID]cacheFileLinks)
 	for i := range candidates {
 		row := &candidates[i]
@@ -924,13 +1125,18 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 			return diskStatus{}, sizeErr
 		}
 		total += row.unsharedBytes
-		measurement.CategoryBytes[cacheCategory(row.path)] += row.bytes
+		allocated += row.unsharedAllocated
+		allocationUnknown = allocationUnknown || row.allocationUnknown
+		category := cacheCategory(row.path)
+		measurement.CategoryBytes[category] += row.bytes
+		measurement.AllocatedCategoryBytes[category] += row.allocated
 		for id, object := range row.shared {
 			all := shared[id]
 			if all.seen > 0 && (all.bytes != object.bytes || all.links != object.links) {
 				incomplete = true
 			}
 			all.bytes, all.links = max(all.bytes, object.bytes), max(all.links, object.links)
+			all.allocated = max(all.allocated, object.allocated)
 			all.seen += object.seen
 			shared[id] = all
 		}
@@ -940,14 +1146,20 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 			incomplete = true
 		}
 		total += object.bytes
+		allocated += object.allocated
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].lastUsed.Before(candidates[j].lastUsed)
 	})
 	objects := cacheObjectMeasurement{UniqueBytes: total}
+	if allocationUnknown {
+		measurement.AllocatedCategoryBytes = nil
+	} else {
+		objects.AllocatedBytes = &allocated
+	}
 	measurement.Objects = &objects
 	disk := probe()
-	targetsPinned, err := scanCachePins(ctx, root, measurement)
+	pins, err := scanCachePins(ctx, root, measurement)
 	if err != nil {
 		return disk, err
 	}
@@ -967,7 +1179,7 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 		if row.lease == "" || row.bytes == 0 && !disk.belowMinimum() {
 			continue
 		}
-		source, err := cacheProtection(*row, targetsPinned, len(measurement.RunPins) > 0)
+		source, err := cacheProtection(*row, pins)
 		if err != nil {
 			return disk, err
 		}
@@ -976,7 +1188,9 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 			continue
 		}
 		if source != "" {
-			measurement.PinnedEntries = append(measurement.PinnedEntries, pinnedCacheEntry{row.path, row.bytes, source})
+			measurement.PinnedEntries = append(measurement.PinnedEntries, pinnedCacheEntry{
+				Path: row.path, Bytes: row.bytes, Source: source, LastUsed: row.lastUsed,
+			})
 			objects.ProtectedBytes += row.unsharedBytes
 			for id := range row.shared {
 				protected[id] = true
@@ -1048,14 +1262,45 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 			disk = probe()
 		}
 	}
+	if total > limit || disk.belowMinimum() {
+		if rotateErr := rotateGoBuildCache(root, candidates, limit, disk.belowMinimum()); rotateErr != nil {
+			return disk, rotateErr
+		}
+	}
 	disk.cacheMeasurement = measurement
 	disk.cacheScanIncomplete = incomplete
 	return disk, nil
 }
 
-func cacheProtection(row cacheCandidate, targets map[string]bool, packagesPinned bool) (string, error) {
-	target, cargo := strings.CutPrefix(row.path, "cargo-target/")
-	if cargo && targets[target] || !cargo && packagesPinned {
+func rotateGoBuildCache(root string, candidates []cacheCandidate, limit uint64, diskPressure bool) error {
+	current, err := goBuildPartition(root)
+	if err != nil || current == "" {
+		return err
+	}
+	path := goBuildPartitions + "/" + current
+	for _, row := range candidates {
+		if row.path == path && row.bytes > 0 && (diskPressure || row.bytes >= limit/2) {
+			// Future jobs share a fresh partition. A live or resumable job
+			// keeps the partition already bound to its run.
+			_, err = newGoBuildPartition(root)
+			return err
+		}
+	}
+	return nil
+}
+
+func cacheProtection(row cacheCandidate, pins cachePinsInUse) (string, error) {
+	var pinned bool
+	if row.path == legacyGoBuild {
+		pinned = pins.allGoBuild || pins.legacyGoBuild
+	} else if name, ok := strings.CutPrefix(row.path, goBuildPartitions+"/"); ok {
+		pinned = pins.allGoBuild || pins.goBuild[name]
+	} else if target, ok := strings.CutPrefix(row.path, "cargo-target/"); ok {
+		pinned = pins.targets[target]
+	} else {
+		pinned = pins.packages
+	}
+	if pinned {
 		return "run_pin", nil
 	}
 	lease, err := lockPath(row.lease, 0)
@@ -1142,7 +1387,7 @@ func sizeCacheTree(ctx context.Context, cache *os.Root, row *cacheCandidate, mou
 		}
 		if info.Mode().IsRegular() {
 			size := uint64(info.Size())
-			id, links, err := cacheFileLinkCount(cache, path, info)
+			file, err := cacheFileMetadata(cache, path, info)
 			if errors.Is(err, fs.ErrNotExist) {
 				return skipMissing(d)
 			}
@@ -1153,24 +1398,27 @@ func sizeCacheTree(ctx context.Context, cache *os.Root, row *cacheCandidate, mou
 				row.lease = ""
 				return nil
 			}
-			if links > 1 {
+			row.allocationUnknown = row.allocationUnknown || !file.allocationKnown
+			if file.links > 1 {
 				if row.shared == nil {
 					row.shared = make(map[cacheFileID]cacheFileLinks)
 				}
-				object := row.shared[id]
-				if object.seen > 0 && (object.bytes != size || object.links != links) {
+				object := row.shared[file.id]
+				if object.seen > 0 && (object.bytes != size || object.links != file.links) {
 					incomplete = true
 				}
 				if object.seen == 0 {
-					object.bytes, object.links = size, links
+					object.bytes, object.links, object.allocated = size, file.links, file.allocated
 				}
 				object.seen++
-				row.shared[id] = object
+				row.shared[file.id] = object
 				size = object.bytes
 			} else {
 				row.unsharedBytes += size
+				row.unsharedAllocated += file.allocated
 			}
 			row.bytes += size
+			row.allocated += file.allocated
 			if accessed := cacheAccessTime(info); accessed.After(row.lastUsed) {
 				row.lastUsed = accessed
 			}

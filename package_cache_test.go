@@ -37,7 +37,6 @@ func TestPackageCachesAcrossJobs(t *testing.T) {
 		"YARN_CACHE_FOLDER":    filepath.Join(root, "yarn"),
 		"PIP_CACHE_DIR":        filepath.Join(root, "pip"),
 		"CARGO_HOME":           filepath.Join(root, "cargo"),
-		"GOCACHE":              filepath.Join(root, "go-build"),
 		"GOMODCACHE":           filepath.Join(root, "go-mod"),
 		"GOPATH":               filepath.Join(root, "go-path"),
 		"STATICCHECK_CACHE":    filepath.Join(root, "staticcheck"),
@@ -50,6 +49,13 @@ func TestPackageCachesAcrossJobs(t *testing.T) {
 		var record packageCacheRecord
 		if err := readJSON(recordPath, &record); err != nil {
 			t.Fatal(err)
+		}
+		if i == 0 {
+			name, err := goBuildPartition(h.root)
+			if err != nil || name == "" {
+				t.Fatalf("Go build partition = %q (%v)", name, err)
+			}
+			want["GOCACHE"] = filepath.Join(h.root, "cache", goBuildPartitions, name)
 		}
 		tmp := filepath.Join(h.root, filepath.FromSlash(id), "tmp")
 		if record.Env["TMPDIR"] != tmp || !slices.Contains(record.WritableRoots, tmp) {

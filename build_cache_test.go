@@ -123,7 +123,7 @@ func TestCargoTargetExplicitEnvironment(t *testing.T) {
 			if !slices.Contains(cmd.Environ(), cargoTargetEnv+"="+value) {
 				t.Fatalf("payload environment lost %s=%q", cargoTargetEnv, value)
 			}
-			if r.targetLease != nil || len(r.c.cacheUse.leases) != 1 || slices.Contains(r.c.Roots, custom) {
+			if r.c.cacheUse.pin.Target != "" || len(r.c.cacheUse.leases) != 2 || slices.Contains(r.c.Roots, custom) {
 				t.Fatal("explicit target was managed as a cx cache")
 			}
 			if _, err := os.Stat(filepath.Join(cargoCachePath(root), "p")); !os.IsNotExist(err) {
@@ -665,7 +665,7 @@ func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 	}
 	if err = readJSON(cacheScanPath(root), &stamp); err != nil || stamp.Status != "complete" ||
 		stamp.Measurement == nil || !slices.Contains(stamp.Measurement.ReleasedPins, cacheRunPin{
-		Run: "closed-run", Job: "p/closed", Target: "p/idle", Reason: "terminal",
+		Run: "closed-run", Job: "p/closed", Target: "p/idle", Reason: "terminal", LegacyGoBuild: true,
 	}) {
 		t.Fatalf("healthy scan did not retain evidence of the terminal pin release: %+v, %v", stamp.Measurement, err)
 	}
@@ -777,10 +777,17 @@ func TestHostCacheScanReport(t *testing.T) {
 	m := stamp.Measurement
 	if stamp.Status != "complete" || stamp.PinnedBytes != 48 || m == nil || !m.AsOf.Equal(clock.Now()) ||
 		m.CategoryBytes["cargo-target"] != 36 || m.CategoryBytes["packages/go-mod"] != 12 || !m.CheckedPins ||
-		len(m.RunPins) != 1 || m.RunPins[0] != (cacheRunPin{Run: "first-run", Job: "p/first", Target: "p/shared", Reason: "runner"}) ||
-		len(m.PinnedEntries) != 3 || !slices.Contains(m.PinnedEntries, pinnedCacheEntry{"cargo-target/p/other", 26, "held_lease"}) ||
-		!slices.Contains(m.PinnedEntries, pinnedCacheEntry{"cargo-target/p/shared", 10, "run_pin"}) ||
-		!slices.Contains(m.PinnedEntries, pinnedCacheEntry{"packages/go-mod", 12, "run_pin"}) {
+		len(m.RunPins) != 1 || m.RunPins[0] != (cacheRunPin{Run: "first-run", Job: "p/first", Target: "p/shared", GoBuild: r.c.cacheUse.goBuild.Partition, Reason: "runner"}) ||
+		len(m.PinnedEntries) != 3 ||
+		!slices.ContainsFunc(m.PinnedEntries, func(entry pinnedCacheEntry) bool {
+			return entry.Path == "cargo-target/p/other" && entry.Bytes == 26 && entry.Source == "held_lease" && !entry.LastUsed.IsZero()
+		}) ||
+		!slices.ContainsFunc(m.PinnedEntries, func(entry pinnedCacheEntry) bool {
+			return entry.Path == "cargo-target/p/shared" && entry.Bytes == 10 && entry.Source == "run_pin"
+		}) ||
+		!slices.ContainsFunc(m.PinnedEntries, func(entry pinnedCacheEntry) bool {
+			return entry.Path == "packages/go-mod" && entry.Bytes == 12 && entry.Source == "run_pin"
+		}) {
 		t.Fatalf("unexpected scan attribution: %+v, %+v", stamp, m)
 	}
 	clock.Advance(diskRecoveryInterval)
@@ -877,7 +884,15 @@ func TestCacheScanDeduplicatesObjectsAndProtectsCurrentRunPins(t *testing.T) {
 	}
 	want := cacheObjectMeasurement{UniqueBytes: 72, ProtectedBytes: 44, ReclaimableBytes: 12, ReclaimedBytes: 12}
 	m := stamp.Measurement
-	if stamp.Status != "complete" || stamp.PinnedBytes != 44 || m == nil || m.Objects == nil || *m.Objects != want {
+	if stamp.Status != "complete" || stamp.PinnedBytes != 44 || m == nil || m.Objects == nil {
+		t.Fatalf("shared cache measurement: %+v, %+v", stamp, m)
+	}
+	got := *m.Objects
+	if got.AllocatedBytes != nil && *got.AllocatedBytes > m.AllocatedCategoryBytes["cargo-target"] {
+		t.Fatalf("allocated hard links were not deduplicated: objects %+v, categories %+v", got, m.AllocatedCategoryBytes)
+	}
+	got.AllocatedBytes = nil
+	if got != want {
 		t.Fatalf("shared cache measurement: %+v, %+v", stamp, m)
 	}
 	if len(m.RunPins) != 2 || m.RunPins[0].Reason != "runner" || m.RunPins[1].Reason != "resumable" ||
@@ -897,5 +912,107 @@ func TestCacheScanDeduplicatesObjectsAndProtectsCurrentRunPins(t *testing.T) {
 	_, diag := cliStreams(t, 0, nil, f.cx, "ls", "--all", "--brief")
 	if !strings.Contains(diag, "44 protected bytes, 12 reclaimable bytes before maintenance, 2 released terminal run pins") {
 		t.Fatalf("batch cache warning: %s", diag)
+	}
+}
+
+func TestGoBuildPartitionRotationKeepsLiveCache(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	guard, err := lockCaches(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBestEffort(guard)
+	if err = prepareCacheEntry(root, legacyGoBuild); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(root, "cache", legacyGoBuild, "object")
+	if err = os.WriteFile(legacy, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pid, start := os.Getpid(), processStart(os.Getpid())
+	oldPin := filepath.Join(cachePins(root), "pre-upgrade")
+	if err = writeJSON(oldPin, cachePin{PID: pid, Started: start}); err != nil {
+		t.Fatal(err)
+	}
+	oldLease, err := shareCache(filepath.Join(packageCachePath(root), ".lease"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeBestEffort(oldLease) })
+	startJob := func(id string, size int) (*runner, string) {
+		t.Helper()
+		r := &runner{ctx: ctx, root: root, s: status{Project: "p", Job: id, PID: pid, RunnerStart: start},
+			c: config{Dir: t.TempDir(), RunID: id, Env: map[string]string{cargoTargetEnv: t.TempDir()}}}
+		if prepareErr := r.prepareCaches(); prepareErr != nil {
+			t.Fatal(prepareErr)
+		}
+		t.Cleanup(func() {
+			if r.c.cacheUse != nil {
+				r.releaseCaches()
+			}
+		})
+		dir := filepath.Join(root, "cache", goBuildPartitions, r.c.cacheUse.goBuild.Partition)
+		path := filepath.Join(dir, "object")
+		if writeErr := os.WriteFile(path, make([]byte, size), 0600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		return r, path
+	}
+	probe := func() diskStatus { return diskStatus{free: 100, minimum: 10} }
+	maintain := func() *cacheObjectMeasurement {
+		t.Helper()
+		disk, scanErr := trimCaches(ctx, root, 20, probe)
+		if scanErr != nil || disk.cacheMeasurement == nil || disk.cacheMeasurement.Objects == nil {
+			t.Fatalf("cache scan = %+v (%v)", disk, scanErr)
+		}
+		return disk.cacheMeasurement.Objects
+	}
+	first, firstFile := startJob("first", 24)
+	if m := maintain(); m.ProtectedBytes != 56 || m.ReclaimedBytes != 0 {
+		t.Fatalf("pressure revoked a live partition: %+v", m)
+	}
+	second, secondFile := startJob("second", 8)
+	if second.c.cacheUse.goBuild.Partition == first.c.cacheUse.goBuild.Partition {
+		t.Fatal("new job joined the oversized live partition")
+	}
+	// A rollback using the same run ID rewrites the old process pin without
+	// the new fields. The original partition must still be protected.
+	if err = writeJSON(first.c.cacheUse.path, cachePin{PID: pid, Started: start}); err != nil {
+		t.Fatal(err)
+	}
+	if m := maintain(); m.ProtectedBytes != 64 || m.ReclaimedBytes != 0 {
+		t.Fatalf("old runner rewrite lost the original partition: %+v", m)
+	}
+	first.releaseCaches()
+	first.c.cacheUse = nil
+	if m := maintain(); m.ProtectedBytes != 40 || m.ReclaimedBytes != 24 {
+		t.Fatalf("old background pin affected the cold new partition: %+v", m)
+	}
+	if _, err = os.Stat(firstFile); !os.IsNotExist(err) {
+		t.Fatalf("unused first partition left behind: %v", err)
+	}
+	// Keep using the original package lease across binary versions. It
+	// protects the legacy directory until the last inheritor exits.
+	closeBestEffort(oldLease)
+	if err = os.Remove(oldPin); err != nil {
+		t.Fatal(err)
+	}
+	if m := maintain(); m.ProtectedBytes != 40 || m.ReclaimedBytes != 0 {
+		t.Fatalf("the original package lease stopped protecting the legacy tree: %+v", m)
+	}
+	if _, err = os.Stat(secondFile); err != nil {
+		t.Fatalf("live successor cache damaged: %v", err)
+	}
+	second.releaseCaches()
+	second.c.cacheUse = nil
+	if m := maintain(); m.ProtectedBytes != 0 || m.ReclaimedBytes != 32 {
+		t.Fatalf("legacy cache did not retire once the package lease was released: %+v", m)
+	}
+	if _, err = os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("released legacy cache left behind: %v", err)
+	}
+	if _, err = os.Stat(secondFile); err != nil {
+		t.Fatalf("maintenance did not keep the warm successor: %v", err)
 	}
 }

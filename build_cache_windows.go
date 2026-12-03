@@ -21,15 +21,15 @@ func cacheMountID(f *os.File) (uint64, error) {
 	return uint64(info.VolumeSerialNumber), err
 }
 
-func cacheFileLinkCount(root *os.Root, path string, _ os.FileInfo) (cacheFileID, uint64, error) {
+func cacheFileMetadata(root *os.Root, path string, _ os.FileInfo) (cacheFileInfo, error) {
 	parent, err := root.Open(filepath.Dir(path))
 	if err != nil {
-		return cacheFileID{}, 0, err
+		return cacheFileInfo{}, err
 	}
 	defer closeBestEffort(parent)
 	name, err := windows.NewNTUnicodeString(filepath.Base(path))
 	if err != nil {
-		return cacheFileID{}, 0, err
+		return cacheFileInfo{}, err
 	}
 	// Anchor the metadata open inside the cache and leave the final reparse
 	// point unresolved if a build replaced the file while it was being sized.
@@ -44,18 +44,61 @@ func cacheFileLinkCount(root *os.Root, path string, _ os.FileInfo) (cacheFileID,
 		if status, ok := errors.AsType[windows.NTStatus](err); ok {
 			err = status.Errno()
 		}
-		return cacheFileID{}, 0, err
+		return cacheFileInfo{}, err
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
 	var info windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(handle, &info); err != nil {
-		return cacheFileID{}, 0, err
+		return cacheFileInfo{}, err
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return cacheFileID{}, 0, errUnsafeCacheTree
+		return cacheFileInfo{}, errUnsafeCacheTree
 	}
-	id := cacheFileID{uint64(info.VolumeSerialNumber), uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)}
-	return id, uint64(info.NumberOfLinks), nil
+	metadata := cacheFileInfo{
+		id:    cacheFileID{uint64(info.VolumeSerialNumber), uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)},
+		links: uint64(info.NumberOfLinks),
+	}
+	metadata.allocated, metadata.allocationKnown = cacheFileAllocation(handle, info.FileAttributes)
+	return metadata, nil
+}
+
+func cacheFileAllocation(handle windows.Handle, attrs uint32) (uint64, bool) {
+	var allocated int64
+	if attrs&(windows.FILE_ATTRIBUTE_SPARSE_FILE|windows.FILE_ATTRIBUTE_COMPRESSED) != 0 {
+		// FILE_COMPRESSION_INFO reports storage actually allocated for streams
+		// with holes or compression. FILE_STANDARD_INFO can include reservations.
+		var info struct {
+			CompressedFileSize   int64
+			CompressionFormat    uint16
+			CompressionUnitShift uint8
+			ChunkShift           uint8
+			ClusterShift         uint8
+			Reserved             [3]byte
+		}
+		if err := windows.GetFileInformationByHandleEx(handle, windows.FileCompressionInfo,
+			(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+			return 0, false
+		}
+		allocated = info.CompressedFileSize
+	} else {
+		var info struct {
+			AllocationSize int64
+			EndOfFile      int64
+			NumberOfLinks  uint32
+			DeletePending  uint8
+			Directory      uint8
+			_              [2]byte
+		}
+		if err := windows.GetFileInformationByHandleEx(handle, windows.FileStandardInfo,
+			(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+			return 0, false
+		}
+		allocated = info.AllocationSize
+	}
+	if allocated < 0 {
+		return 0, false
+	}
+	return uint64(allocated), true
 }
 
 func cacheProcessGroup(*exec.Cmd) int { return 0 }

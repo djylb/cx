@@ -429,20 +429,19 @@ type runner struct {
 	// limitedAt is when this runner's last turn failed on a usage limit (zero otherwise).
 	limitedAt time.Time
 
-	ctx                       context.Context
-	clock                     timeshim.Clock
-	turns                     turnProcess
-	budget                    *runtimeBudget
-	slot                      *os.File
-	targetLease, packageLease *os.File
-	events, log               *os.File
-	stateLog                  *stateWriter
-	inbox                     *inboxState
-	srv                       *server
-	turnFailure               *pendingTurnFailure
-	compaction                *pendingCompaction
-	cmdOpen                   map[string]time.Time // command items in progress
-	follow                    *followAdmission
+	ctx         context.Context
+	clock       timeshim.Clock
+	turns       turnProcess
+	budget      *runtimeBudget
+	slot        *os.File
+	events, log *os.File
+	stateLog    *stateWriter
+	inbox       *inboxState
+	srv         *server
+	turnFailure *pendingTurnFailure
+	compaction  *pendingCompaction
+	cmdOpen     map[string]time.Time // command items in progress
+	follow      *followAdmission
 
 	root, dir            string
 	lastText             string

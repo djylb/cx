@@ -3,6 +3,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -11,9 +12,19 @@ import (
 
 func cacheDirectory(info os.FileInfo) bool { return info.IsDir() }
 
-func cacheFileLinkCount(_ *os.Root, _ string, info os.FileInfo) (cacheFileID, uint64, error) {
+func cacheFileMetadata(_ *os.Root, _ string, info os.FileInfo) (cacheFileInfo, error) {
 	stat := info.Sys().(*syscall.Stat_t)
-	return cacheFileID{uint64(stat.Dev), stat.Ino}, uint64(stat.Nlink), nil
+	metadata := cacheFileInfo{
+		id:    cacheFileID{uint64(stat.Dev), stat.Ino},
+		links: uint64(stat.Nlink),
+	}
+	// st_blocks uses 512-byte units on both Darwin and Linux.
+	const blockBytes = 512
+	if stat.Blocks >= 0 && uint64(stat.Blocks) <= math.MaxUint64/blockBytes {
+		metadata.allocated = uint64(stat.Blocks) * blockBytes
+		metadata.allocationKnown = true
+	}
+	return metadata, nil
 }
 
 func cacheProcessGroup(cmd *exec.Cmd) int { return cmd.Process.Pid }

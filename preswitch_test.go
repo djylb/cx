@@ -158,7 +158,11 @@ func TestPreswitchCacheAndDiskAdmission(t *testing.T) {
 		t.Fatalf("completed queue reason = %q, %v", done.QueueReason, err)
 	}
 	target := filepath.Join(cargoCachePath(root), "p", repo)
-	want := target + "\n" + filepath.Join(packageCachePath(root), "go-build") + "\n"
+	partition, err := goBuildPartition(root)
+	if err != nil || partition == "" {
+		t.Fatalf("Go build partition = %q (%v)", partition, err)
+	}
+	want := target + "\n" + filepath.Join(root, "cache", goBuildPartitions, partition) + "\n"
 	if string(out) != want {
 		t.Fatalf("build env = %q, want %q", out, want)
 	}
