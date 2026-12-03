@@ -47,7 +47,7 @@ func (o *options) flags(fs *flag.FlagSet, op string) {
 		fs.Func("image", "attach an image file (repeatable)", func(v string) error { o.images = append(o.images, v); return nil })
 	}
 	if op == "reply" || op == "say" {
-		fs.Uint64Var(&o.generation, "generation", 0, "expected connection generation")
+		fs.Uint64Var(&o.generation, "generation", 0, "expected request generation")
 	}
 }
 func rawArg(v string) (json.RawMessage, error) {

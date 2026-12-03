@@ -463,15 +463,15 @@ func say(ctx context.Context, dir, host, id string, opts options, args []string,
 			if !errors.Is(dispatchErr, errNoPendingRequest) || opts.request == "" {
 				return dispatchErr
 			}
-			inReplyTo, err = nonblockingAsk(dir, identity.run, opts.request)
+			inReplyTo, err = nonblockingAsk(dir, identity.run, opts.request, opts.generation)
 			if err != nil {
 				return err
 			}
 			if inReplyTo == "" {
 				return dispatchErr
 			}
-			if opts.answers != "" || opts.generation != 0 || opts.input != "" || len(opts.images) != 0 {
-				return errors.New("a non-blocking ask takes text or @file")
+			if opts.answers != "" || opts.input != "" || len(opts.images) != 0 {
+				return errors.New("reply to a non-blocking ask with text or @file. Remove --answers, --input-json, and --image")
 			}
 		}
 	}

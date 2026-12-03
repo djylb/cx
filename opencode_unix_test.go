@@ -196,6 +196,30 @@ func TestOpencodeReadsParentMessagesDuringTurn(t *testing.T) {
 	for range 2 {
 		cliOutput(t, 0, nil, f.cx, "say", job, "--request", "ask-1", "--op-id", "answer", "blue")
 	}
+	if asked, err := tool("ask", `{"question":"send a file"}`); err != nil || !strings.Contains(decode(asked), `"request_id":"ask-2"`) {
+		t.Fatalf("ask: %s %v", asked, err)
+	}
+	var ask agentMail
+	out := cliOutput(t, 0, nil, f.cx, "outbox", job, "--since", "1")
+	if err := json.Unmarshal(out, &ask); err != nil || ask.Request != "ask-2" || ask.Generation == 0 {
+		t.Fatalf("outbox ask %s: %v", out, err)
+	}
+	path := filepath.Join(f.home, "handoff.txt")
+	const fileText = "turn handoff\nsecond line\n"
+	snapWriteTest(t, path, fileText)
+	expected := strconv.FormatUint(ask.Generation, 10)
+	other := strconv.FormatUint(ask.Generation+1, 10)
+	_, mismatch := cliStreams(t, 1, nil, f.cx, "say", job, "--request", ask.Request, "--generation", other, "@"+path)
+	if !strings.Contains(mismatch, "--generation "+other+" does not match outbox generation "+expected) {
+		t.Fatalf("generation mismatch diagnostic: %s", mismatch)
+	}
+	_, unsupported := cliStreams(t, 1, nil, f.cx, "say", job, "--request", ask.Request, "--answers", "{}", "@"+path)
+	if !strings.Contains(unsupported, "Remove --answers") {
+		t.Fatalf("unsupported reply options diagnostic: %s", unsupported)
+	}
+	for range 2 {
+		cliOutput(t, 0, nil, f.cx, "say", job, "--request", ask.Request, "--generation", expected, "--op-id", "file-answer", "@"+path)
+	}
 	_, diagnostic := cliStreams(t, 1, nil, f.cx, "say", job, "--request", "ask-999", "unknown")
 	if !strings.Contains(diagnostic, "no matching pending request") {
 		t.Fatal(diagnostic)
@@ -228,12 +252,15 @@ func TestOpencodeReadsParentMessagesDuringTurn(t *testing.T) {
 			delivered = result
 		}
 	}
-	var answer inboxMessage
-	if err := json.Unmarshal(delivered["answer"], &answer); err != nil || len(delivered) != 2 ||
+	var answer, fileAnswer inboxMessage
+	if err := json.Unmarshal(delivered["answer"], &answer); err != nil || len(delivered) != 3 ||
 		string(delivered[plain]) != `"hello"` || answer.Text != "blue" || answer.InReplyTo != "ask-1" {
 		t.Fatalf("inbox messages %v, reply %+v: %v", delivered, answer, err)
 	}
-	for _, name := range []string{plain, "answer"} {
+	if err := json.Unmarshal(delivered["file-answer"], &fileAnswer); err != nil || fileAnswer.Text != fileText || fileAnswer.InReplyTo != ask.Request {
+		t.Fatalf("file reply %+v: %v", fileAnswer, err)
+	}
+	for _, name := range []string{plain, "answer", "file-answer"} {
 		h.awaitRecord(id, func(row stateRecord) bool {
 			var ack inboxAck
 			return row.Kind == "inbox_ack" && json.Unmarshal(row.Value, &ack) == nil && ack.ID == name && ack.Result == agentReadResult

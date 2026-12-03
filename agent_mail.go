@@ -124,7 +124,7 @@ func readMailTail(tail *stateTail, since uint64, visit func(agentMail) error) er
 	return nil
 }
 
-func nonblockingAsk(dir, run, request string) (string, error) {
+func nonblockingAsk(dir, run, request string, generation uint64) (string, error) {
 	if strings.HasPrefix(request, `"`) {
 		var decoded string
 		if json.Unmarshal([]byte(request), &decoded) != nil {
@@ -143,6 +143,9 @@ func nonblockingAsk(dir, run, request string) (string, error) {
 	var matched string
 	err = readMail(dir, seq-1, func(m agentMail) error {
 		if m.Seq == seq && m.Type == "ask" && m.RunID == run && !m.Blocking && m.Request == request {
+			if generation != 0 && generation != m.Generation {
+				return fmt.Errorf("--generation %d does not match outbox generation %d for request %s", generation, m.Generation, m.Request)
+			}
 			matched = m.Request
 		}
 		return nil
