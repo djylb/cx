@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	waitPollInterval    = 30 * time.Second
-	waitTransportGrace  = 15 * time.Second
-	waitReconnectWindow = 6 * time.Second
+	waitPollInterval      = 30 * time.Second
+	waitTransportGrace    = 15 * time.Second
+	waitMinTransportGrace = 6 * time.Second
+	waitReconnectWindow   = 6 * time.Second
 )
 
 type waitDelivery struct {
@@ -48,7 +49,10 @@ func waitJobRPC(ctx context.Context, h endpoint, req waitPollRequest) (reply, er
 		remaining := deadline.Sub(timeshim.Or(contextClock(ctx)).Now())
 		if remaining > 2*waitReconnectWindow {
 			budget = min(budget, remaining-waitReconnectWindow)
-			req.Limit = min(req.Limit, budget*2/3)
+			// Starting SSH and the node takes time even when the node poll is
+			// short. Keep that time inside the attempt's transport budget.
+			grace := max(waitMinTransportGrace, budget/3)
+			req.Limit = min(req.Limit, max(time.Second, budget-grace))
 		} else {
 			// Give a reconnect most of the final window, then check for a
 			// pending event using the same cursor.

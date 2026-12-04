@@ -523,6 +523,32 @@ func TestWaitRPCDeadlineAfterRelayHandshake(t *testing.T) {
 	}
 }
 
+func TestWaitJobRPCLeavesTransportTimeInShortPoll(t *testing.T) {
+	f := newControllerFixture(t)
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := "#!/bin/sh\nIFS= read -r request\nprintf '%s\\n' \"$request\"\n"
+	if err := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	clock := timeshim.NewFake(time.Now())
+	bounded, stop := timeshim.WithTimeout(clockContext(ctx, clock), clock, 14*time.Second)
+	defer stop()
+	r, err := waitJobRPC(bounded, endpoint{SSH: "fixture", CX: f.cx}, waitPollRequest{Limit: waitPollInterval})
+	if err != nil || r.code != 0 {
+		t.Fatalf("wait-poll failed: %v (exit %d)", err, r.code)
+	}
+	var frame invocation
+	if err = json.Unmarshal(r.data, &frame); err != nil || len(frame.Args) != 2 {
+		t.Fatalf("invalid wait-poll invocation %s: %v", r.data, err)
+	}
+	var req waitPollRequest
+	if err = json.Unmarshal([]byte(frame.Args[1]), &req); err != nil || req.Limit != 2*time.Second {
+		t.Fatalf("short node poll = %s, want 2s of the 8s attempt budget: %v", req.Limit, err)
+	}
+}
+
 func TestB1RawCursorAndFullJSON(t *testing.T) {
 	f := newControllerFixture(t)
 	payload := strings.Repeat("字", 400) + "$x"
