@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -730,6 +731,17 @@ func containingMember(members []string, path string) int {
 	return -1
 }
 
+func validateOwnedFile(path, engine, platform string) error {
+	osName, _, _ := strings.Cut(platform, "/")
+	if engine == "codex" && osName == "linux" {
+		// Codex's Bubblewrap policy builds protected metadata mounts under
+		// each writable root, including regular files.
+		return fmt.Errorf("single-file --own %q is unavailable with Codex on Linux. Use --own %q if the job may write that entire directory",
+			path, filepath.ToSlash(filepath.Dir(path)))
+	}
+	return nil
+}
+
 func (c *config) writableMemberRoots(root string) ([]string, error) {
 	members, rootsErr := snapshotMemberRoots(root, c.Dir)
 	if rootsErr != nil {
@@ -752,6 +764,15 @@ func (c *config) writableMemberRoots(root string) ([]string, error) {
 		physical, resolveErr := filepath.EvalSymlinks(target)
 		if resolveErr != nil || physical != target {
 			return nil, fmt.Errorf("--own %q must name an existing snapshot file or directory without symlinks", path)
+		}
+		info, statErr := os.Lstat(target)
+		if statErr != nil || !info.IsDir() && !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("--own %q must name an existing snapshot file or directory without symlinks", path)
+		}
+		if info.Mode().IsRegular() {
+			if err := validateOwnedFile(path, c.Engine, runtime.GOOS); err != nil {
+				return nil, err
+			}
 		}
 		roots = append(roots, target)
 	}

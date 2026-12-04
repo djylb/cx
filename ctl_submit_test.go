@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -20,7 +22,15 @@ func TestSnapshotOwnership(t *testing.T) {
 		t.Fatal(freezeErr)
 	}
 	paths := []string{"owned-dir", "owned file"}
-	if validateErr := validateSnapshotOwnership(ctx, sid, paths); validateErr != nil {
+	mac := endpoint{Platform: "darwin/arm64"}
+	if validateErr := validateSnapshotOwnership(ctx, sid, paths, "codex", mac); validateErr != nil {
+		t.Fatal(validateErr)
+	}
+	linux := endpoint{Platform: "linux/amd64"}
+	if validateErr := validateSnapshotOwnership(ctx, sid, paths[:1], "codex", linux); validateErr != nil {
+		t.Fatal(validateErr)
+	}
+	if validateErr := validateSnapshotOwnership(ctx, sid, paths, "claude", linux); validateErr != nil {
 		t.Fatal(validateErr)
 	}
 	invalid := []string{"../outside", src, "", "missing"}
@@ -28,7 +38,7 @@ func TestSnapshotOwnership(t *testing.T) {
 		invalid = append(invalid, "link", "link/keep")
 	}
 	for _, path := range invalid {
-		if validateErr := validateSnapshotOwnership(ctx, sid, []string{path}); validateErr == nil {
+		if validateErr := validateSnapshotOwnership(ctx, sid, []string{path}, "codex", mac); validateErr == nil {
 			t.Errorf("accepted --own %q", path)
 		}
 	}
@@ -47,13 +57,22 @@ func TestSnapshotOwnership(t *testing.T) {
 		t.Fatal(prepErr)
 	}
 	tmp := t.TempDir()
-	r := runner{root: root, c: config{Dir: prep.Source, Sandbox: "workspace-write", Own: paths, Roots: []string{tmp}}}
+	r := runner{root: root, c: config{Dir: prep.Source, Engine: "codex", Sandbox: "workspace-write", Own: paths, Roots: []string{tmp}}}
+	dir, file := filepath.Join(prep.Source, paths[0]), filepath.Join(prep.Source, paths[1])
+	filesystem := fields{":root": "read", canonicalPath(dir): "write", canonicalPath(tmp): "write"}
+	if runtime.GOOS == "linux" {
+		if params, paramsErr := r.codexThreadParams(); params != nil || paramsErr == nil ||
+			!strings.Contains(paramsErr.Error(), `single-file --own "owned file" is unavailable with Codex on Linux`) {
+			t.Fatalf("Linux runner accepted the file scope: %v (%v)", params, paramsErr)
+		}
+		r.c.Own = paths[:1]
+	} else {
+		filesystem[canonicalPath(file)] = "write"
+	}
 	params, paramsErr := r.codexThreadParams()
 	if paramsErr != nil {
 		t.Fatal(paramsErr)
 	}
-	dir, file := filepath.Join(prep.Source, paths[0]), filepath.Join(prep.Source, paths[1])
-	filesystem := fields{":root": "read", canonicalPath(dir): "write", canonicalPath(file): "write", canonicalPath(tmp): "write"}
 	profile := params["config"].(fields)["permissions."+ownedPermissions].(fields)
 	got := fields{}
 	if fs, ok := profile["filesystem"].(fields); ok {
@@ -67,7 +86,13 @@ func TestSnapshotOwnership(t *testing.T) {
 	if params["permissions"] != ownedPermissions || params["sandbox"] != nil || !reflect.DeepEqual(got, filesystem) {
 		t.Fatalf("unexpected Codex policy: %v", params)
 	}
-	args := r.c.claudeArgs("", "", dir, file)
+	claude := r.c
+	claude.Engine, claude.Own = "claude", paths
+	roots, rootsErr := claude.writableMemberRoots(root)
+	if rootsErr != nil {
+		t.Fatal(rootsErr)
+	}
+	args := claude.claudeArgs("", "", roots...)
 	var settings struct {
 		Sandbox struct {
 			Filesystem                                           struct{ AllowWrite []string }
@@ -77,9 +102,40 @@ func TestSnapshotOwnership(t *testing.T) {
 	if jsonErr := json.Unmarshal([]byte(flagValue(args, "--settings")), &settings); jsonErr != nil {
 		t.Fatal(jsonErr)
 	}
-	if flagValue(args, "--add-dir") != dir || !settings.Sandbox.Enabled || !settings.Sandbox.FailIfUnavailable ||
-		settings.Sandbox.AllowUnsandboxedCommands || !reflect.DeepEqual(settings.Sandbox.Filesystem.AllowWrite, []string{dir, file, tmp}) {
+	if flagValue(args, "--add-dir") != canonicalPath(dir) || !settings.Sandbox.Enabled || !settings.Sandbox.FailIfUnavailable ||
+		settings.Sandbox.AllowUnsandboxedCommands || !reflect.DeepEqual(settings.Sandbox.Filesystem.AllowWrite, []string{canonicalPath(dir), canonicalPath(file), tmp}) {
 		t.Fatalf("unexpected Claude policy: %v", args)
+	}
+}
+
+func TestLinuxCodexFileOwnershipFailsBeforeSubmission(t *testing.T) {
+	f, hs, _ := engineObservationFixture(t, `{"default_profile":"","engines":{"codex":{"path":"/fixture/codex","login_status":"logged_in"}}}`)
+	seedEngineFacts(t, hs, "target", "codex", "/fixture/codex", "logged_in", observationTime(t.Context()))
+	src, prompt := filepath.Join(f.home, "src"), filepath.Join(f.home, "prompt")
+	snapWriteTest(t, filepath.Join(src, "test", "owned.txt"), "allowed")
+	snapWriteTest(t, filepath.Join(src, "test", "neighbor.txt"), "readable")
+	snapWriteTest(t, prompt, "fixture")
+	batch := filepath.Join(f.home, "batch.tsv")
+	snapWriteTest(t, batch, "owned-batch\t"+prompt+"\n")
+	for _, args := range [][]string{
+		{"run", "target", src, "owned-single", prompt},
+		{"run", "target", src, "--batch", batch},
+	} {
+		out, diag := cliStreams(t, 2, nil, f.cx, append(args, "--own", "test/owned.txt")...)
+		if len(out) != 0 || !strings.Contains(diag, `single-file --own "test/owned.txt" is unavailable with Codex on Linux`) ||
+			!strings.Contains(diag, `Use --own "test" if the job may write that entire directory`) {
+			t.Fatalf("%v: %s %s", args, out, diag)
+		}
+	}
+	if requests := observationCalls(t, f); len(requests) != 0 {
+		t.Fatalf("unsupported file scope reached the target: %v", requests)
+	}
+	dir, err := submissionRoot("target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("unsupported file scope created a submission: %v", err)
 	}
 }
 

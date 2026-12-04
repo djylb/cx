@@ -446,7 +446,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		reportMissingMembers(ctx, src, req.Prompt, def)
 	}
 	if len(o.own) > 0 {
-		if e = validateSnapshotOwnership(ctx, req.Snapshot, o.own); e != nil {
+		if e = validateSnapshotOwnership(ctx, req.Snapshot, o.own, o.engine, h); e != nil {
 			return e
 		}
 		for _, path := range o.own {
@@ -528,7 +528,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 }
 
 // Check the frozen object before queuing, including for pinned snapshots.
-func validateSnapshotOwnership(ctx context.Context, sid SnapshotID, paths []string) error {
+func validateSnapshotOwnership(ctx context.Context, sid SnapshotID, paths []string, engine string, h endpoint) error {
 	m, e := loadSnapshot(sid)
 	if e != nil {
 		return e
@@ -555,8 +555,23 @@ func validateSnapshotOwnership(ctx context.Context, sid SnapshotID, paths []stri
 		if treeErr != nil {
 			return treeErr
 		}
-		if !strings.HasPrefix(entry, "040000 ") && !strings.HasPrefix(entry, "100644 ") && !strings.HasPrefix(entry, "100755 ") {
+		if strings.HasPrefix(entry, "040000 ") {
+			continue
+		}
+		if !strings.HasPrefix(entry, "100644 ") && !strings.HasPrefix(entry, "100755 ") {
 			return fmt.Errorf("--own %q must name an existing snapshot file or directory", path)
+		}
+		if engine == "codex" && h.Platform == "" {
+			probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+			var platformErr error
+			h.Platform, platformErr = detectPlatform(probe, h)
+			cancel()
+			if platformErr != nil {
+				return fmt.Errorf("--own %q: cannot determine the target platform: %w", path, platformErr)
+			}
+		}
+		if err := validateOwnedFile(path, engine, h.Platform); err != nil {
+			return err
 		}
 	}
 	return nil
