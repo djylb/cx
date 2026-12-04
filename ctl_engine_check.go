@@ -278,7 +278,40 @@ func cachedModelNotice(ctx context.Context, h endpoint, host, engine, profile, m
 		}
 		return ""
 	}
-	return fmt.Sprintf("%s: engine %s model %q is not in the cached model list for profile %q (%s configuration); refresh with cx models %s --engine %s", host, engine, model, profile, mode, host, engine)
+	notice := fmt.Sprintf("%s: engine %s model %q is not in the cached model list for profile %q (%s configuration)", host, engine, model, profile, mode)
+	if ids := suggestedModelIDs(catalog.Models, model); len(ids) != 0 {
+		for i, id := range ids {
+			ids[i] = fmt.Sprintf("%q", id)
+		}
+		notice += ". Matching full IDs are " + strings.Join(ids, ", ")
+	}
+	refresh := "cx models " + host + " --engine " + engine
+	if profile != "" {
+		refresh += " --profile " + profile
+	}
+	if mode == "isolated" {
+		refresh += " --sandbox read-only"
+	}
+	return notice + ". Refresh with " + refresh
+}
+
+func suggestedModelIDs(models []modelInfo, model string) []string {
+	model = strings.ToLower(model)
+	var matches []string
+	for _, m := range models {
+		if m.Hidden != nil && *m.Hidden {
+			continue
+		}
+		id := strings.ToLower(m.ID)
+		if id == model {
+			return []string{m.ID}
+		}
+		if len(matches) < 3 && !slices.Contains(matches, m.ID) &&
+			(strings.HasSuffix(id, "-"+model) || strings.HasSuffix(id, "/"+model) || strings.HasPrefix(id, model+"-")) {
+			matches = append(matches, m.ID)
+		}
+	}
+	return matches
 }
 
 func (o ctlOptions) effectiveEffort() string {

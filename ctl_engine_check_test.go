@@ -189,11 +189,13 @@ func TestSubmissionModelPreflightCLI(t *testing.T) {
 	now := observationTime(t.Context())
 	seedEngineFacts(t, hs, "local", "codex", "/fixture/codex", "logged_in", now)
 	seedModelCatalogue(t, hs, "local", "", "global", "codex",
-		[]modelInfo{{ID: "fixture-model", Efforts: []string{"fixture-effort"}}, {ID: "unknown-efforts"}}, now)
+		[]modelInfo{{ID: "fixture-model", Efforts: []string{"fixture-effort"}}, {ID: "unknown-efforts"}, {ID: "gpt-6.2-sol"}}, now)
 	prompt := filepath.Join(f.home, "prompt")
 	writeCredentialFixture(t, prompt, "fixture", 0600)
 	for _, tc := range []struct{ model, effort, notice string }{
 		{"missing", "", "not in the cached model list"},
+		{"sol", "", `Matching full IDs are "gpt-6.2-sol"`},
+		{"gpt-6.2-sol", "", ""},
 		{"fixture-model", "bad-effort", "does not support effort"},
 		{"fixture-model", "fixture-effort", ""},
 		{"unknown-efforts", "any-effort", ""},
@@ -205,6 +207,45 @@ func TestSubmissionModelPreflightCLI(t *testing.T) {
 			strings.Contains(diag, "cx: notice:") != (tc.notice != "") ||
 			tc.notice != "" && !strings.Contains(diag, tc.notice) {
 			t.Fatalf("%v: %s", tc, diag)
+		}
+	}
+}
+
+func TestBatchModelPreflightSuggestsFullIDOnce(t *testing.T) {
+	f := newBatchCLIFixture(t)
+	hs, err := loadEndpoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := true
+	seedModelCatalogue(t, hs, "target", "test", "global", "codex", []modelInfo{
+		{ID: "gpt-6.3-sol", Hidden: &hidden}, {ID: "gpt-6.2-sol"}, {ID: "gpt-6.1-sol"}, {ID: "gpt-6.2-astra"},
+	}, observationTime(t.Context()))
+	snapWriteTest(t, f.batch, f.row("model-first")+"\n"+f.row("model-second")+"\n")
+	out, diag := cliStreams(t, 0, nil, f.cx, f.args("--model", "sol")...)
+	checkBatchOutput(t, out, []string{"p/model-first", "p/model-second"})
+	if strings.Count(diag, `Matching full IDs are "gpt-6.2-sol", "gpt-6.1-sol"`) != 1 ||
+		strings.Contains(diag, "gpt-6.3-sol") || !strings.Contains(diag, "cx models target --engine codex --profile test") {
+		t.Fatalf("batch model notice: %s", diag)
+	}
+	for _, job := range []string{"p/model-first", "p/model-second"} {
+		dir, pathErr := submissionDir("target", job)
+		if pathErr != nil {
+			t.Fatal(pathErr)
+		}
+		var saved queuedJob
+		if readErr := readJSON(filepath.Join(dir, "input.json"), &saved); readErr != nil {
+			t.Fatal(readErr)
+		}
+		args := saved.Request.Options
+		at := slices.Index(args, "--model")
+		if at < 0 || at+1 >= len(args) || args[at+1] != "sol" {
+			t.Fatalf("%s model changed before registration: %v", job, args)
+		}
+	}
+	for _, call := range observationCalls(t, f.controllerFixture) {
+		if call[1] == "models" {
+			t.Fatalf("batch started an extra model query: %v", call)
 		}
 	}
 }
