@@ -461,16 +461,15 @@ type runner struct {
 	reads                readTracker
 	pending              string // a turn to start once the current one ended (stall recovery)
 
+	c            config
+	s            status
+	closeRequest uint64
 	// Set only when starting a fresh initial turn. Activity or recovery clears it.
 	firstTurnWithoutActivity bool
-
-	c                 config
-	s                 status
-	closeRequest      uint64
-	closeCompleted    bool
-	dirty             bool
-	startingTurn      bool
-	provenancePending bool
+	closeCompleted           bool
+	dirty                    bool
+	startingTurn             bool
+	provenancePending        bool
 }
 
 const (
