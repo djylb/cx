@@ -289,11 +289,6 @@ func TestCachePressureRechecksDiskAndLeavesWorkspace(t *testing.T) {
 	prepareCacheFixture(t, root, "p", "recent")
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
-	guard, err := lockCaches(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeBestEffort(guard)
 	old := filepath.Join(packageCachePath(root), "npm")
 	recent := filepath.Join(cargoCachePath(root), "p", "recent")
 	work := filepath.Join(root, ".work", "p", "job")
@@ -315,7 +310,7 @@ func TestCachePressureRechecksDiskAndLeavesWorkspace(t *testing.T) {
 		}
 		return diskStatus{free: 1, minimum: 2}
 	})
-	if err != nil || disk.belowMinimum() || probes != 2 {
+	if err != nil || disk.belowMinimum() || probes != 3 {
 		t.Fatalf("disk recovery = %+v, probes = %d, err = %v", disk, probes, err)
 	}
 	for _, path := range []string{recent, work} {

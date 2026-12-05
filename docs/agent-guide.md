@@ -270,7 +270,8 @@ If the node is unreachable, `cx close JOB` queues the request on the controller 
 
 | Symptom | Cause and action |
 | --- | --- |
-| Submission or `wait` exits 13, or the job shows `queued` | Admission is blocked; read `queue_reason`. A disk below the node's minimum is the common case: free space on that host (`cx hosts HOST` shows free bytes). For urgent short work use `--now` or `cx admit JOB`; the disk minimum still applies. |
+| Submission or `wait` exits 13, or the job shows `queued` | Read `queue_reason`. If disk space is below the node's minimum, free space on that host (`cx hosts HOST` shows free bytes). For a slot, FIFO or load delay, an urgent job can use `--now` or `cx admit JOB`. |
+| `queued (waiting for cache maintenance)` | The runner has passed admission and has waited about two seconds to publish its cache leases. It continues automatically when the current cache update finishes. Jobs can start while maintenance is measuring cache sizes. |
 | Pinned cache over budget | Run `cx host HOST --cache` to read the last scan’s sizes, protected entries, and pin sources. This host warning can appear alongside successful jobs. Check the individual job’s queue reason for admission delays. |
 | `privileged` after the status | The job runs with `--sandbox danger-full-access`. |
 | `runner_outdated` | The job still runs the cx that was installed when it started. `cx close JOB`, then `cx resume JOB`. |

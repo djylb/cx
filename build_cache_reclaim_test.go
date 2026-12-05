@@ -17,7 +17,7 @@ const reclaimTestKey = "project/repo"
 
 func prepareCargoCacheReclaimFixture(t *testing.T, root string, registered bool) string {
 	t.Helper()
-	guard, err := lockCaches(t.Context(), root)
+	guard, err := lockCachePublication(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}

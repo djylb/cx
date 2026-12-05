@@ -1062,7 +1062,7 @@ func TestBriefListReportsCacheWarningOncePerHost(t *testing.T) {
 	f := newControllerFixture(t)
 	root := filepath.Join(f.home, "state")
 	cliOutput(t, 0, nil, f.cx, "host", "local", "--set", "cache_max_bytes=1")
-	guard, err := lockCaches(t.Context(), root)
+	guard, err := lockCachePublication(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -206,7 +206,7 @@ func nodeIntegrate(ctx context.Context, args []string) error {
 	}
 	dest := filepath.Join(work, "result", fmt.Sprintf("turn-%d", t.Turn))
 	if err = validateResultTurn(dest, observedResult{Number: t.Turn, TurnID: s.LastCompleted}); os.IsNotExist(err) {
-		return unsealedTurn(t.Turn)
+		return unsealedTurn(t.Turn, s)
 	} else if err != nil {
 		return err
 	}
@@ -254,7 +254,7 @@ func checkIntegrationTurn(s status, turn int64) error {
 	case turn < s.Finished:
 		return fmt.Errorf("turn %d is no longer the latest completed turn (turn %d)", turn, s.Finished)
 	case turn > s.Finished || !readyResult(s):
-		return unsealedTurn(turn)
+		return unsealedTurn(turn, s)
 	}
 	return nil
 }

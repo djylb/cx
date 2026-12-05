@@ -288,7 +288,7 @@ func TestCleanWaitsForRunnerTeardown(t *testing.T) {
 	h := commands(t)
 	h.start("teardown", nil, "after-parent")
 	h.running("teardown")
-	path, err := cacheLockPath(h.root)
+	path, err := cacheLockPath(h.root, cacheScanLock)
 	if err != nil {
 		t.Fatal(err)
 	}

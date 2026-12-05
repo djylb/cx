@@ -67,7 +67,7 @@ func TestWindowsCloseContinuesAfterObserverExits(t *testing.T) {
 	const request = "close-after-result"
 	h.start("delayed", nil, "after-parent")
 	h.running("delayed")
-	cacheLock, err := cacheLockPath(h.root)
+	cacheLock, err := cacheLockPath(h.root, cacheScanLock)
 	if err != nil {
 		t.Fatal(err)
 	}

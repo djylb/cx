@@ -604,6 +604,8 @@ func controller(ctx context.Context, a []string) error {
 			if e != nil {
 				return e
 			}
+		} else if o.cwd == "" {
+			diagnosticf("cx: notice: exec names the job after project %s but starts in an empty directory; use cx run HOST DIR TAG --cmd --project %s -- ARGV to run against its source\n", o.project, o.project)
 		}
 		if o.tag == "" {
 			var nonce [4]byte
@@ -748,6 +750,9 @@ func waitOne(ctx context.Context, h endpoint, host, id string, limit time.Durati
 		var s waitObservation
 		if e = json.Unmarshal(append([]byte("{"), last...), &s); e != nil {
 			return e
+		}
+		if s.State == "queued" && s.QueueReason != "" {
+			diagnosticf("cx wait: %s is still queued: %s\n", shellQuote(host+":"+id), s.QueueReason)
 		}
 		if s.Message != nil {
 			s.Message.print(host, id, s.RunID)

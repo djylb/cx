@@ -139,7 +139,7 @@ func TestCargoTargetExplicitEnvironment(t *testing.T) {
 
 func TestCacheEvictsOnlyRegisteredTreesOnStateMount(t *testing.T) {
 	root := t.TempDir()
-	guard, err := lockCaches(t.Context(), root)
+	guard, err := lockCachePublication(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,6 +211,168 @@ func TestCacheEvictsOnlyRegisteredTreesOnStateMount(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("unexpected %s: %v", path, err)
 		}
+	}
+}
+
+func TestPrepareCachesDuringCacheMeasurement(t *testing.T) {
+	root := t.TempDir()
+	source := prepareCacheFixture(t, root, "p", "repo")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r := waitFixture(t, root, "p/new", status{Project: "p", Job: "new", RunID: "new", State: "queued"})
+	r.root, r.ctx, r.c.Dir = root, ctx, source
+	defer r.releaseCaches()
+	probe := func() diskStatus { return diskStatus{} }
+	prepared := false
+	trim := func(ctx context.Context, root string, limit uint64, probe func() diskStatus) (diskStatus, error) {
+		return trimCacheTrees(ctx, root, limit, probe, func(f *os.File) (uint64, error) {
+			if !prepared && filepath.Base(f.Name()) == "repo" {
+				// Pause the real directory walk until another runner has
+				// published its leases and pin in this same target.
+				if err := r.prepareCaches(); err != nil {
+					return 0, err
+				}
+				prepared = true
+			}
+			return cacheMountID(f)
+		})
+	}
+	if err := coordinateCacheScan(ctx, root, 1, false, probe, trim); err != nil {
+		t.Fatal(err)
+	}
+	if !prepared || r.c.cacheUse == nil || len(r.c.cacheUse.leases) != 3 {
+		t.Fatal("runner did not acquire its cache leases during measurement")
+	}
+	var pin cachePin
+	if err := readJSON(r.c.cacheUse.path, &pin); err != nil || pin.Target != "p/repo" {
+		t.Fatalf("published pin = %+v, err = %v", pin, err)
+	}
+}
+
+func TestCacheEvictionRevalidatesMeasuredCandidate(t *testing.T) {
+	for _, change := range []string{"lease", "pin", "registration", "disk recovered"} {
+		t.Run(change, func(t *testing.T) {
+			root := t.TempDir()
+			prepareCacheFixture(t, root, "p", "repo")
+			target := filepath.Join(cargoCachePath(root), "p", "repo")
+			makeCacheFixture(t, target, 1000)
+			cache, mount, err := openCacheTree(root, cacheMountID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeBestEffort(cache)
+			row, err := loadCacheCandidate(cache, root, filepath.Join("cargo-target", "p", "repo"), cargoTargetLease(root, "p/repo"), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			partial, err := sizeCacheTree(t.Context(), cache, &row, mount, cacheMountID)
+			if err != nil || partial || row.bytes != 1 {
+				t.Fatalf("initial measurement = %d, partial = %t, err = %v", row.bytes, partial, err)
+			}
+			switch change {
+			case "lease":
+				lease, shareErr := shareCache(row.lease)
+				if shareErr != nil {
+					t.Fatal(shareErr)
+				}
+				defer closeBestEffort(lease)
+			case "pin":
+				pid := os.Getpid()
+				if err = writeJSON(filepath.Join(cachePins(root), "new"), cachePin{Target: "p/repo", PID: pid, Started: processStart(pid)}); err != nil {
+					t.Fatal(err)
+				}
+			case "registration":
+				// Even a valid new registration at the same inode is a different entry.
+				id := row.registration
+				id.Nonce += "-new"
+				if err = writeJSON(cacheRecord(root, row.path), id); err != nil {
+					t.Fatal(err)
+				}
+				if err = os.WriteFile(filepath.Join(target, cacheIdentityFile), []byte(id.Nonce), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			overBudget := change != "disk recovered"
+			disk, removed, err := evictCacheCandidate(t.Context(), root, cache, row, overBudget, func() diskStatus { return diskStatus{} }, mount, cacheMountID)
+			if err != nil || removed || disk.cacheScanIncomplete != overBudget {
+				t.Fatalf("removed = %t, incomplete = %t, err = %v", removed, disk.cacheScanIncomplete, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(target, "data")); err != nil || string(b) != "x" {
+				t.Fatalf("protected artifact = %q, err = %v", b, err)
+			}
+		})
+	}
+}
+
+func TestCompleteCacheScanPreservesRepublishedPin(t *testing.T) {
+	root := t.TempDir()
+	source := prepareCacheFixture(t, root, "p", "repo")
+	const run = "resumed"
+	pinPath := filepath.Join(cachePins(root), run)
+	if err := writeJSON(pinPath, cachePin{Target: "p/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	pid := os.Getpid()
+	r := runner{root: root, ctx: t.Context(), c: config{Dir: source, RunID: run},
+		s: status{Project: "p", Job: run, PID: pid, RunnerStart: processStart(pid)}}
+	defer r.releaseCaches()
+	trim := func(ctx context.Context, root string, limit uint64, probe func() diskStatus) (diskStatus, error) {
+		result, err := trimCaches(ctx, root, limit, probe)
+		if err != nil {
+			return result, err
+		}
+		if !slices.Contains(result.cacheMeasurement.expiredRuns, run) {
+			t.Fatal("fixture pin did not expire")
+		}
+		return result, r.prepareCaches()
+	}
+	if err := coordinateCacheScan(t.Context(), root, 1, false, func() diskStatus { return diskStatus{} }, trim); err != nil {
+		t.Fatal(err)
+	}
+	var pin cachePin
+	if err := readJSON(pinPath, &pin); err != nil || pin.PID != pid {
+		t.Fatalf("republished pin = %+v, err = %v", pin, err)
+	}
+	if use, err := readGoBuildPin(root, run, pin); err != nil || use != r.c.cacheUse.goBuild {
+		t.Fatalf("republished partition binding = %+v, err = %v", use, err)
+	}
+}
+
+func TestPrepareCachesPublishesWaitReason(t *testing.T) {
+	f := newControllerFixture(t)
+	root := filepath.Join(f.home, "state")
+	r := waitFixture(t, root, "p/cache-wait", status{Project: "p", Job: "cache-wait", RunID: "cache-wait", State: "running"})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	clock := timeshim.NewFake(time.Now())
+	r.root, r.c.Dir, r.ctx = root, t.TempDir(), clockContext(ctx, clock)
+	guard, err := lockCachePublication(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.prepareCaches() }()
+	defer func() {
+		closeBestEffort(guard)
+		if err := <-done; err != nil {
+			t.Error(err)
+		} else {
+			r.releaseCaches()
+		}
+		if r.s.State != "running" || r.s.QueueReason != "" {
+			t.Errorf("state after acquiring the publication lock = %s (%s)", r.s.State, r.s.QueueReason)
+		}
+	}()
+	if err := clock.WaitDeadline(ctx, clock.Now().Add(slotQueueGrace)); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(slotQueueGrace)
+	if _, err := awaitFixtureStatus(ctx, r.dir, func(s status) bool { return s.QueueReason != "" }); err != nil {
+		t.Fatal(err)
+	}
+	out := cliOutput(t, 0, nil, f.cx, "ls", "--all", "--brief")
+	if !strings.Contains(string(out), "queued (waiting for cache maintenance)") {
+		t.Fatalf("cache wait missing from listing: %s", out)
 	}
 }
 
@@ -442,7 +604,7 @@ func assertBackgroundCacheUse(t *testing.T, dropTracking bool) {
 
 func TestHealthyDiskPeriodicScanReclaimsUnleasedCache(t *testing.T) {
 	root := t.TempDir()
-	guard, err := lockCaches(t.Context(), root)
+	guard, err := lockCachePublication(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +663,7 @@ func TestHealthyDiskPeriodicScanReclaimsUnleasedCache(t *testing.T) {
 
 func TestGoModuleCacheEvictionRestoresWritePermission(t *testing.T) {
 	root := t.TempDir()
-	guard, err := lockCaches(t.Context(), root)
+	guard, err := lockCachePublication(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +739,7 @@ func TestCacheBudgetDefaultAndExplicitZero(t *testing.T) {
 
 func TestCacheScanKeepsMeasuredBytesWhenSubdirectoryDisappears(t *testing.T) {
 	root := t.TempDir()
-	guard, err := lockCaches(t.Context(), root)
+	guard, err := lockCachePublication(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,7 +1147,7 @@ func TestCargoTargetInventoryKeepsUnmanagedTreesOutOfEviction(t *testing.T) {
 func TestGoBuildPartitionRotationKeepsLiveCache(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
-	guard, err := lockCaches(ctx, root)
+	guard, err := lockCachePublication(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,7 +55,7 @@ func reclaimCargoCache(ctx context.Context, root, key, token string) (cargoCache
 		defer cancel()
 		// This is the same lock the runner holds when publishing pins and
 		// leases. Keep it through the last directory removal.
-		guard, err := lockCaches(reclaimCtx, root)
+		guard, err := lockCachePublication(reclaimCtx, root)
 		if err != nil {
 			return view, err
 		}
@@ -93,30 +92,18 @@ func reclaimCargoCacheTarget(ctx context.Context, root, rel, key, token string, 
 		return view, errors.New("cache reclaim target changed since preview; preview the target again")
 	}
 
-	pins, err := scanCachePins(ctx, root, &cacheMeasurement{})
-	if err != nil {
-		return view, err
-	}
-	reason, err := cacheProtection(row, pins)
+	lease, reason, err := lockUnpinnedCache(ctx, root, row)
 	if err != nil {
 		return view, err
 	}
 	if reason != "" {
 		return refuseCargoCacheReclaim(view, token, reason)
 	}
-	// Preview probes the existing lease without creating one. Execution
-	// takes it again and keeps it through revalidation and removal.
-	if token != "" {
-		lease, leaseErr := lockPath(leasePath, 0)
-		if errors.Is(leaseErr, fs.ErrNotExist) {
-			return refuseCargoCacheReclaim(view, token, "missing_lease")
-		}
-		if leaseErr != nil {
-			return view, leaseErr
-		}
-		if lease == nil {
-			return refuseCargoCacheReclaim(view, token, "held_lease")
-		}
+	// Preview only probes the existing lease. Execution holds it through
+	// revalidation and removal, alongside the publication lock.
+	if token == "" {
+		closeBestEffort(lease)
+	} else {
 		defer closeBestEffort(lease)
 		confirmed, confirmErr := loadCacheCandidate(cache, root, rel, leasePath, true)
 		if confirmErr != nil {

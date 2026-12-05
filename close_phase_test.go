@@ -49,7 +49,7 @@ func TestControllerCloseCompletesAfterObservationTimeout(t *testing.T) {
 	if err := awaitFixtureFile(ctx, ready); err != nil {
 		t.Fatal(err)
 	}
-	lockPath, err := cacheLockPath(root)
+	lockPath, err := cacheLockPath(root, cacheScanLock)
 	if err != nil {
 		t.Fatal(err)
 	}

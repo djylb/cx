@@ -67,8 +67,12 @@ type resultTransferInterrupted struct{ error }
 
 func (e resultTransferInterrupted) Unwrap() error { return e.error }
 
-func unsealedTurn(n int64) error {
-	return resultUnavailable(fmt.Sprintf("turn %d not sealed yet", n))
+func unsealedTurn(n int64, s status) error {
+	msg := fmt.Sprintf("turn %d not sealed yet", n)
+	if s.State == "queued" && s.QueueReason != "" {
+		msg += "; job is queued: " + s.QueueReason
+	}
+	return resultUnavailable(msg)
 }
 
 func currentTurnID(s status) string {
@@ -155,7 +159,7 @@ func sealTurn(ctx context.Context, dir string, s status, n int64) (string, error
 		return "", e
 	}
 	if n > s.Finished {
-		return "", unsealedTurn(n)
+		return "", unsealedTurn(n, s)
 	}
 	if n < s.Finished {
 		return "", resultUnavailable(fmt.Sprintf("turn %d was not sealed before the job advanced", n))
@@ -165,7 +169,7 @@ func sealTurn(ctx context.Context, dir string, s status, n int64) (string, error
 		return "", missingReport
 	}
 	if !canSealResult(s) {
-		return "", unsealedTurn(n)
+		return "", unsealedTurn(n, s)
 	}
 	report, e := readTurnReport(ctx, dir, s.LastCompleted)
 	if os.IsNotExist(e) || e == nil && report == nil && s.LastCompleted != "" {
@@ -798,7 +802,7 @@ func selectResultTurn(ctx context.Context, h endpoint, id, turn, runID string, s
 	}
 	if !resultTurnCompleted(s, target.Number) {
 		if !isTerminal(s.State) {
-			return s, target, unsealedTurn(target.Number)
+			return s, target, unsealedTurn(target.Number, s)
 		}
 		reason := fmt.Sprintf("turn %d not sealed (job is %s)", target.Number, s.State)
 		if target.Number > 0 && target.Number == interruptedTurn(s) {
