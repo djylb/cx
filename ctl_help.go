@@ -17,7 +17,7 @@ type ctlCommand struct {
 const submissionSessionFlags = "session no-session"
 const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept require " + submissionSessionFlags
 const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json"
-const projectInitUsage = "NAME --repo DIR [DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
+const projectInitUsage = "NAME --repo DIR [DIR ...] [--context DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
 
 var ctlCommands = map[string]ctlCommand{
 	"adopt":        {"JOB [--session NAME]", "Move an existing job into a session.", "session"},
@@ -152,7 +152,7 @@ func printCtlHelp(w io.Writer, op string) {
 		_, _ = fmt.Fprintln(w, "\nActions:")
 		printCtlCommands(w, op+"-")
 	case "project-init":
-		_, _ = fmt.Fprintln(w, "  --repo DIR [DIR ...]\n    \tGit checkouts in the project (required).\n  --include REPO:PATH\n    \tSnapshot-only file or glob relative to the named repository (repeatable). Keep credentials out of include.\n  --default-host HOST\n    \tExecution host (CX_DEFAULT_HOST, otherwise local).")
+		_, _ = fmt.Fprintln(w, "  --repo DIR [DIR ...]\n    \tGit checkouts in the project (required).\n  --context DIR\n    \tRead-only non-Git directory (repeatable).\n  --include REPO:PATH\n    \tSnapshot-only file or glob relative to the named repository (repeatable). Keep credentials out of include.\n  --default-host HOST\n    \tExecution host (CX_DEFAULT_HOST, otherwise local).")
 	case "node":
 		_, _ = fmt.Fprintln(w, "\nCOMMAND and ARGS use the cxrun execution-node interface and wire protocol.")
 	case "test", "gate":

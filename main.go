@@ -996,11 +996,33 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		if !info.IsDir() {
 			return errors.New("--dir must be a directory")
 		}
+		checkout, checkoutErr := findSnapshotCheckout(root, c.Dir)
+		if checkoutErr != nil {
+			return checkoutErr
+		}
+		if checkout.manifest.hasReadonlyMembers() {
+			if writeErr := checkout.manifest.validateJobWrites(s.Engine, c.Sandbox); writeErr != nil {
+				return writeErr
+			}
+			if cwd, cwdErr := filepath.EvalSymlinks(c.Dir); cwdErr != nil {
+				return cwdErr
+			} else if cwd != filepath.Join(checkout.tree, checkout.manifest.Main) {
+				return errors.New("a job with read-only project members must start in the snapshot main directory")
+			}
+			if rootsErr := checkout.validateExtraWriteRoots(c.Roots); rootsErr != nil {
+				return rootsErr
+			}
+			if c.Work != nil {
+				if moduleErr := checkout.manifest.validateModuleWrites(*c.Work); moduleErr != nil {
+					return moduleErr
+				}
+			}
+		}
 		if len(c.Own) > 0 {
 			if c.Sandbox != "workspace-write" || len(c.Argv) > 0 || len(c.Roots) > 0 {
 				return errors.New("--own requires a workspace-write agent without extra writable roots")
 			}
-			if _, ownErr := c.writableMemberRoots(root); ownErr != nil {
+			if _, ownErr := c.checkoutWriteRoots(checkout); ownErr != nil {
 				return ownErr
 			}
 		}

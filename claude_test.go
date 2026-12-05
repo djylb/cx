@@ -64,7 +64,7 @@ func flagValue(args []string, name string) string {
 
 func TestClaudeArgsMapping(t *testing.T) {
 	c := config{Engine: "claude", Sandbox: "read-only", WebSearch: true}
-	args := c.claudeArgs("", "")
+	args := c.claudeArgs("", "", false)
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--restricted") || !strings.Contains(flagValue(args, "--tools"), "WebFetch") ||
 		strings.Contains(flagValue(args, "--tools"), "Bash") || strings.Contains(joined, "Write") || strings.Contains(joined, "--mcp-config") {
@@ -72,7 +72,7 @@ func TestClaudeArgsMapping(t *testing.T) {
 	}
 	root := filepath.Join(t.TempDir(), "cache")
 	c = config{Engine: "claude", Sandbox: "workspace-write", Network: true, Effort: "high", Roots: []string{root}}
-	args = c.claudeArgs("id", "/tmp/tools.json")
+	args = c.claudeArgs("id", "/tmp/tools.json", false)
 	allowed := flagValue(args, "--allowedTools")
 	pattern := "//" + strings.TrimPrefix(filepath.ToSlash(root), "/") + "/**"
 	for _, want := range []string{"Write(./**)", "Edit(./**)", "Bash", "WebFetch", "Edit(" + pattern + ")", "mcp__" + jobToolServerName} {
@@ -88,7 +88,7 @@ func TestClaudeArgsMapping(t *testing.T) {
 		t.Fatal("invalid Claude capabilities")
 	}
 	c.Sandbox = dangerFullAccess
-	args = c.claudeArgs("", "")
+	args = c.claudeArgs("", "", false)
 	if flagValue(args, "--permission-mode") != "bypassPermissions" || flagValue(args, "--tools") != "" {
 		t.Fatal(args)
 	}

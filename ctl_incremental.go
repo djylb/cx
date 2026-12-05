@@ -153,6 +153,9 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 	}
 	previous := map[int64]priorResult{}
 	for i, repo := range manifest.Repositories {
+		if repo.Readonly {
+			continue
+		}
 		baseTurn := since - 1
 		if since == 0 {
 			baseTurn = applied[repo.Path].Turn

@@ -279,8 +279,13 @@ func refreshCheckout(ctx context.Context, work string, next jobBaseline) (string
 	}
 	for i, previous := range old.Repositories {
 		repo := newManifest.Repositories[i]
-		if repo.Path != previous.Path || repo.RepoID != previous.RepoID || repo.key() != previous.key() || !slices.Equal(repo.Include, previous.Include) {
+		if repo.Path != previous.Path || repo.RepoID != previous.RepoID || repo.key() != previous.key() || repo.Readonly != previous.Readonly || !slices.Equal(repo.Include, previous.Include) {
 			return "", fmt.Errorf("refresh changes snapshot repository at %s", previous.Path)
+		}
+	}
+	if newManifest.hasReadonlyMembers() && next.Work != nil {
+		if err = newManifest.validateModuleWrites(*next.Work); err != nil {
+			return "", err
 		}
 	}
 	if err = validateSnapshotRepos(ctx, store, newManifest); err != nil {

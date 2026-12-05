@@ -24,7 +24,14 @@ func reportMissingMembers(ctx context.Context, src, prompt string, def projectDe
 		return id
 	}
 	members := make(map[string]bool)
+	var readonly []string
 	for _, repo := range def.Repositories {
+		if repo.Readonly {
+			if path, err := repo.memberPath(ctx); err == nil {
+				readonly = append(readonly, path)
+			}
+			continue
+		}
 		if id := identity(repo.Path); id != "" {
 			members[id] = true
 		}
@@ -42,7 +49,12 @@ func reportMissingMembers(ctx context.Context, src, prompt string, def projectDe
 	}
 	var missing []string
 	for _, path := range candidates {
-		repo, pathErr := projectMemberPath(ctx, existingAncestor(path))
+		ancestor := existingAncestor(path)
+		if physical, err := filepath.EvalSymlinks(ancestor); err == nil &&
+			slices.ContainsFunc(readonly, func(root string) bool { return snapWithin(root, physical) }) {
+			continue
+		}
+		repo, pathErr := projectMemberPath(ctx, ancestor)
 		if pathErr != nil {
 			continue
 		}

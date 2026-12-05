@@ -771,13 +771,19 @@ func validateOwnedFile(path, engine, platform string) error {
 	return nil
 }
 
-func (c *config) writableMemberRoots(root string) ([]string, error) {
-	members, rootsErr := snapshotMemberRoots(root, c.Dir)
-	if rootsErr != nil {
-		return nil, rootsErr
+func (c *config) checkoutWriteRoots(checkout snapshotCheckout) ([]string, error) {
+	members, err := checkout.memberRoots()
+	if err != nil {
+		return nil, err
 	}
 	if len(c.Own) == 0 {
-		return members, nil
+		var writable []string
+		for i, member := range members {
+			if !checkout.manifest.Repositories[i].Readonly {
+				writable = append(writable, member)
+			}
+		}
+		return writable, nil
 	}
 	cwd, cwdErr := filepath.EvalSymlinks(c.Dir)
 	if cwdErr != nil {
@@ -788,6 +794,9 @@ func (c *config) writableMemberRoots(root string) ([]string, error) {
 		index, rel, pathErr := ownedMember(cwd, members, path)
 		if pathErr != nil {
 			return nil, pathErr
+		}
+		if err := checkout.manifest.Repositories[index].requireWritable(); err != nil {
+			return nil, fmt.Errorf("--own %q: %w", path, err)
 		}
 		target := filepath.Join(members[index], rel)
 		physical, resolveErr := filepath.EvalSymlinks(target)
@@ -808,16 +817,27 @@ func (c *config) writableMemberRoots(root string) ([]string, error) {
 	return roots, nil
 }
 
+func (c *config) usesScopedWritePolicy(checkout snapshotCheckout) bool {
+	return len(c.Own) > 0 || c.Sandbox == "workspace-write" && checkout.manifest.hasReadonlyMembers()
+}
+
 const ownedPermissions = "cx-owned"
 
 func (r *runner) codexThreadParams() (fields, error) {
 	p := r.threadParams()
-	if len(r.c.Own) == 0 {
+	if r.c.Sandbox != "workspace-write" && len(r.c.Own) == 0 {
 		return p, nil
 	}
-	roots, rootsErr := r.c.writableMemberRoots(r.root)
-	if rootsErr != nil {
-		return nil, rootsErr
+	checkout, err := findSnapshotCheckout(r.root, r.c.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if !r.c.usesScopedWritePolicy(checkout) {
+		return p, nil
+	}
+	roots, err := r.c.checkoutWriteRoots(checkout)
+	if err != nil {
+		return nil, err
 	}
 	// The legacy workspace-write policy implicitly grants writes to cwd.
 	delete(p, "sandbox")
@@ -1095,12 +1115,19 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 		}
 		return r.writeProgress("turn/steer", id+" → "+r.s.Turn)
 	}
-	if len(r.c.Own) == 0 {
+	var checkout snapshotCheckout
+	if r.c.Sandbox == "workspace-write" {
+		checkout, err = findSnapshotCheckout(r.root, r.c.Dir)
+		if err != nil {
+			return err
+		}
+	}
+	if !r.c.usesScopedWritePolicy(checkout) {
 		sb := fields{"type": "readOnly", "networkAccess": r.c.Network}
 		switch r.c.Sandbox {
 		case "workspace-write":
 			sb["type"] = "workspaceWrite"
-			roots, rootsErr := r.c.writableMemberRoots(r.root)
+			roots, rootsErr := r.c.checkoutWriteRoots(checkout)
 			if rootsErr != nil {
 				return rootsErr
 			}

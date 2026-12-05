@@ -88,11 +88,15 @@ func TestSnapshotOwnership(t *testing.T) {
 	}
 	claude := r.c
 	claude.Engine, claude.Own = "claude", paths
-	roots, rootsErr := claude.writableMemberRoots(root)
+	checkout, rootsErr := findSnapshotCheckout(root, claude.Dir)
 	if rootsErr != nil {
 		t.Fatal(rootsErr)
 	}
-	args := claude.claudeArgs("", "", roots...)
+	roots, rootsErr := claude.checkoutWriteRoots(checkout)
+	if rootsErr != nil {
+		t.Fatal(rootsErr)
+	}
+	args := claude.claudeArgs("", "", true, roots...)
 	var settings struct {
 		Sandbox struct {
 			Filesystem                                           struct{ AllowWrite []string }

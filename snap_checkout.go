@@ -454,7 +454,7 @@ func findSnapshotCheckout(root, cwd string) (snapshotCheckout, error) {
 		if err != nil {
 			return snapshotCheckout{}, err
 		}
-		if bound.path != filepath.Join(tree, m.Main) {
+		if bound.path != filepath.Join(tree, m.Main) && !m.hasReadonlyMembers() {
 			continue
 		}
 		return snapshotCheckout{work: job, tree: tree, manifest: m}, nil
@@ -462,11 +462,37 @@ func findSnapshotCheckout(root, cwd string) (snapshotCheckout, error) {
 	return snapshotCheckout{}, nil
 }
 
+func (checkout snapshotCheckout) validateExtraWriteRoots(roots []string) error {
+	for _, root := range roots {
+		abs, err := filepath.Abs(root)
+		if err != nil {
+			return err
+		}
+		dir, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return err
+		}
+		for _, repo := range checkout.manifest.Repositories {
+			if repo.Readonly {
+				member := filepath.Join(checkout.tree, repo.Path)
+				if snapWithin(dir, member) || snapWithin(member, dir) {
+					return fmt.Errorf("--writable-root %q overlaps read-only snapshot member %s", root, repo.Path)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func snapshotMemberRoots(root, cwd string) ([]string, error) {
 	checkout, err := findSnapshotCheckout(root, cwd)
 	if err != nil || checkout.work == "" {
 		return nil, err
 	}
+	return checkout.memberRoots()
+}
+
+func (checkout snapshotCheckout) memberRoots() ([]string, error) {
 	roots := make([]string, 0, len(checkout.manifest.Repositories))
 	for _, repo := range checkout.manifest.Repositories {
 		dir := filepath.Join(checkout.tree, repo.Path)
@@ -509,6 +535,9 @@ func Collect(ctx context.Context, job string) (SnapshotResult, error) {
 		counts[r.RepoID]++
 	}
 	for i, r := range m.Repositories {
+		if r.Readonly {
+			continue
+		}
 		if e = collectSnapshotPatch(ctx, &out, r, filepath.Join(tree, r.Path), art, i, counts[r.RepoID]); e != nil {
 			return out, e
 		}

@@ -37,19 +37,47 @@ type Manifest struct {
 
 // SnapshotRepo describes one frozen repository.
 type SnapshotRepo struct {
-	Head    *string  `json:"head"`
-	Base    string   `json:"base,omitempty"`
-	OID     string   `json:"oid"`
-	Path    string   `json:"path"`
-	RepoID  string   `json:"repo_id"`
-	StoreID string   `json:"store_id,omitempty"`
-	Include []string `json:"include,omitempty"`
-	Shallow []string `json:"shallow,omitempty"`
-	History bool     `json:"history,omitempty"`
+	Head     *string  `json:"head"`
+	Base     string   `json:"base,omitempty"`
+	OID      string   `json:"oid"`
+	Path     string   `json:"path"`
+	RepoID   string   `json:"repo_id"`
+	StoreID  string   `json:"store_id,omitempty"`
+	Include  []string `json:"include,omitempty"`
+	Shallow  []string `json:"shallow,omitempty"`
+	History  bool     `json:"history,omitempty"`
+	Readonly bool     `json:"readonly,omitempty"`
 }
 type SnapshotWorkspace struct {
 	Sum  *string `json:"sum"`
 	Text string  `json:"text"`
+}
+
+func (r SnapshotRepo) requireWritable() error {
+	if r.Readonly {
+		return fmt.Errorf("snapshot member %s is read-only", r.Path)
+	}
+	return nil
+}
+
+func (m Manifest) hasReadonlyMembers() bool {
+	return slices.ContainsFunc(m.Repositories, func(repo SnapshotRepo) bool { return repo.Readonly })
+}
+
+// Older nodes must reject read-only members instead of dropping their write restrictions.
+func (m Manifest) formatVersion() int {
+	if m.hasReadonlyMembers() {
+		return 2
+	}
+	return 1
+}
+
+// Read-only members require an engine that can enforce per-path write permissions.
+func (m Manifest) validateJobWrites(engine, sandbox string) error {
+	if m.hasReadonlyMembers() && ((engine != "codex" && engine != "claude") || sandbox == dangerFullAccess) {
+		return errors.New("read-only project members require a Codex or Claude job with workspace-write or read-only sandbox")
+	}
+	return nil
 }
 
 func (r SnapshotRepo) key() string {
@@ -83,7 +111,7 @@ func snapStore() (string, error) {
 }
 func snapSum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func snapJSON(v any) ([]byte, error) {
-	// Encode objects with sorted keys for the v1 snapshot hash, independent
+	// Encode objects with sorted keys for the snapshot hash, independent
 	// of how fields are laid out in memory.
 	raw, e := json.Marshal(v)
 	if e != nil {
@@ -170,13 +198,16 @@ func snapHex(s string, n int) bool {
 }
 func snapOID(s string) bool { return snapHex(s, 40) || snapHex(s, 64) }
 func (m Manifest) validate() error {
-	if m.Version != 1 || !snapPath(m.Main) {
+	if m.Version != m.formatVersion() || !snapPath(m.Main) {
 		return errors.New("invalid snapshot header")
 	}
 	main := false
 	for i, r := range m.Repositories {
 		if !snapPath(r.Path) || !snapHex(r.key(), 64) || !snapHex(r.RepoID, 64) || !snapOID(r.OID) || r.Base != "" && !snapHex(r.Base, len(r.OID)) || r.Head != nil && !snapHex(*r.Head, len(r.OID)) {
 			return errors.New("invalid snapshot repository")
+		}
+		if r.Readonly && (r.Head != nil || r.Base != "" || r.History || len(r.Shallow) != 0 || len(r.Include) != 0 || snapWithin(r.Path, m.Main)) {
+			return fmt.Errorf("invalid read-only snapshot member %s", r.Path)
 		}
 		for _, p := range r.Shallow {
 			if !snapHex(p, len(r.OID)) {

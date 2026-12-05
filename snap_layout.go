@@ -18,11 +18,16 @@ type snapGoFile struct {
 	Replace []struct{ Old, New snapModule }
 }
 
+type snapshotMember struct {
+	isGit    bool
+	readonly bool
+	include  []string
+}
+
 type snapshotLayout struct {
-	repos      map[string][]string
+	repos      map[string]snapshotMember
 	workspace  *SnapshotWorkspace
 	root, main string
-	git        bool
 }
 
 func snapLayout(ctx context.Context, src, tmp string, configured []projectRepository) (snapshotLayout, error) {
@@ -34,7 +39,7 @@ func snapLayout(ctx context.Context, src, tmp string, configured []projectReposi
 		if !errors.As(e, &exit) || !strings.Contains(e.Error(), "not a git repository") {
 			return layout, e
 		}
-		return snapshotLayout{repos: map[string][]string{src: nil}, root: filepath.Dir(src), main: src}, nil
+		return snapshotLayout{repos: map[string]snapshotMember{src: {}}, root: filepath.Dir(src), main: src}, nil
 	}
 	top, e = filepath.EvalSymlinks(top)
 	if e != nil {
@@ -72,6 +77,11 @@ func snapLayout(ctx context.Context, src, tmp string, configured []projectReposi
 		if e != nil {
 			return "", e
 		}
+		for root, member := range repos {
+			if member.readonly && snapWithin(root, target) {
+				return target, nil
+			}
+		}
 		g := snapGit{ctx: ctx, dir: target}
 		root, e := g.get("rev-parse", "--show-toplevel")
 		if e != nil {
@@ -79,7 +89,7 @@ func snapLayout(ctx context.Context, src, tmp string, configured []projectReposi
 		}
 		root, e = filepath.EvalSymlinks(root)
 		if _, exists := repos[root]; e == nil && !exists {
-			repos[root] = nil
+			repos[root] = snapshotMember{isGit: true}
 		}
 		return target, e
 	}
@@ -161,6 +171,15 @@ func snapLayout(ctx context.Context, src, tmp string, configured []projectReposi
 		}
 	}
 	root := filepath.Dir(top)
+	for dir, member := range repos {
+		if member.readonly {
+			for other := range repos {
+				if dir != other && (snapWithin(dir, other) || snapWithin(other, dir)) {
+					return layout, fmt.Errorf("read-only project member %s overlaps project member %s", dir, other)
+				}
+			}
+		}
+	}
 	for p := range repos {
 		for !snapWithin(root, p) {
 			parent := filepath.Dir(root)
@@ -170,7 +189,7 @@ func snapLayout(ctx context.Context, src, tmp string, configured []projectReposi
 			root = parent
 		}
 	}
-	layout = snapshotLayout{repos: repos, root: root, main: main, git: true}
+	layout = snapshotLayout{repos: repos, root: root, main: main}
 	if work != "" {
 		portable := filepath.Join(tmp, "go.work")
 		if e := copyFile(work, portable); e != nil {
@@ -210,8 +229,8 @@ func snapLayout(ctx context.Context, src, tmp string, configured []projectReposi
 
 // Use the submitting worktree for its repository and the configured checkouts
 // for the other project members. An unrelated source keeps its own layout.
-func snapProjectRepos(ctx context.Context, top string, configured []projectRepository) (map[string][]string, error) {
-	repos := map[string][]string{top: nil}
+func snapProjectRepos(ctx context.Context, top string, configured []projectRepository) (map[string]snapshotMember, error) {
+	repos := map[string]snapshotMember{top: {isGit: true}}
 	if len(configured) == 0 {
 		return repos, nil
 	}
@@ -232,9 +251,9 @@ func snapProjectRepos(ctx context.Context, top string, configured []projectRepos
 	var members []member
 	var invalid error
 	for _, repo := range configured {
-		root, rootErr := projectMemberPath(ctx, repo.Path)
+		root, rootErr := repo.memberPath(ctx)
 		var id string
-		if rootErr == nil {
+		if rootErr == nil && !repo.Readonly {
 			id, rootErr = projectRepoIdentity(ctx, repo.Path)
 		}
 		if rootErr != nil {
@@ -245,7 +264,7 @@ func snapProjectRepos(ctx context.Context, top string, configured []projectRepos
 	}
 	self := -1
 	for i, m := range members {
-		if m.root == path {
+		if !m.def.Readonly && m.root == path {
 			self = i
 		}
 	}
@@ -260,14 +279,20 @@ func snapProjectRepos(ctx context.Context, top string, configured []projectRepos
 		}
 	}
 	if self < 0 {
-		return map[string][]string{top: nil}, nil
+		return repos, nil
 	}
 	for i, m := range members {
+		root := m.root
 		if i == self {
-			repos[top] = append(repos[top], m.def.Include...)
-			continue
+			root = top
 		}
-		repos[m.root] = append(repos[m.root], m.def.Include...)
+		entry := repos[root]
+		if m.def.Readonly && entry.isGit || !m.def.Readonly && entry.readonly {
+			return nil, fmt.Errorf("read-only project member %s overlaps a Git member", root)
+		}
+		entry.isGit, entry.readonly = !m.def.Readonly, m.def.Readonly
+		entry.include = append(entry.include, m.def.Include...)
+		repos[root] = entry
 	}
 	return repos, invalid
 }

@@ -23,6 +23,7 @@ type snapshotRepositoryProvenance struct {
 	FrozenOID  string  `json:"frozen_oid"`
 	FrozenTree string  `json:"frozen_tree"`
 	History    string  `json:"history"`
+	Readonly   bool    `json:"readonly,omitempty"`
 }
 
 func (r SnapshotRepo) provenance(ctx context.Context, store string) (snapshotRepositoryProvenance, error) {
@@ -37,7 +38,7 @@ func (r SnapshotRepo) provenance(ctx context.Context, store string) (snapshotRep
 	} else if r.History {
 		history = "full"
 	}
-	return snapshotRepositoryProvenance{Path: r.Path, SourceHead: r.Head, FrozenOID: r.OID, FrozenTree: tree, History: history}, nil
+	return snapshotRepositoryProvenance{Path: r.Path, SourceHead: r.Head, FrozenOID: r.OID, FrozenTree: tree, History: history, Readonly: r.Readonly}, nil
 }
 
 func (r SnapshotRepo) frozenTree(g snapGit) (string, error) {

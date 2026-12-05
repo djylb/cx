@@ -321,6 +321,11 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		}
 	}
 	if o.inplace {
+		for _, member := range def.Repositories {
+			if member.Readonly {
+				return errors.New("read-only project members require a snapshot-backed job")
+			}
+		}
 		if host != "local" || o.snapshot != "" || o.history != "" || o.cleanBase {
 			return errors.New("inplace requires local without a snapshot")
 		}
@@ -561,10 +566,13 @@ func validateSnapshotOwnership(ctx context.Context, sid SnapshotID, paths []stri
 		if pathErr != nil {
 			return pathErr
 		}
+		repo := m.Repositories[index]
+		if err := repo.requireWritable(); err != nil {
+			return fmt.Errorf("--own %q: %w", path, err)
+		}
 		if rel == "." {
 			continue
 		}
-		repo := m.Repositories[index]
 		git := snapGit{ctx: ctx, dir: repo.bare(store)}
 		entry, treeErr := git.get("ls-tree", "-z", repo.OID, "--", ":(literal)"+filepath.ToSlash(rel))
 		if treeErr != nil {
@@ -894,6 +902,11 @@ func verifySourceBase(ctx context.Context, src string, req *jobSubmission, o ctl
 	if e != nil {
 		return e
 	}
+	if o.engine != "" || o.command {
+		if e = m.validateJobWrites(o.engine, o.sandbox); e != nil {
+			return e
+		}
+	}
 	root, e := m.sourceRoot(ctx, src)
 	if e != nil {
 		return e
@@ -902,6 +915,9 @@ func verifySourceBase(ctx context.Context, src string, req *jobSubmission, o ctl
 	req.Branches = map[string]*string{}
 	for _, r := range m.Repositories {
 		req.Sources[r.Path] = filepath.Join(root, r.Path)
+		if r.Readonly {
+			continue
+		}
 		if r.Head == nil {
 			if o.cleanBase {
 				return fmt.Errorf("missing base commit: %s", r.Path)

@@ -131,6 +131,9 @@ func prepareModuleWork(ctx context.Context, req *jobSubmission, def projectDefin
 			}
 			for _, repo := range m.Repositories {
 				if repo.Path == "." || repo.Path == m.Main || strings.HasPrefix(m.Main, repo.Path+"/") {
+					if err := repo.requireWritable(); err != nil {
+						return fmt.Errorf("--module: %w", err)
+					}
 					work.ModuleRepository, work.ModuleRepositoryID = repo.Path, repo.RepoID
 					break
 				}
@@ -247,28 +250,32 @@ func prepareModuleWork(ctx context.Context, req *jobSubmission, def projectDefin
 
 func moduleRepository(ctx context.Context, m Manifest, sources map[string]string, def projectDefinition) (string, error) {
 	if def.ModulesRepo != "" {
-		var matches []string
+		var matches []SnapshotRepo
 		for _, repo := range m.Repositories {
 			if repo.Path == def.ModulesRepo || filepath.Base(sources[repo.Path]) == def.ModulesRepo {
-				matches = append(matches, repo.Path)
+				matches = append(matches, repo)
 			}
 		}
 		if len(matches) != 1 {
 			return "", fmt.Errorf("modules_repo %q must select one snapshot repository", def.ModulesRepo)
 		}
-		return matches[0], nil
+		return matches[0].Path, matches[0].requireWritable()
 	}
-	if len(def.Repositories) > 0 {
-		first, err := projectMemberPath(ctx, def.Repositories[0].Path)
+	for _, member := range def.Repositories {
+		if member.Readonly {
+			continue
+		}
+		first, err := member.memberPath(ctx)
 		if err != nil {
 			return "", err
 		}
 		for _, repo := range m.Repositories {
 			physical, err := filepath.EvalSymlinks(sources[repo.Path])
-			if err == nil && physical == first {
+			if !repo.Readonly && err == nil && physical == first {
 				return repo.Path, nil
 			}
 		}
+		break
 	}
 	for _, repo := range m.Repositories {
 		if repo.Path == m.Main || repo.Path == "." || strings.HasPrefix(m.Main, repo.Path+"/") {
@@ -276,6 +283,19 @@ func moduleRepository(ctx context.Context, m Manifest, sources map[string]string
 		}
 	}
 	return "", errors.New("module repository is absent from the snapshot")
+}
+
+// Check contracts received by the node as well as contracts resolved by the controller.
+func (m Manifest) validateModuleWrites(work moduleWork) error {
+	if len(work.Modules) == 0 {
+		return nil
+	}
+	for _, repo := range m.Repositories {
+		if repo.Path == work.ModuleRepository {
+			return repo.requireWritable()
+		}
+	}
+	return errors.New("module repository is absent from the snapshot")
 }
 
 func snapshotModuleTable(ctx context.Context, m Manifest, repo string, def projectDefinition) (moduleTable, error) {

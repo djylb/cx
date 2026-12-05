@@ -631,9 +631,9 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 		return nil
 	}
 	var root string
-	if o.dir == "" {
+	if o.dir == "" || manifest.hasReadonlyMembers() {
 		root, e = manifest.sourceRoot(ctx, origin.Source)
-		if e != nil {
+		if e != nil && o.dir == "" {
 			return e
 		}
 	}
@@ -660,6 +660,9 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 		if base == nil || !snapPath(row.Patch) {
 			return errors.New("unexpected result repository")
 		}
+		if err := base.requireWritable(); err != nil {
+			return err
+		}
 		src := filepath.Join(root, row.Path)
 		if o.dir != "" {
 			src, e = filepath.Abs(o.dir)
@@ -676,6 +679,18 @@ func applyTurn(ctx context.Context, dir, project, id, host, runID string, o ctlO
 			src, e = (snapGit{ctx: ctx, dir: src}).get("rev-parse", "--show-toplevel")
 			if e != nil {
 				return e
+			}
+		}
+		if o.dir != "" && manifest.hasReadonlyMembers() {
+			physical, err := filepath.EvalSymlinks(src)
+			if err != nil {
+				return err
+			}
+			for _, member := range manifest.Repositories {
+				if member.Readonly && (member.RepoID == snapSum([]byte(physical)) || root != "" &&
+					(snapWithin(filepath.Join(root, member.Path), physical) || snapWithin(physical, filepath.Join(root, member.Path)))) {
+					return member.requireWritable()
+				}
 			}
 		}
 		plan, planErr := planApply(ctx, store, src, patch, temp, row.turnPatch, *base, o.keepPaths, allowConflicts)

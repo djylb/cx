@@ -111,6 +111,9 @@ func mirrorRefs(ctx context.Context, sid, data string) error {
 		if ref == "" {
 			continue
 		}
+		if err := r.requireWritable(); err != nil {
+			return err
+		}
 		if !r.History || r.Head == nil || !strings.HasPrefix(ref, "refs/heads/") {
 			return errors.New("invalid mirror ref")
 		}
@@ -273,7 +276,7 @@ func carryRebaseChanges(ctx context.Context, fresh SnapshotID, result string) (S
 		}
 		seen[row.Path] = true
 		before, now := original.Repositories[oldIndex], &current.Repositories[newIndex]
-		if before.RepoID != row.RepoID || now.RepoID != before.RepoID ||
+		if before.Readonly || now.Readonly || before.RepoID != row.RepoID || now.RepoID != before.RepoID ||
 			row.ResultBase != nil && row.Base != nil && (before.Head == nil || *row.Base != *before.Head) {
 			return "", fmt.Errorf("result repository %q differs from the recorded source", row.Path)
 		}

@@ -79,17 +79,21 @@ OpenCode's engine-wide login summary only says whether any integration is connec
 - Supported: resume, `cx fork` (the fork copies the source session when it starts, then waits for its first message), effort, job messaging tools, `--image` attachments with message text, read records, and cost in `cx ls --usage` and results. Usage covers the job's session and its subagent sessions as OpenCode records them, including compaction; it is marked `(partial)` when only the streamed steps of the main session could be counted. Cost is OpenCode's estimate from model prices, not a billed amount. A running turn can read queued messages with `cxrun_inbox`. Unread messages wait for the next turn. Not supported: steering a running turn, engine approvals and requests, engine RPC commands, `fork --through`, `--own`, image URLs, images without text, and `--env` values for the variables cx sets for OpenCode (`OPENCODE_CONFIG*`, the project-config and file-watcher switches, `OPENCODE_DISABLE_AUTOUPDATE`, `PWD`). cx rejects these at submission.
 - Each turn runs a private OpenCode server, so the account's background service is not involved. cx archives the job's sessions so they stay out of OpenCode's session lists. When a turn is interrupted or the runner stops, cx ends the server and the processes it started.
 
-### Mount several repositories
+### Mount project repositories and inputs
 
-Put every repository the job needs in the same project:
+Register the Git checkouts and any plain input directories the job needs.
 
 ```sh
-cx project init demo --repo ./app ./library --include 'app:.cargo/config.toml'
+cx project init demo --repo ./app ./library --context ./fixtures --include 'app:.cargo/config.toml'
 cx project show demo
 cx run local ./app check prompt.txt --project demo
 ```
 
 Each `--repo` is recorded as given: a linked Git worktree stays a member with its own branch and files, and `--include` can name it by directory name or path. A `--project` name without a definition is only a job namespace; submission notes that it snapshots a single repository.
+
+Repeat `--context DIR` to add read-only non-Git directories. The example makes `../fixtures` available from `./app`. In TOML, set `readonly = true` on the corresponding `[[repositories]]` entry and omit `integration_branch`, `publish`, and `include`. Use separate, non-overlapping directories and submit from a Git member. Each snapshot carries the input directory's frozen contents, and refreshing the baseline updates them. Only include data you intend to send to the execution node.
+
+Use a node version that supports read-only snapshot members. These projects run Codex or Claude jobs in `workspace-write` or `read-only` mode. `--own` and module configuration can select writable members. Read-only members are excluded from patches, apply, and branch publication.
 
 With no explicit selection, cx can infer the project from the source repository. The job starts in the selected member's repository root with the project layout preserved, so it can access `../library`. With `workspace-write`, one job can update the library and its consumers together. Go workspace discovery adds other referenced repositories to the snapshot.
 

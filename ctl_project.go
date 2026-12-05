@@ -18,10 +18,11 @@ import (
 
 type projectRepository struct {
 	Path       string   `toml:"path"`
-	Branch     string   `toml:"integration_branch"`
+	Branch     *string  `toml:"integration_branch,omitempty"`
 	Visibility string   `toml:"visibility"`
 	Include    []string `toml:"include,omitempty"`
-	Publish    bool     `toml:"publish"`
+	Publish    *bool    `toml:"publish,omitempty"`
+	Readonly   bool     `toml:"readonly,omitempty"`
 }
 
 type projectDefinition struct {
@@ -65,6 +66,55 @@ func projectMemberPath(ctx context.Context, dir string) (string, error) {
 	return filepath.EvalSymlinks(top)
 }
 
+// memberPath canonicalizes the checkout or plain directory named in a project.
+func (r projectRepository) memberPath(ctx context.Context) (string, error) {
+	if !r.Readonly {
+		return projectMemberPath(ctx, r.Path)
+	}
+	path, err := filepath.Abs(r.Path)
+	if err != nil {
+		return "", err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", path)
+	}
+	// Checking for metadata directly also catches an invalid Git checkout.
+	if _, err = os.Lstat(filepath.Join(path, ".git")); err == nil {
+		return "", fmt.Errorf("%s is a Git checkout", path)
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if bare, err := (snapGit{ctx: ctx, dir: path}).get("rev-parse", "--is-bare-repository"); err == nil && bare == "true" {
+		return "", fmt.Errorf("%s is a bare Git repository", path)
+	}
+	return path, nil
+}
+
+func validateProjectRepositories(repos []projectRepository) error {
+	for _, repo := range repos {
+		if repo.Readonly && (repo.Branch != nil || repo.Publish != nil || repo.Include != nil) {
+			return fmt.Errorf("read-only project member %s cannot set integration_branch, publish, or include", repo.Path)
+		}
+	}
+	return nil
+}
+
+func decodeProject(path string) (projectDefinition, error) {
+	var def projectDefinition
+	if _, err := toml.DecodeFile(path, &def); err != nil {
+		return def, err
+	}
+	return def, validateProjectRepositories(def.Repositories)
+}
+
 func readProject(name string) (projectDefinition, error) {
 	var def projectDefinition
 	if _, e := jobDir("", name+"/project"); e != nil {
@@ -74,8 +124,7 @@ func readProject(name string) (projectDefinition, error) {
 	if e != nil {
 		return def, e
 	}
-	_, e = toml.DecodeFile(filepath.Join(dir, name+".toml"), &def)
-	return def, e
+	return decodeProject(filepath.Join(dir, name+".toml"))
 }
 
 // undefinedProjects keeps the missing-definition notice to once per project and command.
@@ -108,12 +157,15 @@ func resolveProject(ctx context.Context, dir, name string) (string, projectDefin
 			return "", def, e
 		}
 		for _, path := range files {
-			var candidate projectDefinition
-			if _, e = toml.DecodeFile(path, &candidate); e != nil {
+			candidate, e := decodeProject(path)
+			if e != nil {
 				return "", def, e
 			}
 			for _, repo := range candidate.Repositories {
-				repoID, repoErr := projectMemberPath(ctx, repo.Path)
+				if repo.Readonly {
+					continue
+				}
+				repoID, repoErr := repo.memberPath(ctx)
 				if repoErr != nil || repoID != identity {
 					continue
 				}
@@ -203,7 +255,7 @@ func ctlProject(ctx context.Context, a []string) error {
 		return enc.Encode(d)
 	}
 	host := defaultSubmitHost()
-	var repos, includes []string
+	var repos, contexts, includes []string
 	for i := 2; i < len(a); {
 		switch a[i] {
 		case "-h", "--help":
@@ -218,6 +270,12 @@ func ctlProject(ctx context.Context, a []string) error {
 			if i == start {
 				return ctlUsage(op, errors.New("--repo requires DIR"))
 			}
+		case "--context":
+			if i+1 >= len(a) || strings.HasPrefix(a[i+1], "-") {
+				return ctlUsage(op, errors.New("--context requires DIR"))
+			}
+			contexts = append(contexts, a[i+1])
+			i += 2
 		case "--default-host":
 			if i+1 >= len(a) {
 				return ctlUsage(op, errors.New("missing default host"))
@@ -247,6 +305,7 @@ func ctlProject(ctx context.Context, a []string) error {
 	}
 	def := projectDefinition{Host: host}
 	seen := map[string]bool{}
+	publish := false
 	for _, repo := range repos {
 		// A member is the checkout given, so a linked worktree keeps its own branch and files.
 		top, memberErr := projectMemberPath(ctx, repo)
@@ -261,12 +320,33 @@ func ctlProject(ctx context.Context, a []string) error {
 		if branch == "" {
 			return fmt.Errorf("project checkout needs an integration branch (detached HEAD): %s", top)
 		}
-		def.Repositories = append(def.Repositories, projectRepository{Path: top, Branch: branch, Visibility: "private"})
+		def.Repositories = append(def.Repositories, projectRepository{Path: top, Branch: &branch, Visibility: "private", Publish: &publish})
+	}
+	for _, path := range contexts {
+		member := projectRepository{Path: path, Readonly: true, Visibility: "private"}
+		root, err := member.memberPath(ctx)
+		if err != nil {
+			return ctlUsage(op, fmt.Errorf("--context %s: %w", path, err))
+		}
+		if seen[root] {
+			continue
+		}
+		for _, repo := range def.Repositories {
+			if snapWithin(repo.Path, root) || snapWithin(root, repo.Path) {
+				return ctlUsage(op, fmt.Errorf("--context %s overlaps project member %s", root, repo.Path))
+			}
+		}
+		seen[root] = true
+		member.Path = root
+		def.Repositories = append(def.Repositories, member)
 	}
 	for _, include := range includes {
 		if e = addProjectInclude(ctx, def.Repositories, include); e != nil {
 			return ctlUsage(op, e)
 		}
+	}
+	if e = validateProjectRepositories(def.Repositories); e != nil {
+		return ctlUsage(op, e)
 	}
 	var data bytes.Buffer
 	if e = toml.NewEncoder(&data).Encode(def); e != nil {
@@ -304,11 +384,15 @@ func addProjectInclude(ctx context.Context, repos []projectRepository, spec stri
 	identity, _ := projectMemberPath(ctx, repo)
 	match := -1
 	for i, r := range repos {
-		repoID, e := projectMemberPath(ctx, r.Path)
+		repoID, e := r.memberPath(ctx)
 		if e != nil {
 			return e
 		}
-		if identity == repoID || repo == filepath.Base(r.Path) {
+		candidate := identity
+		if r.Readonly {
+			candidate, _ = (projectRepository{Path: repo, Readonly: true}).memberPath(ctx)
+		}
+		if candidate == repoID || repo == filepath.Base(r.Path) {
 			if match >= 0 {
 				return fmt.Errorf("ambiguous --include repository %q; use its path", repo)
 			}

@@ -85,7 +85,7 @@ func (l claudeRateLimit) snapshot() rateLimitSnapshot {
 
 // claudeArgs maps the job's sandbox, network, roots, effort and tools onto Claude CLI flags.
 // mcpConfig names the job-tool server configuration, or is empty without job tools.
-func (c *config) claudeArgs(session, mcpConfig string, roots ...string) []string {
+func (c *config) claudeArgs(session, mcpConfig string, scoped bool, roots ...string) []string {
 	args := []string{"-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose"}
 	if session != "" {
 		args = append(args, "--resume", session)
@@ -103,7 +103,7 @@ func (c *config) claudeArgs(session, mcpConfig string, roots ...string) []string
 		allowed = append(allowed, "Bash")
 	}
 	roots = append(roots, c.Roots...)
-	if len(c.Own) > 0 {
+	if scoped {
 		// Keep the implicit working-directory grant in the job's scratch space.
 		// File grants go through settings because --add-dir takes directories.
 		edits := make([]string, 0, len(roots))
@@ -284,8 +284,14 @@ func (*claudeTurns) command(r *runner, input any) (*exec.Cmd, []string, error) {
 		return nil, nil, err
 	}
 	var roots []string
+	scoped := false
 	if r.c.Sandbox == "workspace-write" || r.c.Sandbox == dangerFullAccess {
-		roots, err = r.c.writableMemberRoots(r.root)
+		checkout, findErr := findSnapshotCheckout(r.root, r.c.Dir)
+		if findErr != nil {
+			return nil, nil, findErr
+		}
+		scoped = r.c.usesScopedWritePolicy(checkout)
+		roots, err = r.c.checkoutWriteRoots(checkout)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -296,10 +302,10 @@ func (*claudeTurns) command(r *runner, input any) (*exec.Cmd, []string, error) {
 			return nil, nil, err
 		}
 	}
-	cmd := exec.Command("claude", r.c.claudeArgs(r.s.Thread, toolConfig, roots...)...)
+	cmd := exec.Command("claude", r.c.claudeArgs(r.s.Thread, toolConfig, scoped, roots...)...)
 	cmd.Env = append(cmd.Environ(), fmt.Sprintf("MCP_TOOL_TIMEOUT=%d", jobToolTimeout.Milliseconds()))
 	cmd.Dir = r.c.Dir
-	if len(r.c.Own) > 0 {
+	if scoped {
 		cmd.Dir = filepath.Join(r.dir, jobTempDir)
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_TMPDIR="+cmd.Dir)
 	}

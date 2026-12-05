@@ -146,7 +146,7 @@ func prepareAuxiliaryInput(ctx context.Context, job string, snapshot SnapshotID,
 	if meta != nil {
 		for _, patch := range meta.Repositories {
 			if !snapPath(patch.Patch) || !slices.ContainsFunc(manifest.Repositories, func(repo SnapshotRepo) bool {
-				return repo.Path == patch.Path && repo.RepoID == patch.RepoID && repo.OID == patch.SnapshotOID
+				return !repo.Readonly && repo.Path == patch.Path && repo.RepoID == patch.RepoID && repo.OID == patch.SnapshotOID
 			}) {
 				return out, errors.New("acceptance patch does not match its snapshot")
 			}

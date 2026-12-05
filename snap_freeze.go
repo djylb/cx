@@ -486,6 +486,9 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, isGit bo
 }
 func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Manifest, error) {
 	var m Manifest
+	if err := validateProjectRepositories(opts.Repositories); err != nil {
+		return "", m, err
+	}
 	store, e := snapStore()
 	if e != nil {
 		return "", m, e
@@ -497,6 +500,13 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 	src, e = filepath.EvalSymlinks(src)
 	if e != nil {
 		return "", m, e
+	}
+	for _, repo := range opts.Repositories {
+		if repo.Readonly {
+			if dir, err := repo.memberPath(ctx); err == nil && snapWithin(dir, src) {
+				return "", m, fmt.Errorf("snapshot source %s is inside read-only project member %s; select a Git member", src, dir)
+			}
+		}
 	}
 	capture := func() ([]byte, error) {
 		tmp, freezeErr := os.MkdirTemp("", "cx-freeze-")
@@ -512,7 +522,7 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 		if freezeErr != nil {
 			return nil, freezeErr
 		}
-		m = Manifest{Version: 1, Main: filepath.ToSlash(main), Workspace: layout.workspace}
+		m = Manifest{Main: filepath.ToSlash(main), Workspace: layout.workspace}
 		paths := make([]string, 0, len(layout.repos))
 		for p := range layout.repos {
 			paths = append(paths, p)
@@ -520,18 +530,21 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 		sort.Strings(paths)
 		var includeErr error
 		for _, p := range paths {
-			names, err := snapIncludes(p, layout.repos[p])
+			member := layout.repos[p]
+			names, err := snapIncludes(p, member.include)
 			if err != nil {
 				includeErr = errors.Join(includeErr, fmt.Errorf("%s: %w", p, err))
 			}
-			layout.repos[p] = names
+			member.include = names
+			layout.repos[p] = member
 		}
 		if includeErr != nil {
 			return nil, includeErr
 		}
 		for i, p := range paths {
+			member := layout.repos[p]
 			if snapWithin(p, store) {
-				if !layout.git {
+				if !member.isGit {
 					return nil, errors.New("store inside source directory")
 				}
 				g := snapGit{ctx: ctx, dir: p}
@@ -547,9 +560,15 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 			if h != "" && h != "HEAD" && !snapWithin(p, src) {
 				h = "HEAD..HEAD"
 			}
-			r, repoErr := snapCapture(ctx, p, store, d, h, layout.git, layout.repos[p])
+			if member.readonly {
+				h = ""
+			}
+			r, repoErr := snapCapture(ctx, p, store, d, h, member.isGit, member.include)
 			if repoErr != nil {
 				var nested nestedGitMetadata
+				if member.readonly {
+					return nil, fmt.Errorf("read-only project member %s: %w", p, repoErr)
+				}
 				if len(opts.Repositories) > 0 && errors.As(repoErr, &nested) {
 					repoErr = projectSnapshotSourceError(src, opts.Repositories, nested)
 				}
@@ -560,8 +579,10 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 				return nil, repoErr
 			}
 			r.Path = filepath.ToSlash(rel)
+			r.Readonly = member.readonly
 			m.Repositories = append(m.Repositories, r)
 		}
+		m.Version = m.formatVersion()
 		if freezeErr = m.validate(); freezeErr != nil {
 			return nil, freezeErr
 		}
