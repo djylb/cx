@@ -26,6 +26,7 @@ type submissionOrigin struct {
 	ModuleOptions []string `json:",omitempty"`
 	CleanBase     bool
 	Command       bool
+	Committed     bool `json:",omitempty"`
 }
 
 func originFile(host, id, gen string) (string, error) {

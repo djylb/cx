@@ -42,7 +42,7 @@ type ctlOptions struct {
 	hosts, projects, channels, sets, argv, pos, images, own                         []string
 	interval                                                                        time.Duration
 	max                                                                             int
-	cleanBase, all, explicitSession, noSession, cache, submission                   bool
+	cleanBase, committed, all, explicitSession, noSession, cache, submission        bool
 	full, json, log, path, watch, any, wait, raw, refresh, fromStart                bool
 	inplace, interactive, web, hard, network, noNetwork                             bool
 	command, reuse, sync, force, noTools, messages, latest, now                     bool
@@ -58,7 +58,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"exit-code": &o.exitCode,
 		"no-accept": &o.noAccept, "reads": &o.reads,
 		"incremental": &o.incremental, "allow-conflicts": &o.allowConflicts,
-		"submission": &o.submission, "all": &o.all, "clean-base": &o.cleanBase,
+		"submission": &o.submission, "all": &o.all, "clean-base": &o.cleanBase, "committed": &o.committed,
 		"cache":      &o.cache,
 		"no-session": &o.noSession,
 		"refresh":    &o.refresh, "cmd": &o.command, "reuse": &o.reuse,

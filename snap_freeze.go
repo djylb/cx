@@ -163,6 +163,28 @@ func checkSnapshotFilters(g snapGit, names []byte) error {
 	return nil
 }
 
+// snapCommittedTree returns HEAD's tree so edits in progress neither block
+// nor leak into the snapshot. The stage reaches HEAD's objects through its
+// alternates, so no file is read from the working tree.
+func snapCommittedTree(source snapGit, head string, member snapshotMember) (string, error) {
+	if head == "" {
+		return "", fmt.Errorf("%s: --committed requires a commit; this repository has no HEAD", source.dir)
+	}
+	if len(member.include) > 0 {
+		return "", fmt.Errorf("%s: --committed cannot add snapshot include files; they are not in HEAD", source.dir)
+	}
+	b, e := source.input(nil, "ls-tree", "-rz", head)
+	if e != nil {
+		return "", e
+	}
+	for _, v := range snapList(string(b)) {
+		if meta, n, _ := strings.Cut(v, "\t"); strings.HasPrefix(meta, "160000 ") {
+			return "", fmt.Errorf("%s: snapshot does not support Git submodule %q in HEAD. Dispatch from another worktree without the submodule", source.dir, n)
+		}
+	}
+	return source.get("rev-parse", "--verify", head+"^{tree}")
+}
+
 func snapStage(source, stage snapGit, head, tmp string, member snapshotMember) (string, error) {
 	include := member.include
 	modes := map[string]string{}
@@ -355,7 +377,7 @@ func snapStage(source, stage snapGit, head, tmp string, member snapshotMember) (
 	}
 	return stage.get("write-tree")
 }
-func snapCapture(ctx context.Context, repo, store, tmp, history string, member snapshotMember) (SnapshotRepo, error) {
+func snapCapture(ctx context.Context, repo, store, tmp, history string, member snapshotMember, committed bool) (SnapshotRepo, error) {
 	r := SnapshotRepo{Include: member.include, Readonly: member.readonly}
 	g := snapGit{ctx: ctx, dir: repo}
 	identity, format, head := repo, "sha1", ""
@@ -397,7 +419,12 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, member s
 			return r, objectsErr
 		}
 	}
-	tree, e := snapStage(g, stage, head, tmp, member)
+	var tree string
+	if committed && member.isGit {
+		tree, e = snapCommittedTree(g, head, member)
+	} else {
+		tree, e = snapStage(g, stage, head, tmp, member)
+	}
 	if e != nil {
 		return r, e
 	}
@@ -575,7 +602,7 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 			if member.readonly {
 				h = ""
 			}
-			r, repoErr := snapCapture(ctx, p, store, d, h, member)
+			r, repoErr := snapCapture(ctx, p, store, d, h, member, opts.Committed && !member.readonly)
 			if repoErr != nil {
 				var nested nestedGitMetadata
 				if member.readonly {

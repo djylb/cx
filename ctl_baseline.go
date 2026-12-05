@@ -194,6 +194,7 @@ func submitRebase(ctx context.Context, host, sourceHost, dest, result, id string
 	opts.noNetwork = !slices.Contains(origin.JobOptions, "--network")
 	opts.noTools = !slices.Contains(origin.JobOptions, "--job-tools")
 	opts.history = origin.History
+	opts.committed = origin.Committed
 	opts.cleanBase = origin.CleanBase
 	opts.role = origin.Role
 	opts.parent = origin.Parent

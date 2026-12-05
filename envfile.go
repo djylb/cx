@@ -480,7 +480,7 @@ func checkResumeProfile(root, recorded, requested string) error {
 	return err
 }
 
-// shimPath prepends the shim directories of installed version managers (mise, asdf, pyenv, rbenv) that are not
+// shimPath prepends the shim directories of installed version managers (mise, asdf, pyenv, rbenv, rustup) that are not
 // already on PATH. Which manager exists is a fixed fact (its directory); versions are resolved by the shims.
 func shimPath(current string) string {
 	home, err := os.UserHomeDir()
@@ -490,6 +490,8 @@ func shimPath(current string) string {
 	dirs := []struct{ env, base, sub string }{
 		{"MISE_DATA_DIR", ".local/share/mise", "shims"}, {"ASDF_DATA_DIR", ".asdf", "shims"},
 		{"PYENV_ROOT", ".pyenv", "shims"}, {"RBENV_ROOT", ".rbenv", "shims"},
+		// rustup's proxies (cargo, rustc) resolve the toolchain themselves.
+		{"CARGO_HOME", ".cargo", "bin"},
 		// The managers' own executables (e.g. `mise exec ...`): mise installs to ~/.local/bin by default.
 		{"", ".local", "bin"}, {"ASDF_DIR", ".asdf", "bin"}, {"PYENV_ROOT", ".pyenv", "bin"}, {"RBENV_ROOT", ".rbenv", "bin"},
 	}

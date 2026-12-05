@@ -26,6 +26,8 @@ type FreezeOptions struct {
 	Project      string
 	History      string
 	Repositories []projectRepository
+	// Committed freezes each Git member's HEAD tree and ignores the working tree.
+	Committed bool
 }
 
 // Manifest describes a frozen snapshot.

@@ -53,10 +53,10 @@ func defaultSubmitHost() string {
 }
 func submitSnapshot(ctx context.Context, src, project string, o ctlOptions, def projectDefinition) (SnapshotID, error) {
 	if o.snapshot == "" {
-		sid, _, e := Freeze(ctx, src, FreezeOptions{History: o.history, Project: project, Repositories: def.Repositories})
+		sid, _, e := Freeze(ctx, src, FreezeOptions{History: o.history, Committed: o.committed, Project: project, Repositories: def.Repositories})
 		return sid, e
 	}
-	if o.history != "" || !snapHex(o.snapshot, 64) {
+	if o.history != "" || o.committed || !snapHex(o.snapshot, 64) {
 		return "", errors.New("invalid pinned snapshot or incompatible history")
 	}
 	return SnapshotID(o.snapshot), nil
@@ -336,7 +336,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 				return errors.New("read-only project members require a snapshot-backed job")
 			}
 		}
-		if host != "local" || o.snapshot != "" || o.history != "" || o.cleanBase {
+		if host != "local" || o.snapshot != "" || o.history != "" || o.committed || o.cleanBase {
 			return errors.New("inplace requires local without a snapshot")
 		}
 		req.Source = src
@@ -531,7 +531,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	if e != nil {
 		return e
 	}
-	origin := submissionOrigin{Source: canonical, Snapshot: req.Snapshot, JobOptions: req.Options, ModuleOptions: o.moduleArguments(), Role: req.Role, Parent: req.Parent, Command: o.command, History: o.history, CleanBase: o.cleanBase}
+	origin := submissionOrigin{Source: canonical, Snapshot: req.Snapshot, JobOptions: req.Options, ModuleOptions: o.moduleArguments(), Role: req.Role, Parent: req.Parent, Command: o.command, History: o.history, Committed: o.committed, CleanBase: o.cleanBase}
 	if req.RequiredCapability != "" {
 		// Older nodes also need to see the requirement when parsing start flags.
 		req.Options = append(req.Options, "--require", string(req.RequiredCapability))
@@ -758,7 +758,7 @@ func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 			}
 		}
 	}
-	o.batch, o.history = "", ""
+	o.batch, o.history, o.committed = "", "", false
 	var first error
 	for _, row := range jobs {
 		rowOptions := o

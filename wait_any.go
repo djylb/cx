@@ -201,15 +201,15 @@ func registerWaitObserver(ctx context.Context, path, label, alternative string) 
 	if observer == nil {
 		owner, readErr := readSharedFile(record)
 		if readErr != nil {
-			diagnosticf("cx wait --any: another process is waiting on %s (cannot read observer record: %v). Stop it or %s.\n", label, readErr, alternative)
+			diagnosticf("cx wait: another process is waiting on %s (cannot read observer record: %v). Stop it or %s.\n", label, readErr, alternative)
 		} else if pid := waitObserverPID(string(owner)); pid > 0 && observerProcessExited(pid) {
 			hint := "search for the lock file in Resource Monitor's Associated Handles"
 			if runtime.GOOS != "windows" {
 				hint = "run lsof -- " + shellQuote(path)
 			}
-			diagnosticf("cx wait --any: another process is waiting on %s. The recorded PID %d has exited, but another process still holds the lock at %q. To locate the holder, %s. You can also %s.\n", label, pid, path, hint, alternative)
+			diagnosticf("cx wait: another process is waiting on %s. The recorded PID %d has exited, but another process still holds the lock at %q. To locate the holder, %s. You can also %s.\n", label, pid, path, hint, alternative)
 		} else {
-			diagnosticf("cx wait --any: another process is waiting on %s (%s). Stop it by PID or %s.\n", label, owner, alternative)
+			diagnosticf("cx wait: another process is waiting on %s (%s). Stop it by PID or %s.\n", label, owner, alternative)
 		}
 		return nil, ctlExit(2)
 	}

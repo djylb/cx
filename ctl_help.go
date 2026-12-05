@@ -15,7 +15,7 @@ type ctlCommand struct {
 }
 
 const submissionSessionFlags = "session no-session"
-const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept require " + submissionSessionFlags
+const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history committed input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept require " + submissionSessionFlags
 const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json"
 const projectInitUsage = "NAME --repo DIR [DIR ...] [--context DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
 
@@ -77,7 +77,7 @@ var ctlCommands = map[string]ctlCommand{
 	"settings":     {"JOB --scope turn|thread [--model MODEL] [--effort EFFORT]", "Update agent turn or thread settings.", ""},
 	"setup":        {"HOST", "Install or update cx on an execution host.", ""},
 	"show":         {"JOB", "Show a job, turn or controller submission receipt.", "full json turn max-bytes submission"},
-	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history json"},
+	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history committed json"},
 	"status":       {"JOB|HOST", "Print job status or list jobs on a configured host.", "json"},
 	"tail":         {"JOB", "Follow job progress, agent messages or raw output.", "raw messages cursor since from-start timeout"},
 	"test":         {"[TEST-ARGS ...]", "Run the executable configured by CX_TEST_COMMAND.", ""},
@@ -283,7 +283,7 @@ var ctlFlagDescriptions = map[string]string{
 	"allow-conflicts": "write merge results with conflicts and exit nonzero",
 	"all":             "include every session", "any": "select multiple jobs",
 	"batch": "read TSV `FILE` with tag, prompt file, and optional JSON module array", "chat": "watch `CHANNEL` (repeatable)",
-	"clean-base": "require a clean Git baseline", "cmd": "run command arguments after --",
+	"clean-base": "require a clean Git baseline", "committed": "snapshot each Git member's committed HEAD, ignoring uncommitted edits", "cmd": "run command arguments after --",
 	"continue": "continue an existing `JOB`", "cwd": "remote working `DIR` (node default when unset)",
 	"dir": "source `DIR` (defaults to the current directory)", "effort": "reasoning `LEVEL` (engine default, or high with --hard)",
 	"engine": "agent `ENGINE`: " + strings.Join(engineNames(), " or ") + " (default " + defaultEngine + ")", "env": "set `NAME=VALUE` (repeatable)",

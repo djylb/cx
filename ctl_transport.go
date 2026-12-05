@@ -717,7 +717,7 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 		}
 		if !opts.replay || i+1 >= maxAttempts || ctx.Err() != nil || h.SSH == "" {
 			if !opts.diagnose {
-				return reply{}, fmt.Errorf("%w: %v %s", ctlExit(9), err, cleanDiag(diag.Bytes()))
+				return reply{}, fmt.Errorf("%w: %s%v %s", ctlExit(9), h.unreachable(err, diag.String(), i+1), err, cleanDiag(diag.Bytes()))
 			}
 			if opts.observation != "" {
 				diagnosticf("%s: transport unavailable after attempt %d (%s): %s\n",
@@ -737,6 +737,16 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 		}
 	}
 }
+
+// unreachable names the host and route when SSH never reached the node, so a
+// relay or network outage reads differently from a node or job failure.
+func (h endpoint) unreachable(err error, diag string, attempts int) string {
+	if interrupted, _ := sshRouteFailure(err, diag); !interrupted || h.SSH == "" {
+		return ""
+	}
+	return fmt.Sprintf("host %s unreachable via ssh %s after %d attempt(s); check the network or relay, then retry: ", h.name, h.SSH, attempts)
+}
+
 func (r reply) output() error {
 	if _, err := os.Stdout.Write(r.data); err != nil {
 		return err
