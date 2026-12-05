@@ -17,8 +17,11 @@ func (r *runner) retryableFirstFailure(id string) (bool, error) {
 	}
 	// A report can be durable before the status that selects it.
 	ref, err := findTurnReport(r.dir, id)
-	if err != nil || ref.Turn != "" {
-		return ref.Retryable, err
+	if err != nil {
+		return false, err
+	}
+	if ref.Turn != "" {
+		return ref.Retryable, nil
 	}
 	if !r.firstTurnWithoutActivity || r.s.ChangedFiles != 0 {
 		return false, nil

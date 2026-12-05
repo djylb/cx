@@ -163,11 +163,12 @@ func checkSnapshotFilters(g snapGit, names []byte) error {
 	return nil
 }
 
-func snapStage(source, stage snapGit, head, tmp string, isGit bool, include []string) (string, error) {
+func snapStage(source, stage snapGit, head, tmp string, member snapshotMember) (string, error) {
+	include := member.include
 	modes := map[string]string{}
 	tracked := map[string]bool{}
 	indexed := map[string]string{}
-	if isGit {
+	if member.isGit {
 		entries, e := source.input(nil, "ls-files", "--stage", "-z")
 		if e != nil {
 			return "", e
@@ -248,7 +249,13 @@ func snapStage(source, stage snapGit, head, tmp string, isGit bool, include []st
 				return relErr
 			}
 			if strings.EqualFold(d.Name(), ".git") {
-				return nestedGitMetadata(filepath.ToSlash(n))
+				if !member.readonly || filepath.Dir(p) != source.dir {
+					return nestedGitMetadata(filepath.ToSlash(n))
+				}
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if !d.IsDir() {
 				modes[filepath.ToSlash(n)] = ""
@@ -348,12 +355,12 @@ func snapStage(source, stage snapGit, head, tmp string, isGit bool, include []st
 	}
 	return stage.get("write-tree")
 }
-func snapCapture(ctx context.Context, repo, store, tmp, history string, isGit bool, include []string) (SnapshotRepo, error) {
-	r := SnapshotRepo{Include: include}
+func snapCapture(ctx context.Context, repo, store, tmp, history string, member snapshotMember) (SnapshotRepo, error) {
+	r := SnapshotRepo{Include: member.include, Readonly: member.readonly}
 	g := snapGit{ctx: ctx, dir: repo}
 	identity, format, head := repo, "sha1", ""
 	var e error
-	if isGit {
+	if member.isGit {
 		identity, e = projectRepoIdentity(ctx, repo)
 		if e != nil {
 			return r, e
@@ -378,7 +385,7 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, isGit bo
 	if _, e = g.get("init", "-q", "--bare", "--object-format="+format, stage.dir); e != nil {
 		return r, e
 	}
-	if isGit {
+	if member.isGit {
 		obj, objectsErr := g.get("rev-parse", "--path-format=absolute", "--git-path", "objects")
 		if objectsErr != nil {
 			return r, objectsErr
@@ -390,11 +397,11 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, isGit bo
 			return r, objectsErr
 		}
 	}
-	tree, e := snapStage(g, stage, head, tmp, isGit, include)
+	tree, e := snapStage(g, stage, head, tmp, member)
 	if e != nil {
 		return r, e
 	}
-	if history != "" && (history != "HEAD" || isGit) {
+	if history != "" && (history != "HEAD" || member.isGit) {
 		if head == "" {
 			return r, errors.New("history requires committed HEAD")
 		}
@@ -563,7 +570,7 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 			if member.readonly {
 				h = ""
 			}
-			r, repoErr := snapCapture(ctx, p, store, d, h, member.isGit, member.include)
+			r, repoErr := snapCapture(ctx, p, store, d, h, member)
 			if repoErr != nil {
 				var nested nestedGitMetadata
 				if member.readonly {
@@ -579,7 +586,6 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 				return nil, repoErr
 			}
 			r.Path = filepath.ToSlash(rel)
-			r.Readonly = member.readonly
 			m.Repositories = append(m.Repositories, r)
 		}
 		m.Version = m.formatVersion()

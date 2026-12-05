@@ -147,36 +147,49 @@ func deployJob(ctx context.Context, hs endpoints, h endpoint, q queuedJob, repor
 	if e != nil {
 		return e
 	}
-	var r reply
-	if h.SSH != "" || q.Rebase != "" {
+	packet := h.SSH != "" || q.Rebase != ""
+	var args []string
+	if packet {
 		if e = sendTask(ctx, h, req, data, func(n int64) { report("packet", n) }); e != nil {
 			return e
 		}
-		report("registering", 0)
-		e = retryTransfer(ctx, func() error {
-			var err error
-			r, err = h.invoke(ctx, 2*time.Minute, false, "start-installed-task", req.ID, snapSum(data))
-			return err
-		})
+		args = []string{"start-installed-task", req.ID, snapSum(data)}
 	} else {
-		report("registering", 0)
-		r, e = h.call(ctx, 2*time.Minute, "start-job", string(data))
+		args = []string{"start-job", string(data)}
+	}
+	report("registering", 0)
+	var runID string
+	register := func() error {
+		r, err := h.invoke(ctx, 2*time.Minute, false, args...)
+		if err != nil {
+			return err
+		}
+		if r.code == 9 {
+			return fmt.Errorf("node registration unconfirmed: %w", ctlExit(9))
+		}
+		if r.code != 0 {
+			return r.output()
+		}
+		var receipt status
+		if err = json.Unmarshal(r.data, &receipt); err != nil {
+			return errors.Join(ctlExit(9), err)
+		}
+		if receipt.RunID == "" {
+			return errors.Join(ctlExit(9), errors.New("node registration receipt has no run ID"))
+		}
+		runID = receipt.RunID
+		return nil
+	}
+	if packet {
+		e = retryTransfer(ctx, register)
+	} else {
+		e = register()
 	}
 	if e != nil {
 		return e
 	}
-	if r.code != 0 {
-		return r.output()
-	}
-	var ack status
-	if e = json.Unmarshal(r.data, &ack); e != nil {
-		return errors.Join(ctlExit(9), e)
-	}
-	if ack.RunID == "" {
-		return errors.Join(ctlExit(9), errors.New("node registration receipt has no run ID"))
-	}
-	registered(ack.RunID)
-	origin, e := originFile(req.Host, req.ID, ack.RunID)
+	registered(runID)
+	origin, e := originFile(req.Host, req.ID, runID)
 	if e != nil {
 		return e
 	}

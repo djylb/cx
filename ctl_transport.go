@@ -818,8 +818,8 @@ func relayNode(ctx context.Context, args []string) error {
 		if s := cleanDiag(diag.Bytes()); s != "" {
 			diagnosticf("%s", s)
 		}
-		if errors.Is(e, errWireSilence) {
-			diagnosticf("cx: relay to %s: no progress: %v\n", dest.SSH, e)
+		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+			diagnosticf("cx: relay to %s: transport interrupted: %v\n", dest.SSH, e)
 			return ctlExit(255)
 		}
 		if ex, ok := errors.AsType[*exec.ExitError](e); ok {

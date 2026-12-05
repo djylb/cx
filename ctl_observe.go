@@ -225,11 +225,8 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 	}
 	chatProject := o.project
 	if op == "overview" && chatProject == "" {
-		var e error
-		chatProject, e = defaultProject(ctx)
-		if e != nil {
-			return e
-		}
+		// A local project is only a default for channel tips.
+		chatProject, _ = defaultProject(ctx)
 	}
 	prev := map[string]string{}
 	reportedCacheWarning := map[string]bool{}

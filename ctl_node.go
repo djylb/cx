@@ -359,11 +359,11 @@ func nodeControl(ctx context.Context, a []string) error {
 		}
 	case "overview":
 		if len(a) == 4 {
-			return nodeRows(ctx, root, a[1], a[2], a[3])
+			return nodeRows(ctx, root, a[1], a[2], a[3], true)
 		}
 	case "rows":
 		if len(a) == 3 {
-			return nodeRows(ctx, root, a[1], a[2], "")
+			return nodeRows(ctx, root, a[1], a[2], "", false)
 		}
 	case "show":
 		if len(a) == 4 {

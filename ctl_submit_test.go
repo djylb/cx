@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +11,89 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestRunRegistrationReplaysThroughRelay(t *testing.T) {
+	f := newControllerFixture(t)
+	cfg := fmt.Sprintf(`
+[hosts.target]
+ssh = "target"
+via = "relay"
+platform = %[1]q
+cx = %[2]q
+[hosts.relay]
+ssh = "relay"
+platform = %[1]q
+cx = %[2]q
+`, runtime.GOOS+"/"+runtime.GOARCH, f.cx)
+	snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), cfg)
+	shim := filepath.Join(f.home, "registration-ssh.py")
+	snapWriteTest(t, shim, `
+import json, os, pathlib, subprocess, sys
+host, shell = sys.argv[sys.argv.index("--") + 1:]
+if host != "target" or not shell.endswith(" node wire"):
+    os.execl("/bin/sh", "sh", "-c", shell)
+data = sys.stdin.buffer.read()
+req = json.loads(data)
+if req["Args"][0] != "start-installed-task":
+    result = subprocess.run(["/bin/sh", "-c", shell], input=data)
+    sys.exit(result.returncode)
+root = pathlib.Path(os.environ["CX_REGISTRATION_FIXTURE"])
+calls = root / "registrations"
+attempt = len(calls.read_text().splitlines()) if calls.exists() else 0
+with calls.open("a") as log:
+    log.write(json.dumps(req["Args"]) + "\n")
+if attempt == 0:
+    req["Budget"] = 1
+    result = subprocess.run(["/bin/sh", "-c", shell], input=json.dumps(req).encode())
+    sys.exit(result.returncode if result.returncode != 0 else 99)
+if attempt == 1:
+    result = subprocess.run(["/bin/sh", "-c", shell], input=data, stdout=subprocess.PIPE)
+    if result.returncode != 0:
+        sys.exit(result.returncode)
+    (root / "lost-receipt").write_bytes(result.stdout)
+    print("Connection reset by peer", file=sys.stderr)
+    sys.exit(255)
+result = subprocess.run(["/bin/sh", "-c", shell], input=data)
+sys.exit(result.returncode)
+`)
+	writeCredentialFixture(t, filepath.Join(f.home, "ssh"), "#!/bin/sh\nexec "+shellQuote(pythonExe)+" "+shellQuote(shim)+" \"$@\"\n", 0700)
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CX_REGISTRATION_FIXTURE", f.home)
+	t.Setenv("CX_PUBLISH_RETRY_WINDOW", "60")
+	source, counter := filepath.Join(f.home, "source"), filepath.Join(f.home, "executions")
+	snapWriteTest(t, filepath.Join(source, "input"), "fixture")
+	out := cliOutput(t, 0, nil, f.cx, "run", "target", source, "replay", "--sync", "--cmd", "--",
+		"/bin/sh", "-c", "echo executed >> \"$1\"", "sh", counter)
+	if strings.TrimSpace(string(out)) != "p/replay" {
+		t.Fatalf("unexpected submission ID: %s", out)
+	}
+	cliOutput(t, 0, nil, f.cx, "wait", "target:p/replay", "--timeout", "30s")
+	executions, err := os.ReadFile(counter)
+	if err != nil || string(executions) != "executed\n" {
+		t.Fatalf("command executions: %q (%v)", executions, err)
+	}
+	calls, err := os.ReadFile(filepath.Join(f.home, "registrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := bytes.Split(bytes.TrimSpace(calls), []byte("\n")); len(lines) != 3 ||
+		!bytes.Equal(lines[0], lines[1]) || !bytes.Equal(lines[0], lines[2]) {
+		t.Fatalf("registration did not replay the same packet three times: %s", calls)
+	}
+	lost, err := os.ReadFile(filepath.Join(f.home, "lost-receipt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original status
+	if err = json.Unmarshal(lost, &original); err != nil || original.RunID == "" {
+		t.Fatalf("original receipt: %s (%v)", lost, err)
+	}
+	progress := cliOutput(t, 0, nil, f.cx, "show", "target:p/replay", "--submission")
+	var submitted submissionProgress
+	if err = json.Unmarshal(progress, &submitted); err != nil || submitted.State != "submitted" || submitted.RunID != original.RunID {
+		t.Fatalf("submission progress: %s (%v), want run %s", progress, err, original.RunID)
+	}
+}
 
 func TestSnapshotOwnership(t *testing.T) {
 	ctx := snapTestCtx(t)

@@ -536,8 +536,11 @@ func TestWaitJobRPCLeavesTransportTimeInShortPoll(t *testing.T) {
 	bounded, stop := timeshim.WithTimeout(clockContext(ctx, clock), clock, 14*time.Second)
 	defer stop()
 	r, err := waitJobRPC(bounded, endpoint{SSH: "fixture", CX: f.cx}, waitPollRequest{Limit: waitPollInterval})
-	if err != nil || r.code != 0 {
-		t.Fatalf("wait-poll failed: %v (exit %d)", err, r.code)
+	if err != nil {
+		t.Fatalf("wait-poll failed: %v", err)
+	}
+	if r.code != 0 {
+		t.Fatalf("wait-poll exit %d", r.code)
 	}
 	var frame invocation
 	if err = json.Unmarshal(r.data, &frame); err != nil || len(frame.Args) != 2 {

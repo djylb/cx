@@ -669,9 +669,13 @@ func scanCachePins(ctx context.Context, root string, measurement *cacheMeasureme
 			reason = cachePinState(root, pin.Job, entry.Name())
 		}
 		use, readErr := readGoBuildPin(root, entry.Name(), pin)
-		if readErr != nil && reason != "" && reason != "terminal" {
-			// A damaged binding must never make a live partition evictable.
-			use = goBuildPin{Partition: allGoBuildPartitions, Legacy: true}
+		if readErr != nil {
+			// A damaged binding must never make a live partition evictable;
+			// an expired one records no partition.
+			use = goBuildPin{}
+			if reason != "" && reason != "terminal" {
+				use = goBuildPin{Partition: allGoBuildPartitions, Legacy: true}
+			}
 		}
 		row := cacheRunPin{Run: entry.Name(), Job: pin.Job, Target: pin.Target, GoBuild: use.Partition, Reason: reason,
 			LegacyGoBuild: use.Legacy}

@@ -86,12 +86,6 @@ func (r projectRepository) memberPath(ctx context.Context) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("%s is not a directory", path)
 	}
-	// Checking for metadata directly also catches an invalid Git checkout.
-	if _, err = os.Lstat(filepath.Join(path, ".git")); err == nil {
-		return "", fmt.Errorf("%s is a Git checkout", path)
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
 	if bare, err := (snapGit{ctx: ctx, dir: path}).get("rev-parse", "--is-bare-repository"); err == nil && bare == "true" {
 		return "", fmt.Errorf("%s is a bare Git repository", path)
 	}
@@ -328,13 +322,16 @@ func ctlProject(ctx context.Context, a []string) error {
 		if err != nil {
 			return ctlUsage(op, fmt.Errorf("--context %s: %w", path, err))
 		}
-		if seen[root] {
-			continue
-		}
 		for _, repo := range def.Repositories {
+			if root == repo.Path && repo.Readonly {
+				break
+			}
 			if snapWithin(repo.Path, root) || snapWithin(root, repo.Path) {
 				return ctlUsage(op, fmt.Errorf("--context %s overlaps project member %s", root, repo.Path))
 			}
+		}
+		if seen[root] {
+			continue
 		}
 		seen[root] = true
 		member.Path = root

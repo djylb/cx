@@ -75,7 +75,7 @@ var ctlCommands = map[string]ctlCommand{
 	"setup":        {"HOST", "Install or update cx on an execution host.", ""},
 	"show":         {"JOB", "Show a job, turn or controller submission receipt.", "full json turn max-bytes submission"},
 	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history json"},
-	"status":       {"JOB", "Print the current job status.", "json"},
+	"status":       {"JOB|HOST", "Print job status or list jobs on a configured host.", "json"},
 	"tail":         {"JOB", "Follow job progress, agent messages or raw output.", "raw messages cursor since from-start timeout"},
 	"test":         {"[TEST-ARGS ...]", "Run the executable configured by CX_TEST_COMMAND.", ""},
 	"threads":      {"JOB [loaded]", "List agent threads.", ""},

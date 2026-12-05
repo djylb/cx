@@ -126,10 +126,11 @@ printf 'ok\n'
 			stop()
 			t.Fatal(err)
 		}
-		defer func() {
+		// Hold every admitted query until the test ends.
+		t.Cleanup(func() {
 			stop()
 			_ = cmd.waitTransport()
-		}()
+		})
 	}
 	// Wait for both admitted queries to enter the fixture before checking
 	// that the next query never launches an SSH client.

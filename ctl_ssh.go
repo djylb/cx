@@ -75,7 +75,7 @@ type sshMaster struct {
 
 const sshGenerationBytes = 8
 
-func (m sshMaster) controlOption() string {
+func (m *sshMaster) controlOption() string {
 	socket := filepath.Join(filepath.Dir(m.state), "cm-%C-"+m.generation)
 	return "-oControlPath=" + strconv.Quote(filepath.ToSlash(socket))
 }
@@ -134,7 +134,7 @@ func endpointSSHOptions(ctx context.Context, host string) ([]string, sshMaster, 
 
 // The generation file is private and read and written under its lock. If a
 // controller dies during a write, a fresh generation repairs the short file.
-func (m sshMaster) current() (string, error) {
+func (m *sshMaster) current() (string, error) {
 	b, e := os.ReadFile(m.state)
 	if os.IsNotExist(e) {
 		return strings.TrimPrefix(filepath.Base(m.state), "master-"), nil
@@ -148,14 +148,14 @@ func (m sshMaster) current() (string, error) {
 	return m.next()
 }
 
-func (m sshMaster) next() (string, error) {
+func (m *sshMaster) next() (string, error) {
 	var nonce [sshGenerationBytes]byte
 	_, _ = rand.Read(nonce[:])
 	gen := hex.EncodeToString(nonce[:])
 	return gen, os.WriteFile(m.state, []byte(gen), 0600)
 }
 
-func (m sshMaster) retire(ctx context.Context) error {
+func (m *sshMaster) retire(ctx context.Context) error {
 	lock, e := lockUntil(ctx, m.state+".lock")
 	if e != nil {
 		return e

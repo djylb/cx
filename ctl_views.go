@@ -118,9 +118,8 @@ func workDir(dir string, s status) (string, error) {
 	}
 	return dir, nil
 }
-func nodeRows(ctx context.Context, root, p, session, chatProject string) error {
+func nodeRows(ctx context.Context, root, p, session, chatProject string, overview bool) error {
 	current := executableIdentity() // the cx installed on this node now
-	overview := chatProject != ""
 	now := statusTime(ctx)
 	rows := make([]fields, 0) // Encode an empty list as [].
 	var rate any
@@ -272,7 +271,7 @@ func nodeRows(ctx context.Context, root, p, session, chatProject string) error {
 	f["slots"] = slots
 	f["rate_limit"] = rate
 	f["unread"] = nil
-	if base := os.Getenv("CX_CHAT_LOCAL_ROOT"); base != "" {
+	if base := os.Getenv("CX_CHAT_LOCAL_ROOT"); base != "" && chatProject != "" {
 		tips, e := chatTips(ctx, base, chatProject)
 		if e != nil {
 			return e

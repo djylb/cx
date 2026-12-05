@@ -88,6 +88,12 @@ func TestProjectSnapshotFromMemberWorktree(t *testing.T) {
 }
 
 func TestProjectReadonlySnapshot(t *testing.T) {
+	t.Run("directory", func(t *testing.T) { testProjectReadonlySnapshot(t, false) })
+	t.Run("git", func(t *testing.T) { testProjectReadonlySnapshot(t, true) })
+}
+
+func testProjectReadonlySnapshot(t *testing.T, gitContext bool) {
+	t.Helper()
 	f := newControllerFixture(t)
 	ctx := snapTestCtx(t)
 	base := t.TempDir()
@@ -97,7 +103,25 @@ func TestProjectReadonlySnapshot(t *testing.T) {
 	cliOutput(t, 0, nil, "git", "-C", app, "init", "-q")
 	cliOutput(t, 0, nil, "git", "-C", app, "add", "--all")
 	cliOutput(t, 0, nil, "git", "-C", app, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "base")
+	if gitContext {
+		snapWriteTest(t, filepath.Join(input, "fixture.txt"), "committed input\n")
+		snapWriteTest(t, filepath.Join(input, ".gitignore"), "ignored.txt\n")
+		cliOutput(t, 0, nil, "git", "-C", input, "init", "-q")
+		cliOutput(t, 0, nil, "git", "-C", input, "add", "--all")
+		cliOutput(t, 0, nil, "git", "-C", input, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "context history")
+		snapWriteTest(t, filepath.Join(input, "fixture.txt"), "frozen input\n")
+		snapWriteTest(t, filepath.Join(input, "ignored.txt"), "ignored worktree data\n")
+		snapWriteTest(t, filepath.Join(input, ".git", "source-only"), "source metadata\n")
+	}
 	cliOutput(t, 0, nil, f.cx, "project", "init", "p", "--repo", app, "--context", input)
+	_, sourceDiag := cliStreams(t, 2, nil, f.cx, "snapshot", input, "--project", "p")
+	if !strings.Contains(sourceDiag, "is inside read-only project member") {
+		t.Fatal(sourceDiag)
+	}
+	_, overlap := cliStreams(t, 2, nil, f.cx, "project", "init", "overlap", "--repo", app, "--context", app)
+	if !strings.Contains(overlap, "overlaps project member") {
+		t.Fatal(overlap)
+	}
 	_, diag := cliStreams(t, 2, nil, f.cx, "project", "init", "bad", "--repo", app, "--context", input, "--include", "data:fixture.txt")
 	if !strings.Contains(diag, "cannot set integration_branch, publish, or include") {
 		t.Fatal(diag)
@@ -176,6 +200,18 @@ func TestProjectReadonlySnapshot(t *testing.T) {
 	if gitDir, gitErr := g.get("rev-parse", "--absolute-git-dir"); gitErr != nil || gitDir != filepath.Join(dst, ".git") {
 		t.Fatalf("context checkout Git directory: %q (%v)", gitDir, gitErr)
 	}
+	if gitContext {
+		b, readErr := os.ReadFile(filepath.Join(dst, "ignored.txt"))
+		if readErr != nil || string(b) != "ignored worktree data\n" {
+			t.Fatalf("ignored context file: %q (%v)", b, readErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(dst, ".git", "source-only")); !os.IsNotExist(statErr) {
+			t.Fatalf("source Git metadata in checkout: %v", statErr)
+		}
+		if count, gitErr := g.get("rev-list", "--count", "HEAD"); gitErr != nil || count != "1" {
+			t.Fatalf("context checkout history: %q (%v)", count, gitErr)
+		}
+	}
 	r := runner{root: state, c: config{Dir: prep.Source, Engine: "codex", Sandbox: "workspace-write"}}
 	params, err := r.codexThreadParams()
 	if err != nil {
@@ -235,5 +271,48 @@ func TestProjectReadonlyRejectsGitSettings(t *testing.T) {
 		if _, err := decodeProject(path); err == nil || !strings.Contains(err.Error(), "read-only project member /data") {
 			t.Errorf("%s: %v", setting, err)
 		}
+	}
+}
+
+func TestProjectIndependentStatusAndListings(t *testing.T) {
+	f := newControllerFixture(t)
+	t.Setenv("CX_PROJECT", "")
+	app := filepath.Join(f.home, "app")
+	cliOutput(t, 0, nil, "git", "init", "-q", app)
+	t.Chdir(app)
+	ssh := `#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift 2
+if [ "$#" -eq 0 ]; then exit 0; fi
+exec sh -c "$1"
+`
+	writeCredentialFixture(t, filepath.Join(f.home, "ssh"), ssh, 0700)
+	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := fmt.Sprintf("[hosts.linux]\nssh = 'linux'\ncx = %q\n", f.cx)
+	snapWriteTest(t, filepath.Join(f.home, ".config", "cx", "hosts.toml"), cfg)
+	cliOutput(t, 0, nil, f.cx, "exec", "local", "--project", "p", "--tag", "visible", "--wait", "--", "true")
+
+	check := func() {
+		t.Helper()
+		for _, args := range [][]string{
+			{"status", "linux", "--json"},
+			{"ls", "--host", "linux", "--all", "--json"},
+			{"overview", "--all", "--json"},
+			{"status", "linux:p/visible"},
+		} {
+			got := cliOutput(t, 0, nil, f.cx, args...)
+			if !strings.Contains(string(got), `"job":"visible"`) {
+				t.Fatalf("%v: %s", args, got)
+			}
+		}
+	}
+	check()
+	for _, project := range []string{"p", "q"} {
+		cliOutput(t, 0, nil, f.cx, "project", "init", project, "--repo", app)
+	}
+	check()
+	_, diag := cliStreams(t, 2, nil, f.cx, "run", "local", app, "ambiguous", "--cmd", "--", "true")
+	if !strings.Contains(diag, "repository belongs to multiple projects; use --project") {
+		t.Fatal(diag)
 	}
 }

@@ -745,7 +745,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		if forkRequirement != c.RequiredCapability {
 			return errors.New("fork shares the source checkout and must explicitly request the same worker capability")
 		}
-		if forkRequirement != "" && (workerWindow(ctx) == nil || workerWindow(ctx).DataDir == "") {
+		if c.RequiredCapability != "" && (workerWindow(ctx) == nil || workerWindow(ctx).DataDir == "") {
 			return fmt.Errorf("--require windows-elevated needs the configured Windows administrator worker; %s", elevatedSetup)
 		}
 		sourceWork, sourceErr := workDir(src, from)

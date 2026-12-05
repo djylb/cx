@@ -174,7 +174,14 @@ func startInstalledTask(ctx context.Context, id, hash string) error {
 	if snapSum(b) != hash {
 		return errors.New("task packet checksum mismatch")
 	}
-	return startNodeJob(ctx, string(b))
+	err := startNodeJob(ctx, string(b))
+	if err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		// The same digest can be replayed even if the launcher lost its
+		// acknowledgement after the node published the registration.
+		diagnosticf("cx: registration of %s unconfirmed: %v\n", id, errors.Join(err, ctx.Err()))
+		return ctlExit(9)
+	}
+	return err
 }
 
 func transferLock(ctx context.Context, path string) (*os.File, error) {

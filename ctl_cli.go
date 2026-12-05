@@ -448,6 +448,10 @@ func controller(ctx context.Context, a []string) error {
 		return ctlSubmit(ctx, hs, op, o)
 	case op == "doctor" || op == "ls" || op == "overview":
 		return displayHosts(ctx, hs, op, o)
+	case op == "status" && len(o.pos) == 1:
+		if _, configured := hs[o.pos[0]]; configured {
+			return displayHosts(ctx, hs, "ls", ctlOptions{hosts: o.pos, all: true, json: true})
+		}
 	case op == "wait" && o.any:
 		return ctlWaitAny(ctx, hs, o)
 	}

@@ -15,6 +15,10 @@ func commandTokenElevated() (bool, error) {
 	return false, fmt.Errorf("execution platform is %s; Windows process tokens are unavailable", runtime.GOOS)
 }
 
+// checkAdministratorPath has nothing to check: only Windows grants elevated
+// jobs a separate administrator path policy.
+//
+//goland:noinspection GoUnusedParameter
 func checkAdministratorPath(string) error { return nil }
 
 // The app-server runs in its own process group so that a stall restart can kill its commands too.
