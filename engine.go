@@ -81,6 +81,10 @@ var engines = []engineSpec{
 		modelLogin:  true,
 		versionArgs: []string{"--version"}, loginArgs: []string{"auth", "list", "--standalone", "--format", "json"},
 		loggedIn: `"connections":[{`},
+	// Antigravity shares the desktop app's sign-in and has no status command; the quota
+	// query succeeds only when signed in.
+	{name: "agy", binary: "agy", drv: agyDriver{}, models: agyModels,
+		versionArgs: []string{"--version"}, loginArgs: []string{"usage"}},
 }
 
 func engineNames() []string {

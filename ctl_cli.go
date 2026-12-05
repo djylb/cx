@@ -46,7 +46,8 @@ type ctlOptions struct {
 	full, json, log, path, watch, any, wait, raw, refresh, fromStart                bool
 	inplace, interactive, web, hard, network, noNetwork                             bool
 	command, reuse, sync, force, noTools, messages, latest, now                     bool
-	incremental, allowConflicts, brief, usage, active, noAccept, reads, exitCode    bool
+	incremental, allowConflicts, brief, usage, active, finished, noAccept, reads    bool
+	exitCode                                                                        bool
 	waitAll, allSessions                                                            bool
 }
 
@@ -54,7 +55,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 	f := cliFlags(op)
 	cmd := ctlCommands[op]
 	bools := map[string]*bool{
-		"usage": &o.usage, "active": &o.active,
+		"usage": &o.usage, "active": &o.active, "finished": &o.finished,
 		"exit-code": &o.exitCode,
 		"no-accept": &o.noAccept, "reads": &o.reads,
 		"incremental": &o.incremental, "allow-conflicts": &o.allowConflicts,

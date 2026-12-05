@@ -81,11 +81,11 @@ func TestControllerViews(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	listing := cliOutput(t, 0, nil, f.cx, "ls", "--all", "--role", "reviewer")
+	listing := cliOutput(t, 0, nil, f.cx, "ls", "--finished", "--all", "--role", "reviewer")
 	if !bytes.Contains(listing, []byte("p/review")) || bytes.Contains(listing, []byte("p/work")) {
 		t.Fatalf("role-filtered listing: %s", listing)
 	}
-	addressed := cliOutput(t, 0, nil, f.cx, "ls", "--all", "p/review")
+	addressed := cliOutput(t, 0, nil, f.cx, "ls", "--finished", "--all", "p/review")
 	if !bytes.Contains(addressed, []byte("p/review")) || bytes.Contains(addressed, []byte("p/work")) {
 		t.Fatalf("addressed listing: %s", addressed)
 	}

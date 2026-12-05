@@ -31,8 +31,12 @@ func (h *hostConfig) profile(name string) (hostProfile, error) {
 		return p, fmt.Errorf("unknown profile %q", name)
 	}
 	for engine := range p.EngineHomes {
-		if _, err := lookupEngine(engine); err != nil || engine == "" {
+		e, err := lookupEngine(engine)
+		if err != nil || engine == "" {
 			return p, fmt.Errorf("profile %q: engine_homes: unknown engine %q", name, engine)
+		}
+		if e.homeEnv == "" {
+			return p, fmt.Errorf("profile %q: engine_homes: engine %q has no selectable account directory", name, engine)
 		}
 	}
 	if name == "" {

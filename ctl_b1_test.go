@@ -102,7 +102,9 @@ func newControllerFixture(t *testing.T) controllerFixture {
 		t.Setenv(k, v)
 	}
 	for _, engine := range engines {
-		t.Setenv(engine.homeEnv, filepath.Join(dir, engine.name+"-account"))
+		if engine.homeEnv != "" {
+			t.Setenv(engine.homeEnv, filepath.Join(dir, engine.name+"-account"))
+		}
 	}
 	installFixtureEngines(t, dir)
 	joinFixtureWorkers(t, dir)

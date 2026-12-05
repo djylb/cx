@@ -78,7 +78,7 @@ func TestControllerListBrief(t *testing.T) {
 	if err := json.Unmarshal(out, &row); err != nil || row.Status != "done" || row.Phase != "ended" {
 		t.Fatalf("unexpected listing: %s (%v)", out, err)
 	}
-	out = cliOutput(t, 0, nil, f.cx, "ls", "--brief")
+	out = cliOutput(t, 0, nil, f.cx, "ls", "--finished", "--brief")
 	if !strings.Contains(string(out), "PHASE") || !strings.Contains(string(out), "ended") {
 		t.Fatalf("unexpected table: %s", out)
 	}

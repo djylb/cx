@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/djylb/timeshim"
 )
 
 type hostReply struct {
@@ -146,6 +148,32 @@ func saveLSSnapshot(ctx context.Context, h endpoint, host string, snapshot lsSna
 	})
 }
 
+// settledListingAge is how long a finished job stays in the default listing.
+const settledListingAge = 24 * time.Hour
+
+// settledListing reports a finished job that no longer needs attention: it ended over
+// settledListingAge ago, has no pending close and no unapplied file changes.
+func settledListing(row fields, now time.Time) bool {
+	if activeListState(row["status"]) || row["pending_close_since"] != nil {
+		return false
+	}
+	if row["applied_turn"] == nil {
+		switch changed := row["changed_files"].(type) {
+		case json.Number:
+			if changed != "" && changed != "0" {
+				return false
+			}
+		case float64:
+			if changed != 0 {
+				return false
+			}
+		}
+	}
+	last, _ := row["last_event_time"].(string)
+	at, err := time.Parse(time.RFC3339Nano, last)
+	return err == nil && now.Sub(at) > settledListingAge
+}
+
 func activeListState(state any) bool {
 	switch state {
 	case "running", "queued", "submitting", "waiting":
@@ -237,6 +265,8 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 	reportedCacheWarning := map[string]bool{}
 	header := true
 	for ctx.Err() == nil {
+		hiddenFinished := 0
+		listedAt := timeshim.Or(contextClock(ctx)).Now()
 		ch := make(chan hostReply, len(names))
 		for _, name := range names {
 			h, e := hs.get(name)
@@ -400,6 +430,10 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				if (o.active && !activeListState(row["status"])) || filter != "" && id != filter || !matchesModuleListing(row, o) {
 					continue
 				}
+				if filter == "" && !o.json && !o.watch && !o.active && !o.finished && settledListing(row, listedAt) {
+					hiddenFinished++
+					continue
+				}
 				key := name + ":" + id
 				role := row["role"]
 				if o.role != "" && role != o.role {
@@ -486,6 +520,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				diagnosticf("cx ls: %s: cache warning: %s. Jobs unaffected. See cx host %s --cache\n", name, hostWarning, name)
 			}
 			reportedCacheWarning[name] = hostWarning != ""
+		}
+		if hiddenFinished > 0 && !o.watch {
+			diagnosticf("cx ls: %d jobs finished more than %s ago are hidden; use --finished to list them\n", hiddenFinished, settledListingAge)
 		}
 		if board != nil {
 			if err := board.write(&output, o.json); err != nil {

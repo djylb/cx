@@ -40,6 +40,10 @@ func TestControllerResumeModel(t *testing.T) {
 				writeCredentialFixture(t, filepath.Join(f.home, "claude"), claudeConversationFixture, 0700)
 				snapWriteTest(t, filepath.Join(work, "release-first"), "")
 				startFlags = append(startFlags, "--inplace")
+			case "agy":
+				writeCredentialFixture(t, filepath.Join(f.home, "agy"), agyConversationFixture, 0700)
+				snapWriteTest(t, filepath.Join(work, "release-first"), "")
+				startFlags = append(startFlags, "--inplace")
 			case "opencode":
 				writeCredentialFixture(t, filepath.Join(f.home, "opencode"), opencodeFixture, 0700)
 				old, next, thread = "anthropic/old-model", "another-provider/new-model", "ses_main"
@@ -205,6 +209,10 @@ func assertResumeEngineModel(t *testing.T, record, engine, thread string, want m
 	case "claude":
 		if flagValue(args, "--resume") != thread || flagValue(args, "--model") != want.Model || flagValue(args, "--effort") != want.Effort {
 			t.Fatalf("Claude argv %v", args)
+		}
+	case "agy":
+		if flagValue(args, "--conversation") != thread || flagValue(args, "--model") != want.Model || flagValue(args, "--effort") != want.Effort {
+			t.Fatalf("Antigravity argv %v", args)
 		}
 	case "opencode":
 		if flagValue(args, "--session") != thread || flagValue(args, "--model") != want.Model+"#"+want.Effort {

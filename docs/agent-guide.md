@@ -81,6 +81,14 @@ OpenCode's engine-wide login summary only says whether any integration is connec
 - Supported: resume, `cx fork` (the fork copies the source session when it starts, then waits for its first message), effort, job messaging tools, `--image` attachments with message text, read records, and cost in `cx ls --usage` and results. Usage covers the job's session and its subagent sessions as OpenCode records them, including compaction; it is marked `(partial)` when only the streamed steps of the main session could be counted. Cost is OpenCode's estimate from model prices, not a billed amount. A running turn can read queued messages with `cxrun_inbox`. Unread messages wait for the next turn. Not supported: steering a running turn, engine approvals and requests, engine RPC commands, `fork --through`, `--own`, image URLs, images without text, and `--env` values for the variables cx sets for OpenCode (`OPENCODE_CONFIG*`, the project-config and file-watcher switches, `OPENCODE_DISABLE_AUTOUPDATE`, `PWD`). cx rejects these at submission.
 - Each turn runs a private OpenCode server, so the account's background service is not involved. cx archives the job's sessions so they stay out of OpenCode's session lists. When a turn is interrupted or the runner stops, cx ends the server and the processes it started.
 
+### Use the Antigravity engine
+
+`--engine agy` runs each turn with the host's Antigravity CLI (`agy`) and continues the job's conversation on the next turn.
+
+- Sign in once with the Antigravity app or an interactive `agy` session on the execution account. List models with `cx models HOST --engine agy`; the reasoning level is part of the model ID, and `--effort` is passed through.
+- Sandbox: `read-only` denies file writes, shell commands and MCP tools. `workspace-write` allows workspace edits and runs shell commands in Antigravity's OS terminal sandbox; writes outside the workspace and to read-only project members are denied. The terminal sandbox needs unprivileged user namespaces on Linux and Windows 11 24H2 or later, otherwise commands are not confined. URL access needs `--network` or `--web-search`.
+- Not supported: job messaging tools (jobs run without them), images, fork, `--own`, steering, engine approvals and RPC commands, cost reporting.
+
 ### Mount project repositories and inputs
 
 Register the Git checkouts and any plain input directories the job needs.

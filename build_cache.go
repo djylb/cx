@@ -65,6 +65,9 @@ func addCacheWarning(f fields, root string, limit uint64) {
 	var stamp cacheScanStamp
 	if err := readJSON(cacheScanPath(root), &stamp); err == nil && stamp.PinnedBytes > limit {
 		when := "at last scan"
+		if !stamp.Finished.IsZero() {
+			when = "at last scan " + stamp.Finished.UTC().Format(time.RFC3339)
+		}
 		if stamp.Status == "partial" || stamp.Status == "failed" {
 			when = "from an earlier scan"
 			if stamp.Measurement != nil {

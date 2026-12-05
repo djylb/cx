@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -256,6 +257,30 @@ func queryEngineModels(ctx context.Context, e engineSpec, facts fields, c config
 		result.Status = "available"
 	}
 	return result
+}
+
+// agyModels lists `agy models` IDs. Reasoning effort is part of each model ID.
+func agyModels(ctx context.Context, c config) ([]modelInfo, error) {
+	cmd := engineCommand("agy", "models")
+	cmd.Dir = c.Dir
+	cmd.Env = overrideEnv(cmd.Environ(), c.localEnv)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if _, err := runBoundedCommand(ctx, nil, engineLoginTimeout, cmd, nil, nil); err != nil {
+		return nil, fmt.Errorf("agy models: %w", err)
+	}
+	models := make([]modelInfo, 0)
+	for line := range strings.SplitSeq(out.String(), "\n") {
+		id, _, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if id == "" || strings.ContainsAny(id, " .:") {
+			continue
+		}
+		models = append(models, modelInfo{ID: id})
+	}
+	if len(models) == 0 {
+		return nil, errors.New("agy models returned no model IDs")
+	}
+	return models, nil
 }
 
 func codexModels(ctx context.Context, c config) (models []modelInfo, err error) {

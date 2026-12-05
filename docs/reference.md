@@ -32,7 +32,7 @@ Review the execution host's `host.json` with `cx host HOST`. Update an individua
 | `cache_max_bytes` | Budget for cx-managed build and package caches. Defaults to the smaller of 50 GB and 10% of the state volume. Set an explicit byte count to override it. |
 | `env_file` | Private UTF-8 environment file for jobs. Use `KEY=VALUE`; blank lines and full-line comments are allowed. `${NAME}` expands to an earlier value in the file or the runner's environment (for example `PATH=C:\tools\bin;${PATH}`); everything else is literal. The last assignment for a key wins, and a job's own `--env` overrides it. |
 | `default_profile`, `profiles` | Default account name for new jobs and the map of named accounts. `run`, `agent`, and `exec` accept `--profile NAME`; continuation and resume keep the recorded profile. Fork inherits it by default. |
-| `profiles.<name>.engine_homes` | Maps `codex` to its `CODEX_HOME` directory, `claude` to its `CLAUDE_CONFIG_DIR` directory and `opencode` to its `OPENCODE_DB` database file. |
+| `profiles.<name>.engine_homes` | Maps `codex` to its `CODEX_HOME` directory, `claude` to its `CLAUDE_CONFIG_DIR` directory and `opencode` to its `OPENCODE_DB` database file. `agy` has no selectable account directory. |
 | `profiles.<name>.env_file` | Uses the profile's file in place of the host file. An omitted value inherits the host file. Relative profile and environment-file paths are resolved from the node state root. |
 | `psmux`, `mux_socket` | Windows psmux executable and server namespace. Defaults are `psmux` on PATH and `cx`. |
 | `mux_session` | Existing psmux session started from the signed-in desktop; jobs open as its windows. Unset starts each job in its own session. |
@@ -223,24 +223,25 @@ The controller records host disconnects and reconnects in `transport/HOST.log` u
 
 ## Engine capabilities
 
-| Capability | Codex (`codex`, default) | Claude Code (`claude`) | OpenCode (`opencode`) |
-| --- | --- | --- | --- |
-| Continue a session, recover with `resume`, set effort, use job messaging tools | Yes | Yes | Yes |
-| Change model and effort on `resume` | Yes | Yes | Yes |
-| Steer a running turn | Yes | Messages queue for the next turn | Messages queue for the next turn |
-| Fork | Yes, including `--through` | — | Whole session |
-| Engine approvals and requests, and engine RPC (for example `review`, `history`) | Yes | — | — |
-| Host model discovery (`cx models HOST`) | Models and reasoning efforts | Installation/login; models unknown | Models and known variants |
-| Attach images with `--image` or structured input | Yes | PNG, JPEG, GIF, or WebP. Local and embedded images are limited to 5 MiB and 8,000 pixels per side. Up to 100 images per message. | Local files; no image URLs |
-| Add writable roots on `cx node start` | Yes | Yes | Yes |
-| Limit writes with `--own` | Yes | Yes | — |
-| Confine `workspace-write` shell writes to the workspace | Yes | With `--own` | — |
-| Turn off command networking for `workspace-write` | `--no-network` | — | — |
-| Cost in usage views | — | — | Yes (OpenCode estimate; subagents included) |
+| Capability | Codex (`codex`, default) | Claude Code (`claude`) | OpenCode (`opencode`) | Antigravity (`agy`) |
+| --- | --- | --- | --- | --- |
+| Continue a session, recover with `resume`, set effort, use job messaging tools | Yes | Yes | Yes | Session, resume and effort; no job messaging tools |
+| Change model and effort on `resume` | Yes | Yes | Yes | Yes |
+| Steer a running turn | Yes | Messages queue for the next turn | Messages queue for the next turn | Messages queue for the next turn |
+| Fork | Yes, including `--through` | — | Whole session | — |
+| Engine approvals and requests, and engine RPC (for example `review`, `history`) | Yes | — | — | — |
+| Host model discovery (`cx models HOST`) | Models and reasoning efforts | Installation/login; models unknown | Models and known variants | Models (effort is part of the ID) |
+| Attach images with `--image` or structured input | Yes | PNG, JPEG, GIF, or WebP. Local and embedded images are limited to 5 MiB and 8,000 pixels per side. Up to 100 images per message. | Local files; no image URLs | — (text only) |
+| Add writable roots on `cx node start` | Yes | Yes | Yes | Yes |
+| Limit writes with `--own` | Yes | Yes | — | — |
+| Confine `workspace-write` shell writes to the workspace | Yes | With `--own` | — | Yes, with its OS terminal sandbox where the host supports it |
+| Turn off command networking for `workspace-write` | `--no-network` | — | — | — |
+| Cost in usage views | — | — | Yes (OpenCode estimate; subagents included) | — |
 
 - `workspace-write` is the default sandbox mode and enables networking by default. In Codex, `read-only` defaults to network off and can opt in with `--network`. For Claude Code, use `read-only` to give only file-reading tools by default. Its `workspace-write` mode gives edit and shell tools and requires networking enabled. Use an execution account suited to the task's permissions.
 - For a new snapshot-backed agent, repeat `--own PATH` with `cx run` or `cx agent` to limit workspace writes to existing files or directories. Linux Codex currently requires directories because its Bubblewrap backend cannot start with a writable file root. cx rejects those file grants before registration. Paths are relative to the main repository root. Use `../MEMBER/PATH` for a sibling snapshot repository. Managed caches and job temporary space remain writable. Claude Code requires its native Bash sandbox for scoped jobs.
 - OpenCode needs `--model PROVIDER/MODEL` and selects the model variant with `--effort`. It uses the provider's active connection in its database. OpenCode has no OS sandbox and cx does not emulate one: jobs keep the execution account's file and network access, and `read-only` only removes the edit and shell tools. Each turn runs a private OpenCode server, and cx archives the job's sessions.
+- Antigravity (`agy`) runs each turn with `agy --output-format stream-json` and continues the conversation with `--conversation`. It shares the sign-in of the Antigravity desktop app. cx passes session-only settings: `read-only` denies file writes, commands and MCP tools; `workspace-write` uses `accept-edits`, runs commands in Antigravity's OS terminal sandbox, adds writable roots by rule and denies writes to read-only project members; `danger-full-access` skips permission checks. Without `--network` or `--web-search`, URL access is denied. The terminal sandbox needs unprivileged user namespaces on Linux and Windows 11 24H2 or later; where it is unavailable, commands are not confined.
 - `--web-search` enables live web search. Claude Code and OpenCode also enable web fetch with this option or with `--network`. `danger-full-access` grants the execution account's access and is recorded as privileged.
 - For jobs submitted through the controller, job messaging tools are enabled by default. Use `--no-tools` to omit them. A direct node start opts in with `--job-tools`.
 - Check `cx COMMAND --help` for the engines supported by engine-specific commands. With Claude Code, keep its session directory writable so the job can continue.

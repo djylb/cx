@@ -42,7 +42,7 @@ func TestControllerListCachedHost(t *testing.T) {
 	ctx = clockContext(ctx, clock)
 	run := func(want ctlExit, args ...string) string {
 		t.Helper()
-		return observationCLIOutput(t, ctx, want, append([]string{"ls"}, args...)...)
+		return observationCLIOutput(t, ctx, want, append([]string{"ls", "--finished"}, args...)...)
 	}
 	live := run(0, "--json", "--project", "p")
 	if !strings.Contains(live, "selected") || strings.Contains(live, "other-") || strings.Contains(live, "stale") {
@@ -869,7 +869,7 @@ func TestListPreviewAndStructuredOutput(t *testing.T) {
 		}
 		return out
 	}
-	brief := []string{"ls", "--session", "fixture", "--brief"}
+	brief := []string{"ls", "--finished", "--session", "fixture", "--brief"}
 	full := cliOutput(t, 0, nil, f.cx, append(slices.Clone(brief), "--max-bytes=65536")...)
 	if out := checkPreview(brief, 8192, full); bytes.Contains(out, []byte("p/"+last+"\t")) {
 		t.Fatalf("expected the last fixture job to fall beyond the default preview")
@@ -1084,7 +1084,7 @@ func TestBriefListReportsCacheWarningOncePerHost(t *testing.T) {
 	}
 	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CX_HOSTS", "local,worker")
-	out, diag := cliStreams(t, 0, nil, f.cx, "ls", "--brief", "--all")
+	out, diag := cliStreams(t, 0, nil, f.cx, "ls", "--finished", "--brief", "--all")
 	if strings.Count(diag, "pinned cache exceeds") != 1 || !strings.Contains(diag, "cx host local --cache") ||
 		strings.Contains(diag, "worker") || strings.Contains(string(out), "cache over budget") {
 		t.Fatalf("cache diagnostic: stdout=%s stderr=%s", out, diag)
@@ -1094,7 +1094,7 @@ func TestBriefListReportsCacheWarningOncePerHost(t *testing.T) {
 			t.Errorf("missing %q: %s", row, out)
 		}
 	}
-	full := cliOutput(t, 0, nil, f.cx, "ls", "--all")
+	full := cliOutput(t, 0, nil, f.cx, "ls", "--finished", "--all")
 	if !strings.Contains(string(full), "done (cache warning: pinned caches over budget; job unaffected)") {
 		t.Fatalf("full cache warning: %s", full)
 	}

@@ -474,7 +474,7 @@ func TestHealthyDiskPeriodicScanReclaimsUnleasedCache(t *testing.T) {
 	}
 	f := fields{}
 	addCacheWarning(f, root, limit)
-	if got := f["cache_warning"]; got != "pinned cache exceeds cache_max_bytes (30 > 20 bytes at last scan); 30 protected bytes, 18 reclaimable bytes before maintenance, 0 released terminal run pins" {
+	if got := f["cache_warning"]; got != "pinned cache exceeds cache_max_bytes (30 > 20 bytes at last scan 1970-01-01T00:16:40Z); 30 protected bytes, 18 reclaimable bytes before maintenance, 0 released terminal run pins" {
 		t.Errorf("unexpected warning for pinned cache over budget: %v", got)
 	}
 	closeBestEffort(pinned)
