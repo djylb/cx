@@ -30,7 +30,7 @@ var ctlCommands = map[string]ctlCommand{
 	"chat-read":    {"CHANNEL", "Read channel messages.", "since cursor timeout max-bytes latest"},
 	"chat-wait":    {"CHANNEL", "Wait for matching channel messages.", "since cursor timeout mention max-bytes"},
 	"clean":        {"JOB", "Remove a terminal job's private state.", ""},
-	"close":        {"JOB [--json] [--timeout DURATION] [--cmd-id ID] [--reason TEXT]", "Close a job and wait for node cleanup. Reuse the same command ID to observe the operation.", "json timeout"},
+	"close":        {"JOB [--json] [--timeout DURATION] [--cmd-id ID] [--run-id ID] [--reason TEXT]", "Close a job and wait for node cleanup. Reuse the same command ID to observe the operation.", "json timeout"},
 	"compact":      {"JOB", "Request thread compaction. The receipt reports acceptance. Follow the result with cx tail JOB.", ""},
 	"deny":         {"JOB", "Deny a pending request.", ""},
 	"diff":         {"JOB", "Read recorded diff events.", ""},
@@ -56,9 +56,12 @@ var ctlCommands = map[string]ctlCommand{
 	"overview":     {"", "Summarize jobs and project channels.", "json project session all max-bytes"},
 	"patch":        {"JOB", "Show collected patch statistics or contents.", "turn since-turn incremental refresh full repo max-bytes"},
 	"plan":         {"JOB", "Read recorded plan events.", ""},
-	"project":      {"ls | list | show NAME | init " + projectInitUsage, "List, inspect, or initialize projects.", ""},
+	"project":      {"ls | list | show NAME | prune [--apply] | init " + projectInitUsage, "List, inspect, initialize, or prune projects.", ""},
 	"project-init": {projectInitUsage, "Initialize a project.", ""},
 	"project-ls":   {"", "List configured projects.", ""},
+
+	"project-prune": {"[--apply]", "List stale members and archive projects whose members are all missing with --apply.", ""},
+
 	"project-show": {"NAME", "Print project configuration.", ""},
 	"refresh":      {"JOB [DIR]", "Refresh a snapshot job before its next turn.", "module-override"},
 	"rebase":       {"JOB TEXT", "Submit a follow-up on a fresh baseline or carry changes to another host.", "turn host profile module-override " + submissionSessionFlags},
@@ -151,6 +154,8 @@ func printCtlHelp(w io.Writer, op string) {
 	case "chat", "project":
 		_, _ = fmt.Fprintln(w, "\nActions:")
 		printCtlCommands(w, op+"-")
+	case "project-prune":
+		_, _ = fmt.Fprintln(w, "\nUse --apply to remove missing members and move fully stale definitions to projects/.pruned/.")
 	case "project-init":
 		_, _ = fmt.Fprintln(w, "  --repo DIR [DIR ...]\n    \tGit checkouts in the project (required).\n  --context DIR\n    \tRead-only non-Git directory (repeatable).\n  --include REPO:PATH\n    \tSnapshot-only file or glob relative to the named repository (repeatable). Keep credentials out of include.\n  --default-host HOST\n    \tExecution host (CX_DEFAULT_HOST, otherwise local).")
 	case "node":
@@ -160,6 +165,9 @@ func printCtlHelp(w io.Writer, op string) {
 	}
 	if strings.Contains(cmd.usage, "JOB") {
 		_, _ = fmt.Fprintln(w, "\nJOB accepts [HOST:]PROJECT/TAG or TAG in the current project.")
+	}
+	if op == "run" {
+		_, _ = fmt.Fprintln(w, "\nDIR is an existing directory. Pass the project name with --project NAME.")
 	}
 	switch op {
 	case "snapshot", "run", "submit", "agent":
@@ -244,7 +252,7 @@ func printCtlHelp(w io.Writer, op string) {
 		_, _ = fmt.Fprintln(w, "  The executable's exit code is propagated.")
 	case "node":
 		_, _ = fmt.Fprintln(w, "  Node commands return their own status codes, including 1 for node errors. Use cx node states for job terminal codes.")
-	case "version", "project", "project-ls", "project-init", "project-show", "chat":
+	case "version", "project", "project-ls", "project-init", "project-show", "project-prune", "chat":
 	default:
 		_, _ = fmt.Fprintln(w, "  Execution-node exit codes are propagated when applicable.")
 	}

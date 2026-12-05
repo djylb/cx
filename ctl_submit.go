@@ -51,9 +51,9 @@ func defaultSubmitHost() string {
 	}
 	return "local"
 }
-func submitSnapshot(ctx context.Context, src string, o ctlOptions, def projectDefinition) (SnapshotID, error) {
+func submitSnapshot(ctx context.Context, src, project string, o ctlOptions, def projectDefinition) (SnapshotID, error) {
 	if o.snapshot == "" {
-		sid, _, e := Freeze(ctx, src, FreezeOptions{History: o.history, Repositories: def.Repositories})
+		sid, _, e := Freeze(ctx, src, FreezeOptions{History: o.history, Project: project, Repositories: def.Repositories})
 		return sid, e
 	}
 	if o.history != "" || !snapHex(o.snapshot, 64) {
@@ -120,11 +120,11 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		if len(o.pos) != 1 {
 			return errors.New("snapshot requires DIR")
 		}
-		_, def, e := resolveProject(ctx, o.pos[0], o.project)
+		project, def, e := resolveProject(ctx, o.pos[0], o.project)
 		if e != nil {
 			return e
 		}
-		id, e := submitSnapshot(ctx, o.pos[0], o, def)
+		id, e := submitSnapshot(ctx, o.pos[0], project, o, def)
 		if e != nil {
 			return e
 		}
@@ -166,6 +166,14 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	}
 	if len(o.own) > 0 && (o.command || o.inplace || o.previous != "" || o.sandbox != "" && o.sandbox != "workspace-write") {
 		return ctlUsage(op, errors.New("--own requires a new snapshot-backed workspace-write agent"))
+	}
+	if op == "run" && len(o.pos) >= 2 {
+		dir := o.pos[1]
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			if _, projectErr := readProject(dir); projectErr == nil {
+				return fmt.Errorf("%q is a project name. Use cx run HOST DIR TAG --project %s with an existing directory for DIR", dir, dir)
+			}
+		}
 	}
 	session, sessionErr := o.submissionSession()
 	if o.previous == "" && !o.reuse && sessionErr != nil {
@@ -453,7 +461,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	if batch != nil {
 		req.Snapshot = batch.project.snapshot
 	} else if !o.inplace {
-		req.Snapshot, e = submitSnapshot(ctx, src, o, def)
+		req.Snapshot, e = submitSnapshot(ctx, src, p, o, def)
 	}
 	if e != nil {
 		return e // Deferred stopEngine cancels and joins the independent probe.
@@ -743,7 +751,8 @@ func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 	}
 	for _, row := range jobs {
 		if row.project.snapshot == "" {
-			row.project.snapshot, e = submitSnapshot(ctx, src, o, row.project.definition)
+			project, _, _ := strings.Cut(row.id, "/")
+			row.project.snapshot, e = submitSnapshot(ctx, src, project, o, row.project.definition)
 			if e != nil {
 				return e
 			}

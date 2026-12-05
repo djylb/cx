@@ -24,6 +24,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_chat.go":       {"ctlChat": 1},
 		"ctl_claims.go":     {"withRestartClaim": 1, "sampleForAdmission": 1}, // Controller-private admission marker and shared observations.
 		// Controller configuration mirrors, outside every job directory.
+		"ctl_close.go":            {"updatePendingCloses": 1}, // Controller-private close requests in the submission queue, replaced under the host queue lock.
 		"ctl_context.go":          {"writeConfigFile": 1, "pushContext": 1},
 		"ctl_deploy.go":           {"configRelease": 1, "rememberPlatformVersion": 1, "cacheArtifact": 1, "cacheNode": 1},
 		"ctl_follow.go":           {"follow": 1},
@@ -33,8 +34,8 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_journal.go":          {"journalDecision": 1},
 		"ctl_node.go":             {"hostSettings": 1},
 		"ctl_observe.go":          {"ctlWaitAny": 1},
-		"ctl_host_observation.go": {"updateHostObservation": 1}, // Controller-private observations, atomically replaced under one host lock.
-		"ctl_project.go":          {"ctlProject": 1},
+		"ctl_host_observation.go": {"updateHostObservation": 1},                                                      // Controller-private observations, atomically replaced under one host lock.
+		"ctl_project.go":          {"ctlProject": 1, "pruneProject": 1, "archivePrunedProject": 1},                   // Controller project definitions and recoverable archives.
 		"ctl_queue.go":            {"deployJob": 1, "submissionWorker": 3, "queueJob": 2},                            // Controller request, queued progress, and confirmed local launch failure under the schedule lock.
 		"ctl_rebase.go":           {"ctlRebase": 3, "recordRebaseFailure": 1, "dispatchRebase": 1, "claimRebase": 1}, // Controller-local pending rebase requests, replaced whole.
 		"ctl_result.go":           {"sealTurn": 1, "unpackTurn": 1, "publishResultMarker": 1, "forgetResult": 1, "Write": 1},

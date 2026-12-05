@@ -313,7 +313,8 @@ func turnLogRange(ctx context.Context, in io.Reader, id string, size int64) (sta
 }
 
 type resultOutput struct {
-	CloseSource *closeSource `json:"close_source,omitempty"`
+	PendingCloseSince string       `json:"pending_close_since,omitempty"`
+	CloseSource       *closeSource `json:"close_source,omitempty"`
 	commandPrivilege
 	CumulativeUsage  *usageCounters     `json:"cumulative_usage"`
 	Usage            *usageSummary      `json:"usage"`
@@ -378,7 +379,7 @@ func firstCloseSource(current, sealed *closeSource) *closeSource {
 	return sealed
 }
 
-func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode bool, source *closeSource) (err error) {
+func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode bool, source *closeSource, pendingCloseSince string) (err error) {
 	manifest := filepath.Join(dir, "result.json")
 	var m turnResult
 	if err = readJSON(manifest, &m); err != nil {
@@ -455,7 +456,7 @@ func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode b
 		recordedOutcome = &outcome
 	}
 	return json.NewEncoder(out).Encode(resultOutput{
-		CloseSource:    firstCloseSource(source, m.CloseSource),
+		CloseSource: firstCloseSource(source, m.CloseSource), PendingCloseSince: pendingCloseSince,
 		ContextVersion: m.ContextVersion, Usage: m.Usage, CumulativeUsage: m.CumulativeUsage, ContextWarning: m.ContextWarning, AcceptanceStatus: m.AcceptanceStatus, Acceptance: m.Acceptance, Changeset: m.Changeset, ReadsPath: path, ReadsStatus: reads.Status,
 		commandPrivilege: m.commandPrivilege, Job: id, Engine: m.Engine, Status: m.Status, ExitCode: m.ExitCode, Turn: m.Turn,
 		Outcome: recordedOutcome, EndReason: reason, FailureContext: m.FailureContext, ReportKind: resultReportKind(dir, m),

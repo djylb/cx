@@ -22,6 +22,7 @@ import (
 
 type ctlOptions struct {
 	resultCloseSource                                                               *closeSource
+	resultPendingCloseSince                                                         string
 	requiredCapability                                                              commandRequirement
 	revision, tree, runID                                                           string
 	lookup                                                                          string
@@ -682,22 +683,20 @@ func controller(ctx context.Context, a []string) error {
 		if _, e = fmt.Fprintln(dst, id); e != nil {
 			return e
 		}
+		var ack status
+		if ackErr := json.Unmarshal(r.data, &ack); ackErr == nil {
+			rememberObservedRegistration(ctx, h, name, id, observedRegistration{RunID: ack.RunID, Session: o.session})
+		} else if o.wait {
+			return ackErr
+		}
 		if !o.wait {
 			return nil
-		}
-		var ack status
-		if e = json.Unmarshal(r.data, &ack); e != nil {
-			return e
 		}
 		return follow(ctx, h, name, id, ctlOptions{raw: true, wait: true, cursor: "exec-" + ack.RunID})
 	case "tail":
 		return follow(ctx, h, name, id, o)
 	case "status":
-		r, e := h.call(ctx, 30*time.Second, "status", "--job", id)
-		if e != nil {
-			return e
-		}
-		return r.output()
+		return ctlCloseStatus(ctx, h, name, id)
 	case "show":
 		opts := invocationOptions{replay: true, diagnose: true, observation: "cx show " + name + ":" + id}
 		r, e := h.invokeWithOptions(ctx, 30*time.Second, opts, "show", id, o.turn, fmt.Sprint(o.json || o.full))

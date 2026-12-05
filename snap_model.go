@@ -23,6 +23,7 @@ import (
 
 type SnapshotID string
 type FreezeOptions struct {
+	Project      string
 	History      string
 	Repositories []projectRepository
 }

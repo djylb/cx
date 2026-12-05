@@ -387,7 +387,8 @@ exec sh -c "$1"
 	}
 	check()
 	_, diag := cliStreams(t, 2, nil, f.cx, "run", "local", app, "ambiguous", "--cmd", "--", "true")
-	if !strings.Contains(diag, "repository belongs to multiple projects; use --project") {
+	if !strings.Contains(diag, "repository belongs to multiple projects; use --project") ||
+		!strings.Contains(diag, "(p, q)") || !strings.Contains(diag, "cx project prune") {
 		t.Fatal(diag)
 	}
 }

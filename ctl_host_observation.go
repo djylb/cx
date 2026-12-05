@@ -22,13 +22,14 @@ const (
 // These are derived observations, never execution state. All host observations
 // share destination binding, locking and atomic publication.
 type hostObservation struct {
-	Endpoint       string                       `json:"endpoint"`
-	DefaultProfile *profileObservation          `json:"default_profile,omitempty"`
-	Facts          map[string]factsObservation  `json:"facts,omitempty"`
-	Failures       map[string]probeFailure      `json:"failures,omitempty"`
-	Models         map[string]modelsObservation `json:"models,omitempty"`
-	Listing        *lsSnapshot                  `json:"listing,omitempty"`
-	WaitAsOf       time.Time                    `json:"wait_as_of,omitzero"`
+	Registrations  map[string]observedRegistration `json:"registrations,omitempty"`
+	Endpoint       string                          `json:"endpoint"`
+	DefaultProfile *profileObservation             `json:"default_profile,omitempty"`
+	Facts          map[string]factsObservation     `json:"facts,omitempty"`
+	Failures       map[string]probeFailure         `json:"failures,omitempty"`
+	Models         map[string]modelsObservation    `json:"models,omitempty"`
+	Listing        *lsSnapshot                     `json:"listing,omitempty"`
+	WaitAsOf       time.Time                       `json:"wait_as_of,omitzero"`
 }
 
 type profileObservation struct {
@@ -207,5 +208,30 @@ func saveHostModels(ctx context.Context, h endpoint, host string, result hostMod
 	})
 	if err != nil {
 		diagnosticf("cx: notice: %s models cache: %v\n", host, err)
+	}
+}
+
+type observedRegistration struct {
+	AsOf           time.Time `json:"as_of,omitzero"`
+	RunID          string    `json:"run_id"`
+	Session        string    `json:"session"`
+	Restarts       int64     `json:"restarts,omitempty"`
+	EngineRestarts int64     `json:"engine_restarts,omitempty"`
+}
+
+func rememberObservedRegistration(ctx context.Context, h endpoint, host, job string, registration observedRegistration) {
+	current := cachedCloseRegistration(h, host, job)
+	if registration.RunID == "" || registration.RunID == current.RunID && registration.Session == current.Session &&
+		registration.Restarts == current.Restarts && registration.EngineRestarts == current.EngineRestarts {
+		return
+	}
+	registration.AsOf = observationTime(ctx)
+	if err := updateHostObservation(ctx, h, host, func(o *hostObservation) {
+		if o.Registrations == nil {
+			o.Registrations = map[string]observedRegistration{}
+		}
+		o.Registrations[job] = registration
+	}); err != nil {
+		diagnosticf("cx: notice: %s registration cache: %v\n", host, err)
 	}
 }

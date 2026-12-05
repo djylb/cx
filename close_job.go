@@ -17,9 +17,11 @@ import (
 
 const maxCloseObservation = 6 * time.Hour
 
+var errCloseIDConflict = errors.New("close ID already has a different request")
+
 type closeOptions struct {
-	json    bool
-	timeout time.Duration
+	json, recheckShared bool
+	timeout             time.Duration
 }
 
 func validateCloseObservation(limit time.Duration) error {
@@ -130,7 +132,10 @@ func openCloseOperation(ctx context.Context, root, dir string, marker markerOpti
 	err = readJSON(filepath.Join(o.slot, "intent.json"), &intent)
 	if err == nil {
 		if marker.ID != intent.ID || marker.Turn != nil && (intent.Turn == nil || *marker.Turn != *intent.Turn) {
-			return o, closeIntent{}, errors.New("close ID already has a different request")
+			return o, closeIntent{}, errCloseIDConflict
+		}
+		if marker.ExpectedRun != "" && marker.ExpectedRun != intent.RunID {
+			return o, closeIntent{}, errJobReplaced
 		}
 		return o, intent, nil
 	}
@@ -154,9 +159,15 @@ func closeIntentFor(dir string, marker markerOptions) (closeIntent, error) {
 	if err != nil {
 		return closeIntent{}, err
 	}
+	if marker.ExpectedRun != "" && marker.ExpectedRun != id.run {
+		return closeIntent{}, errJobReplaced
+	}
 	if marker.Turn == nil {
-		if turn, ok := os.LookupEnv("CXRUN_TURN_ID"); ok {
-			marker.Turn = &turn
+		marker.Turn = marker.DefaultTurn
+		if marker.Turn == nil {
+			if turn, ok := os.LookupEnv("CXRUN_TURN_ID"); ok {
+				marker.Turn = &turn
+			}
 		}
 	}
 	intent := closeIntent{ID: marker.ID, RunID: id.run, Directory: id.key, Resumes: s.Restarts - s.EngineRestarts, Turn: marker.Turn, Source: marker.Source}
@@ -248,11 +259,16 @@ func nodeClose(ctx context.Context, root, dir string, opts closeOptions, marker 
 	}
 	o, intent, err := openCloseOperation(ctx, root, dir, marker)
 	if err != nil {
+		if marker.ExpectedRun != "" && (errors.Is(err, errJobReplaced) || errors.Is(err, errCloseIDConflict)) {
+			v := closeView{JobID: o.job, ID: marker.ID, RunID: marker.ExpectedRun,
+				closeReceipt: closeReceipt{Cleanup: "superseded", Error: err.Error()}}
+			return v.output(opts, out)
+		}
 		return err
 	}
 	// Explicit IDs always attach to the same operation. An anonymous retry
 	// can revisit an intentionally retained checkout once it is unused.
-	shared := marker.ID == "" && o.sharedCheckoutUnused(ctx, intent)
+	shared := (marker.ID == "" || opts.recheckShared) && o.sharedCheckoutUnused(ctx, intent)
 	done, err := o.start(ctx, intent.ID, shared)
 	if err != nil {
 		return fmt.Errorf("start close worker (cmd-id %q): %w", intent.ID, err)
@@ -635,4 +651,20 @@ func closeLockError(ctx context.Context, err error) error {
 		return nil // One lock attempt expired, the detached worker can still wait.
 	}
 	return err
+}
+
+func printCloseRegistration(ctx context.Context, root, dir, id string) error {
+	o, err := newCloseOperation(root, dir, id)
+	if err != nil {
+		return err
+	}
+	var intent closeIntent
+	err = readJSON(filepath.Join(o.slot, "intent.json"), &intent)
+	if os.IsNotExist(err) {
+		return printStatus(ctx, dir)
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(observedRegistration{RunID: intent.RunID})
 }

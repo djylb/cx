@@ -69,7 +69,7 @@ func TestResultPropagatesCommandExitAfterOutput(t *testing.T) {
 	brokeWriter := errors.New("fixture could not write result")
 	for _, logOnly := range []bool{true, false} {
 		writer := waitWriterFunc(func([]byte) (int, error) { return 0, brokeWriter })
-		if err := displayResultDetails(writer, filepath.Dir(result.PatchManifest), addr, logOnly, true, nil); !errors.Is(err, brokeWriter) {
+		if err := displayResultDetails(writer, filepath.Dir(result.PatchManifest), addr, logOnly, true, nil, ""); !errors.Is(err, brokeWriter) {
 			t.Fatalf("output error lost (log only %t): %v", logOnly, err)
 		}
 	}

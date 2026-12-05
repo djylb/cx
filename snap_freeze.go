@@ -496,6 +496,11 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 	if err := validateProjectRepositories(opts.Repositories); err != nil {
 		return "", m, err
 	}
+	for _, repo := range opts.Repositories {
+		if opts.Project != "" && projectMemberMissing(repo.Path) {
+			return "", m, fmt.Errorf("project %q has a missing member %q. Run cx project prune to review and cx project prune --apply to remove stale members", opts.Project, repo.Path)
+		}
+	}
 	store, e := snapStore()
 	if e != nil {
 		return "", m, e

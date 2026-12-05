@@ -164,40 +164,18 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		}
 		return r.output()
 	}
-	idle := controlCallIdle
-	var closeID string
 	if op == "close" {
-		for _, arg := range argv {
-			if value, ok := strings.CutPrefix(arg, "--timeout="); ok {
-				limit, err := time.ParseDuration(value)
-				if err != nil {
-					return ctlUsage(op, err)
-				}
-				if err = validateCloseObservation(limit); err != nil {
-					return ctlUsage(op, err)
-				}
-				idle = max(controlCallIdle, limit+15*time.Second)
-			}
-			if value, ok := strings.CutPrefix(arg, "--cmd-id="); ok {
-				closeID = value
-			}
-		}
+		return ctlClose(ctx, h, name, id, argv)
 	}
-	if op == "close" || op == "interrupt" {
-		source, err := json.Marshal(newCloseSource("cx " + op))
+	if op == "interrupt" {
+		source, err := json.Marshal(newCloseSource("cx interrupt"))
 		if err != nil {
 			return err
 		}
 		action = append(action, "--close-source="+string(source))
 	}
-	r, e := h.invoke(ctx, idle, false, append(action, argv...)...)
+	r, e := h.invoke(ctx, controlCallIdle, false, append(action, argv...)...)
 	if e != nil {
-		if op == "close" && errors.Is(e, ctlExit(9)) {
-			diagnosticf("cx: close outcome unknown for %q without a node response. Check job status (`cx status JOB`) before retrying.\n", args[0])
-			if closeID != "" {
-				diagnosticf("cx: reuse close --cmd-id %q to observe the same operation.\n", closeID)
-			}
-		}
 		return e
 	}
 	return r.output()
@@ -207,6 +185,7 @@ func controlFlags(op string) *flag.FlagSet {
 	f := ctlFlags(op, &ctlOptions{})
 	if op == "close" {
 		f.String("reason", "", "reason for closing the job")
+		f.String("run-id", "", "target job registration")
 	}
 	var o options
 	o.flags(f, op)

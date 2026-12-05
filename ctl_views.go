@@ -196,6 +196,7 @@ func nodeRows(ctx context.Context, root, p, session, chatProject string, overvie
 				r["runner_outdated"] = true
 			}
 			r["run_id"] = s.RunID
+			r["restarts"], r["engine_restarts"] = s.Restarts, s.EngineRestarts
 			if meta.Snapshot != "" {
 				base, baseErr := readJobBaseline(work)
 				if baseErr != nil {

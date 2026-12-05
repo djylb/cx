@@ -485,13 +485,19 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	var marker markerOptions
 	var closeOpts closeOptions
-	var closeReason string
+	var closeReason, closeID string
+	if op == "status" {
+		fs.StringVar(&closeID, "close-id", "", "look up the run of an existing close operation")
+	}
 	if isMarker(op) {
 		fs.StringVar(&marker.ID, "cmd-id", os.Getenv("CXRUN_CMD_ID"), "idempotency key")
 		fs.Func("turn-id", "target turn", func(v string) error { marker.Turn = &v; return nil })
 	}
 	if op == "close" {
+		fs.Func("default-turn-id", "controller turn when no explicit turn was supplied", func(v string) error { marker.DefaultTurn = &v; return nil })
+		fs.StringVar(&marker.ExpectedRun, "expect-run", "", "expected job registration")
 		fs.StringVar(&closeReason, "reason", "", "reason for closing the job")
+		fs.BoolVar(&closeOpts.recheckShared, "recheck-shared", false, "recheck a shared checkout for an anonymous close")
 		fs.BoolVar(&closeOpts.json, "json", false, "report job and cleanup status as JSON")
 		fs.DurationVar(&closeOpts.timeout, "timeout", 0, "observation deadline")
 	}
@@ -791,6 +797,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	if handled, dispatchErr := opts.dispatch(ctx, dir, op, pos, nil); handled {
 		return dispatchErr
 	}
+	if op == "status" && closeID != "" {
+		return printCloseRegistration(ctx, root, dir, closeID)
+	}
 	if op == "close" {
 		if fs.NArg() != 0 {
 			return errors.New("unexpected control arguments")
@@ -800,7 +809,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			marker.Source = newCloseSource("cx node close")
 		}
 		source := *marker.Source
-		source.Reason = closeReason
+		if closeReason != "" {
+			source.Reason = closeReason
+		}
 		marker.Source = source.knownFields()
 		return nodeClose(ctx, root, dir, closeOpts, marker, os.Stdout)
 	}

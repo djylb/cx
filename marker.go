@@ -92,9 +92,11 @@ func (s *status) observeCloseSource(dir string) {
 }
 
 type markerOptions struct {
-	Source *closeSource
-	Turn   *string
-	ID     string
+	Source      *closeSource
+	Turn        *string
+	ID          string
+	ExpectedRun string
+	DefaultTurn *string
 }
 
 type controlMarker struct {

@@ -92,7 +92,7 @@ func ctlRefresh(ctx context.Context, hs endpoints, h endpoint, host, id string, 
 	if err != nil {
 		return err
 	}
-	sid, err := submitSnapshot(ctx, src, ctlOptions{history: origin.History}, def)
+	sid, err := submitSnapshot(ctx, src, project, ctlOptions{history: origin.History}, def)
 	if err != nil {
 		return err
 	}

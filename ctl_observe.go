@@ -16,11 +16,13 @@ import (
 )
 
 type hostReply struct {
-	e         error
-	name      string
-	sampledAt time.Time
-	r         reply
-	nodeFacts bool
+	pending     map[string]pendingClose
+	pendingPath string
+	e           error
+	name        string
+	sampledAt   time.Time
+	r           reply
+	nodeFacts   bool
 }
 
 func listingJobID(row fields) string {
@@ -137,6 +139,9 @@ func saveLSSnapshot(ctx context.Context, h endpoint, host string, snapshot lsSna
 	return updateHostObservation(ctx, h, host, func(observation *hostObservation) {
 		if current := observation.Listing; current == nil || !current.valid() || snapshot.AsOf.After(current.AsOf) {
 			observation.Listing = &snapshot
+			maps.DeleteFunc(observation.Registrations, func(_ string, registration observedRegistration) bool {
+				return !registration.AsOf.After(snapshot.AsOf)
+			})
 		}
 	})
 }
@@ -261,6 +266,11 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						args = append(args, chatProject)
 					}
 				}
+				var pendingPath string
+				var pending map[string]pendingClose
+				if op == "ls" {
+					pendingPath, pending = loadPendingCloses(h, name)
+				}
 				asOf := observationTime(ctx)
 				r, e := h.call(ctx, 30*time.Second, args...)
 				nodeFacts := op == "doctor" && e == nil && r.code == 0
@@ -272,7 +282,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						r.code = 0
 					}
 				}
-				ch <- hostReply{name: name, r: r, e: e, sampledAt: asOf, nodeFacts: nodeFacts}
+				ch <- hostReply{name: name, r: r, e: e, sampledAt: asOf, nodeFacts: nodeFacts, pendingPath: pendingPath, pending: pending}
 			}()
 		}
 		results := map[string]hostReply{}
@@ -355,6 +365,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				if e := decodeRows(v.r.data, &rows); e != nil {
 					return e
 				}
+				if err := replayPendingCloses(ctx, hs[name], v.pendingPath, v.pending, rows); err != nil {
+					diagnosticf("%s: pending close queue: %v\n", name, err)
+				}
 				cacheErr = saveLSSnapshot(ctx, hs[name], name, lsSnapshot{
 					AsOf: v.sampledAt,
 					Jobs: rows,
@@ -378,6 +391,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 			if e != nil {
 				return e
 			}
+			if len(v.pending) != 0 {
+				rows = markPendingCloseRows(rows, v.pending, nodeFailed, o, name)
+			}
 			var hostWarning string
 			for _, row := range rows {
 				id := listingJobID(row)
@@ -397,6 +413,8 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				}
 				runID, _ := row["run_id"].(string)
 				delete(row, "run_id")
+				delete(row, "restarts")
+				delete(row, "engine_restarts")
 				delete(row, "module_claims")
 				delete(row, "module_repo")
 				if project != "" {
@@ -448,6 +466,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						if data, err := json.Marshal(raw); err == nil && json.Unmarshal(data, &source) == nil {
 							state += " (" + source.text() + ")"
 						}
+					}
+					if since, ok := row["pending_close_since"].(string); ok {
+						state += " (" + pendingCloseText(since) + ")"
 					}
 					if priv == true {
 						state += " privileged"

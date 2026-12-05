@@ -93,6 +93,10 @@ cx run local ./app check prompt.txt --project demo
 
 Each `--repo` is recorded as given. A linked Git worktree stays a member with its own branch and files, and `--include` can name it by directory name or path. When you select a project and submit from another worktree of a repository configured once in that project, the snapshot uses the submitting worktree for that member. A `--project` name without a definition is only a job namespace. Submission notes that it snapshots a single repository.
 
+In `cx run HOST DIR TAG PROMPTFILE --project NAME`, `DIR` is an existing directory. Pass a project name with `--project NAME`. If a checkout belongs to several definitions, cx lists the matching project names.
+
+A directory-based project snapshot requires every configured member path. Run `cx project prune` to list missing members and projects whose members are all missing. Run `cx project prune --apply` to remove those members from their definitions. When every member is missing, cx moves the original TOML file to a timestamped directory under `projects/.pruned/`. Restore it by moving the file back to `projects/`. Prune reports projects left with only read-only context members.
+
 Repeat `--context DIR` to add read-only directories, including Git checkouts. The example makes `../fixtures` available from `./app`. In TOML, set `readonly = true` on the corresponding `[[repositories]]` entry and omit `integration_branch`, `publish`, and `include`. Use separate, non-overlapping directories and submit from a writable Git member. Each snapshot freezes the current files, including ignored files in Git context directories. It skips root `.git` metadata and carries no source commit history for context members. Refreshing the baseline updates the input. Only include data you intend to send to the execution node.
 
 Use a node version that supports read-only snapshot members with your job type. All snapshot-backed jobs can use these members, including `--cmd` and `danger-full-access` jobs. The node removes Unix write bits from the checked-out files and directories or sets the Windows read-only attribute. Windows allows new files to be created in directories with that attribute. A job with sufficient permissions can change the file protection. Codex and Claude also exclude these members from their writable sandbox roots. `--own` and module configuration can select writable members. Read-only members are excluded from patches, apply, and branch publication.
@@ -251,6 +255,8 @@ Use `cx doctor HOST --json` to see the controller’s recent disconnects and rec
 - Collect a batch of similar jobs together once all of them have finished.
 - After cx is updated on a host, a job that was already running keeps its old runner: further turns, including `agent --continue` and `say`, run on that process. `cx ls` marks such jobs with `runner_outdated` ("runner predates installed cx"). Run `cx close JOB` and then `cx resume JOB` to move one to the installed cx; its thread and workspace are kept.
 - A job waits for an admission slot, earlier queued jobs, and the host load check. Submit with `--now` to start at once, or run `cx admit JOB` for a job that is already queued. Both ignore the slot limit, the queue order and the load check; the disk minimum still applies. Use them for urgent or short work, since they add load beyond the configured slots.
+
+If the node is unreachable, `cx close JOB` queues the request on the controller for the known run and reports the transport failure. A subsequent `cx ls` that reaches the node resends the request with its original command ID and source. While delivery is unconfirmed, `cx status`, `cx ls`, and `cx result` report “pending close since” with the request time (`pending_close_since` in JSON). Run `cx ls --host HOST` after the node recovers. For a run this controller has never observed, supply the target run ID with `cx close JOB --run-id ID`.
 
 ## Troubleshoot
 

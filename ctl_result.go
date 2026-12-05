@@ -855,6 +855,12 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 				return e
 			}
 			if cached != "" {
+				if hs, loadErr := loadEndpoints(); loadErr == nil {
+					if h, lookupErr := hs.get(host); lookupErr == nil {
+						_, requests := loadPendingCloses(h, host)
+						o.resultPendingCloseSince = oldestPendingClose(requests, id, generation).Source.At
+					}
+				}
 				if !o.path && !o.log && !o.reads {
 					n, parseErr := strconv.ParseInt(o.turn, 10, 64)
 					if parseErr != nil {
@@ -868,6 +874,9 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 						}
 					}
 				}
+				if o.resultPendingCloseSince != "" && (!o.json || o.path || o.log || o.reads) {
+					diagnosticf("cx: %s\n", pendingCloseText(o.resultPendingCloseSince))
+				}
 				return displayTurn(cached, id, op, o)
 			}
 		}
@@ -880,14 +889,23 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	if e != nil {
 		return e
 	}
+	var pending map[string]pendingClose
+	if op == "result" {
+		_, pending = loadPendingCloses(h, host)
+	}
 	if op == "result" && o.reads && o.all {
-		_, target, err := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
-		if err != nil {
-			return err
+		s, target, selectErr := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
+		if s.CloseSource == nil && (s.RunID != "" || errors.Is(selectErr, ctlExit(9))) {
+			if p := oldestPendingClose(pending, id, s.RunID); p.ID != "" {
+				diagnosticf("cx: %s\n", pendingCloseText(p.Source.At))
+			}
 		}
-		response, err := h.callIdle(ctx, "collect read history", "reads-history", id, target.RunID)
-		if err != nil {
-			return err
+		if selectErr != nil {
+			return selectErr
+		}
+		response, callErr := h.callIdle(ctx, "collect read history", "reads-history", id, target.RunID)
+		if callErr != nil {
+			return callErr
 		}
 		return response.output()
 	}
@@ -912,7 +930,26 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		}
 	}
 	s, target, e := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
+	if s.CloseSource == nil && (s.RunID != "" || errors.Is(e, ctlExit(9))) && (o.runID == "" || s.RunID == "" || o.runID == s.RunID) {
+		run := s.RunID
+		if run == "" {
+			run = o.runID
+		}
+		o.resultPendingCloseSince = oldestPendingClose(pending, id, run).Source.At
+	}
+	if o.resultPendingCloseSince != "" {
+		defer func() {
+			if err != nil || !o.json || o.path || o.log || o.reads {
+				diagnosticf("cx: %s\n", pendingCloseText(o.resultPendingCloseSince))
+			}
+		}()
+	}
 	if e != nil {
+		if o.resultPendingCloseSince != "" && o.json && !o.path && !o.log && !o.reads {
+			return errors.Join(e, json.NewEncoder(os.Stdout).Encode(fields{
+				"job": id, "status": s.State, "pending_close_since": o.resultPendingCloseSince, "error": e.Error(),
+			}))
+		}
 		if op == "patch" && selection == includeInterruptedTurn && errors.Is(e, ctlExit(44)) && target.Number > 0 && target.Number == interruptedTurn(s) {
 			return collectWorktreePatch(ctx, h, id, s, o)
 		}
@@ -1017,7 +1054,7 @@ func displayTurn(dir, id, op string, o ctlOptions) error {
 		return displayResultReads(os.Stdout, dir)
 	}
 	if o.json || o.log {
-		return displayResultDetails(os.Stdout, dir, id, o.log, o.exitCode, o.resultCloseSource)
+		return displayResultDetails(os.Stdout, dir, id, o.log, o.exitCode, o.resultCloseSource, o.resultPendingCloseSince)
 	}
 	if op == "result" {
 		var b bytes.Buffer

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -148,7 +149,8 @@ func resolveProjectSource(ctx context.Context, dir, name string) (string, projec
 		}
 		return name, def, source, e
 	}
-	var matched, member string
+	var matched []string
+	var member string
 	var def projectDefinition
 	if identity, e := projectMemberPath(ctx, dir); e == nil {
 		directory, e := projectDirectory()
@@ -172,17 +174,18 @@ func resolveProjectSource(ctx context.Context, dir, name string) (string, projec
 				if repoErr != nil || repoID != identity {
 					continue
 				}
-				if matched != "" {
-					return "", def, "", errors.New("repository belongs to multiple projects; use --project or set CX_PROJECT")
-				}
 				member = identity
-				matched, def = strings.TrimSuffix(filepath.Base(path), ".toml"), candidate
+				matched = append(matched, projectName(path))
+				def = candidate
 				break
 			}
 		}
 	}
-	if matched != "" {
-		return matched, def, "project definition containing " + member, nil
+	if len(matched) > 1 {
+		return "", def, "", fmt.Errorf("repository belongs to multiple projects; use --project or set CX_PROJECT (%s). Use cx project prune to find stale definitions", strings.Join(matched, ", "))
+	}
+	if len(matched) == 1 {
+		return matched[0], def, "project definition containing " + member, nil
 	}
 	p := probe(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
 	if p == "" {
@@ -212,6 +215,13 @@ func ctlProject(ctx context.Context, a []string) error {
 	if len(a) > 1 && isHelp(a[1]) {
 		return ctlUsage(op, flag.ErrHelp)
 	}
+	if action == "prune" {
+		apply := len(a) == 2 && a[1] == "--apply"
+		if len(a) != 1 && !apply {
+			return ctlUsage(op, errors.New("expected only --apply"))
+		}
+		return pruneProjects(ctx, apply)
+	}
 	if action == "ls" {
 		if len(a) != 1 {
 			return ctlUsage(op, errors.New("unexpected project arguments"))
@@ -225,7 +235,7 @@ func ctlProject(ctx context.Context, a []string) error {
 			return e
 		}
 		for _, p := range files {
-			fmt.Println(strings.TrimSuffix(filepath.Base(p), ".toml"))
+			fmt.Println(projectName(p))
 		}
 		return nil
 	}
@@ -411,5 +421,117 @@ func addProjectInclude(ctx context.Context, repos []projectRepository, spec stri
 		return fmt.Errorf("--include repository %q does not match --repo", repo)
 	}
 	repos[match].Include = append(repos[match].Include, pattern)
+	return nil
+}
+
+func projectName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".toml")
+}
+
+func projectMemberMissing(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func pruneProjects(ctx context.Context, apply bool) error {
+	dir, err := projectDirectory()
+	if err != nil {
+		return err
+	}
+	if apply {
+		if _, err = os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		lock, lockErr := lockUntil(ctx, filepath.Join(dir, ".init.lock"))
+		if lockErr != nil {
+			return lockErr
+		}
+		defer closeBestEffort(lock)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.toml"))
+	if err != nil {
+		return err
+	}
+	for _, path := range files {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if err = pruneProject(path, apply); err != nil {
+			return fmt.Errorf("prune project %q: %w", projectName(path), err)
+		}
+	}
+	return nil
+}
+
+func pruneProject(path string, apply bool) error {
+	// Keep every TOML setting, including keys this version does not interpret.
+	var raw map[string]any
+	if _, err := toml.DecodeFile(path, &raw); err != nil {
+		return err
+	}
+	repos, _ := raw["repositories"].([]map[string]any)
+	remaining := make([]map[string]any, 0, len(repos))
+	var missing []string
+	hasWritable := false
+	for _, member := range repos {
+		memberPath, ok := member["path"].(string)
+		if ok && projectMemberMissing(memberPath) {
+			missing = append(missing, memberPath)
+			continue
+		}
+		remaining = append(remaining, member)
+		hasWritable = hasWritable || member["readonly"] != true
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	name := projectName(path)
+	for _, member := range missing {
+		fmt.Printf("%s: missing member %q\n", name, member)
+	}
+	if len(remaining) == 0 {
+		fmt.Printf("%s: all members are missing\n", name)
+		if !apply {
+			return nil
+		}
+		return archivePrunedProject(path)
+	}
+	if apply {
+		raw["repositories"] = remaining
+		var data bytes.Buffer
+		if err := toml.NewEncoder(&data).Encode(raw); err != nil {
+			return err
+		}
+		if err := atomicWrite(path, data.Bytes()); err != nil {
+			return err
+		}
+	}
+	if !hasWritable {
+		message := "would remain"
+		if apply {
+			message = "remain"
+		}
+		fmt.Printf("%s: only read-only context members %s\n", name, message)
+	}
+	return nil
+}
+
+func archivePrunedProject(path string) error {
+	root := filepath.Join(filepath.Dir(path), ".pruned")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(root, time.Now().UTC().Format("20060102T150405Z")+"-")
+	if err != nil {
+		return err
+	}
+	dest := filepath.Join(dir, filepath.Base(path))
+	if err = os.Rename(path, dest); err != nil {
+		_ = os.Remove(dir)
+		return err
+	}
+	fmt.Printf("%s: archived at %s\n", projectName(path), dest)
 	return nil
 }
