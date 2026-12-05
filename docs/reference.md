@@ -36,6 +36,8 @@ Review the execution host's `host.json` with `cx host HOST`. Update an individua
 | `profiles.<name>.env_file` | Uses the profile's file in place of the host file. An omitted value inherits the host file. Relative profile and environment-file paths are resolved from the node state root. |
 | `psmux`, `mux_socket` | Windows psmux executable and server namespace. Defaults are `psmux` on PATH and `cx`. |
 | `mux_session` | Existing psmux session started from the signed-in desktop; jobs open as its windows. Unset starts each job in its own session. |
+| `elevated_mux_socket` | Dedicated psmux socket for a Windows administrator node. This socket must differ from its ordinary psmux socket. |
+| `elevated_mux_session` | Existing administrator psmux session on the elevated socket. Use a state root beneath an administrator-only installation directory that also contains the node, psmux and its `.elevated-psmux` registry. |
 
 Use `cx hosts [HOST]` or `cx node facts` for host facts. `engines.<name>` reports `path`, `version`, and `login_status` (`logged_in`, `logged_out`, or null). After setup, `cx doctor HOST --json` also reports state and cache checks and profile login probes. Use a smoke turn to verify credentials supplied through `env_file`.
 
@@ -178,7 +180,7 @@ If an agent job ends during a turn, `cx result JOB --turn N` exits 44. While its
 
 `cx result JOB --wait --log > check.log` exits 0 when collection succeeds. Add `--exit-code` to return the recorded command exit code after writing the log. This also works with `--json`. Collection and output errors take precedence. An unavailable command code exits 44 with a diagnostic. Codes outside the controller's portable exit range return 125, with the original code on stderr and in JSON.
 
-Windows command workers report their own token elevation in `windows_elevated`. If the query fails, `windows_elevation_error` gives the reason and the elevation field is absent. Pass `--require windows-elevated` to `exec` or a `run --cmd` submission to require elevation before the payload starts. The status and sealed result record `required_capability`. The check uses the worker that launches the command after node dispatch and leaves its privileges unchanged.
+Windows workers report their own token elevation in `windows_elevated`. If the query fails, `windows_elevation_error` gives the reason and the elevation field is absent. `exec`, `run` and `agent` submissions with `--require windows-elevated` use the configured administrator psmux session and verify the worker token before starting the payload. The status and sealed result record `required_capability`. Resume keeps the original requirement. Use a separate ordinary state root for jobs without the requirement. See [administrator session setup](agent-install.md#configure-an-elevated-windows-session).
 
 ## Close a job
 

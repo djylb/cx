@@ -45,6 +45,93 @@ psmux -L cx list-sessions
 
 Then set `cx host TARGET --set mux_session=cx-bootstrap` so jobs open as windows of that desktop session. Jobs started from an SSH session otherwise run without a desktop, where sandboxed GUI-linked programs (Git, Node, PowerShell) fail to start. Check `psmux_session` and `mux_session_present` in `cx doctor` and verify the engine CLI is on the session's PATH. For binary and state paths, cross-platform setup, and host policy, see the [reference](reference.md#host-configuration).
 
+### Configure an elevated Windows session
+
+Use a separate administrator node state and endpoint for submissions with `--require windows-elevated`. The psmux registry contains the connection key. Keep it, node state, launch scripts, binaries, and configured engine credentials under an administrator-controlled directory. Use an administrator account with trusted engine configuration and PATH entries. Anyone who can submit to this endpoint can run commands as that administrator.
+
+From an elevated PowerShell for the account that will sign in, set `$cxSource` and `$psmuxSource` to trusted binaries, then run this once. The example creates a fresh state root under Program Files and registers a task for that account's desktop logon.
+
+```powershell
+$root = Join-Path $env:ProgramFiles 'cx-elevated'
+$task = 'cx-elevated-psmux'
+$socket = 'cx-admin'
+$session = 'cx-admin'
+if ((Test-Path -LiteralPath $root) -or (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)) {
+    throw 'Choose a fresh state directory and task name.'
+}
+$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$admins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($admins)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in @($admins, $system)) {
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+}
+New-Item -ItemType Directory -Path $root | Out-Null
+Set-Acl -LiteralPath $root -AclObject $acl
+$registry = Join-Path $root '.elevated-psmux'
+$state = Join-Path $root 'state'
+New-Item -ItemType Directory -Path $registry, $state | Out-Null
+$cx = Join-Path $root 'cx.exe'
+$psmux = Join-Path $root 'psmux.exe'
+Copy-Item -LiteralPath $cxSource -Destination $cx
+Copy-Item -LiteralPath $psmuxSource -Destination $psmux
+foreach ($path in @($registry, $state, $cx, $psmux)) {
+    $entry = Get-Acl -LiteralPath $path
+    $entry.SetOwner($admins)
+    Set-Acl -LiteralPath $path -AclObject $entry
+}
+```
+
+Write the node settings to the new state root and create the task. Run these commands in the same elevated session.
+
+```powershell
+$env:CXRUN_STATE = $state
+& $cx node host-config "psmux=$psmux" "elevated_mux_socket=$socket" "elevated_mux_session=$session"
+if ($LASTEXITCODE -ne 0) { throw 'Failed to configure the elevated node.' }
+$script = Join-Path $root 'Start-Psmux.ps1'
+$stay = Join-Path $root 'Keep-Pane.ps1'
+$powerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+'while ($true) { Start-Sleep -Seconds 60 }' | Set-Content -LiteralPath $stay -Encoding UTF8
+@"
+`$ErrorActionPreference = 'Continue'
+`$env:PSMUX_DATA_DIR = '$registry'
+`$env:PSMUX_NO_WARM = '1'
+`$env:USERPROFILE = '$root'
+function Test-CxSession {
+    `$names = & '$psmux' -L '$socket' list-sessions -F '#{session_name}' 2>`$null
+    `$LASTEXITCODE -eq 0 -and @(`$names) -contains '$session'
+}
+if (-not (Test-CxSession)) {
+    & '$psmux' -L '$socket' new-session -d -s '$session' -n bootstrap -- '$powerShell' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$stay'
+    if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }
+    `$deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while (-not (Test-CxSession)) {
+        if ([DateTime]::UtcNow -ge `$deadline) { exit 1 }
+        Start-Sleep -Milliseconds 250
+    }
+}
+`$serverFile = Join-Path '$registry' '${socket}__${session}.pid'
+`$serverPid = [int]((Get-Content -Raw -LiteralPath `$serverFile -ErrorAction Stop).Trim().Split(':')[0])
+`$server = Get-Process -Id `$serverPid -ErrorAction Stop
+if (`$server.Path -ne '$psmux' -or `$server.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { exit 1 }
+`$server.WaitForExit()
+exit 1
+"@ | Set-Content -LiteralPath $script -Encoding UTF8
+$action = New-ScheduledTaskAction -Execute $powerShell `
+    -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $script + '"') `
+    -WorkingDirectory $root
+$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Highest
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName $task
+```
+
+Configure an administrator controller endpoint with `cx` pointing to this copy of `cx.exe` and `state` pointing to `$state`. Its Windows dispatcher must already have an administrator token. Wait for the interactive session to be ready, then verify with `cx exec HOST --require windows-elevated --wait -- whoami /groups`. The task stays running while its psmux server is alive. Ordinary jobs use their regular node state and psmux. To revoke the administrator session, close its jobs, set `PSMUX_DATA_DIR` to `$registry`, run `& $psmux -L $socket kill-session -t $session`, then unregister the task with `Unregister-ScheduledTask -TaskName $task`. Remove the administrator endpoint from the controller configuration.
+
 ### Share snapshots between execution nodes
 
 In the controller's `~/.config/cx/hosts.toml`, list preferred source host names on the destination. Configure the destination under the same logical name in each source account's own hosts file. The SSH alias, cx executable and state directory on that route can differ from the controller's settings.

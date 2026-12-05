@@ -31,6 +31,15 @@ type muxWindow struct {
 	Socket  string `json:"socket"`
 	Session string `json:"session"`
 	Name    string `json:"name"`
+	DataDir string `json:"data_dir,omitempty"`
+}
+
+func (w *muxWindow) command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, w.Program, args...)
+	if w.DataDir != "" {
+		cmd.Env = append(os.Environ(), "PSMUX_DATA_DIR="+w.DataDir)
+	}
+	return cmd
 }
 
 func (w *muxWindow) launchArgs(argv ...string) []string {
@@ -49,7 +58,7 @@ func (w *muxWindow) close(ctx context.Context) error {
 	// Address only the window IDs that still match this launch. psmux can
 	// resolve a missing name against its current session or use a prefix.
 	list := func() ([]string, error) {
-		cmd := exec.CommandContext(ctx, w.Program, "-L", w.Socket, "list-windows", "-a",
+		cmd := w.command(ctx, "-L", w.Socket, "list-windows", "-a",
 			"-F", "#{window_id}\t#{session_name}\t#{window_name}")
 		cmd.WaitDelay = time.Second
 		out, err := cmd.Output()
@@ -71,7 +80,7 @@ func (w *muxWindow) close(ctx context.Context) error {
 		return fmt.Errorf("list psmux windows for %s: %w", w.Name, err)
 	}
 	for _, id := range ids {
-		if err = exec.CommandContext(ctx, w.Program, "-L", w.Socket, "kill-window", "-t", id).Run(); err != nil {
+		if err = w.command(ctx, "-L", w.Socket, "kill-window", "-t", id).Run(); err != nil {
 			remaining, listErr := list()
 			if listErr != nil || slices.Contains(remaining, id) {
 				return fmt.Errorf("close psmux window %s %s: %w", w.Name, id, errors.Join(err, listErr))
@@ -124,8 +133,8 @@ func runMuxWorker(ctx context.Context, path string) (result error) {
 	}
 	return err
 }
-func launchMuxRunner(ctx context.Context, root, exe, dir, work string, argv []string, env map[string]string, runID, token string, release func(), out io.Writer) error {
-	window, err := newMuxWindow(root)
+func launchMuxRunner(ctx context.Context, root, exe, dir, work string, argv []string, env map[string]string, runID, token string, required commandRequirement, release func(), out io.Writer) error {
+	window, err := newMuxWindow(root, required)
 	if err != nil {
 		return err
 	}
@@ -140,12 +149,19 @@ func launchMuxRunner(ctx context.Context, root, exe, dir, work string, argv []st
 	return awaitRunner(ctx, dir, runID, token, 0, nil, path+".rejected", out)
 }
 
-func newMuxWindow(root string) (*muxWindow, error) {
+func newMuxWindow(root string, required commandRequirement) (*muxWindow, error) {
 	var nonce [12]byte
 	if _, e := rand.Read(nonce[:]); e != nil {
 		return nil, e
 	}
-	window := psmuxLaunch(root, fmt.Sprintf("cx-%x", nonce))
+	name := fmt.Sprintf("cx-%x", nonce)
+	if required != "" {
+		return elevatedMuxWindow(root, name, required)
+	}
+	window := psmuxLaunch(root, name)
+	if cfg, err := readHostConfig(root); err == nil && (cfg.ElevatedMuxSocket != "" || cfg.ElevatedMuxSession != "") {
+		return nil, errors.New("use the separate ordinary node state for jobs without --require windows-elevated")
+	}
 	return &window, nil
 }
 
@@ -177,7 +193,7 @@ func startMuxWorker(ctx context.Context, window *muxWindow, root, exe, work stri
 	if err = snapImmutable(path, data); err != nil {
 		return "", nil, err
 	}
-	cmd := exec.CommandContext(ctx, window.Program, window.launchArgs(exe, "node", "runner-worker", path)...)
+	cmd := window.command(ctx, window.launchArgs(exe, "node", "runner-worker", path)...)
 	cmd.Stderr = os.Stderr
 	if e := cmd.Run(); e != nil {
 		return "", nil, errors.Join(e, ctx.Err())

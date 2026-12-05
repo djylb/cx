@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var lockFileEx = syscall.NewLazyDLL("kernel32.dll").NewProc("LockFileEx")
@@ -14,6 +17,16 @@ func tryLock(f *os.File) (bool, error) {
 
 func trySharedLock(f *os.File) (bool, error) {
 	return tryLockMode(f, 0)
+}
+
+func observerProcessExited(pid int) bool {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	state, err := windows.WaitForSingleObject(h, 0)
+	return err == nil && state == windows.WAIT_OBJECT_0
 }
 
 func tryLockMode(f *os.File, mode uintptr) (bool, error) {

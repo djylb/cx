@@ -60,6 +60,13 @@ func (r SnapshotRepo) key() string {
 }
 func (r SnapshotRepo) bare(store string) string { return filepath.Join(store, "repos", r.key()+".git") }
 
+func (r SnapshotRepo) objectFormat() string {
+	if len(r.OID) == 64 {
+		return "sha256"
+	}
+	return "sha1"
+}
+
 func (r SnapshotRepo) excludeIncludes(scope []string) []string {
 	for _, name := range r.Include {
 		scope = append(scope, ":(top,exclude,literal)"+name)

@@ -461,6 +461,9 @@ type runner struct {
 	reads                readTracker
 	pending              string // a turn to start once the current one ended (stall recovery)
 
+	// Set only when starting a fresh initial turn. Activity or recovery clears it.
+	firstTurnWithoutActivity bool
+
 	c                 config
 	s                 status
 	closeRequest      uint64
@@ -778,6 +781,7 @@ func (r *runner) serveAgent(session func() error) (err error) {
 	}
 	if errors.Is(err, errQueuedClose) {
 		r.s.CompletedStatus = "interrupted"
+		r.s.CompletedRetryable = false
 		err = nil
 	}
 	r.closeCompleted = err == nil && r.closeRequest != 0
@@ -807,6 +811,7 @@ func (r *runner) serveCodex() (err error) {
 		if err != nil {
 			if errors.Is(err, errQueuedClose) {
 				r.s.CompletedStatus = "interrupted"
+				r.s.CompletedRetryable = false
 				return nil
 			}
 			if errors.Is(err, errServerClosed) && r.compaction == nil && !r.active() && r.slot == nil && r.follow == nil && r.s.CompletedStatus == "failed" {

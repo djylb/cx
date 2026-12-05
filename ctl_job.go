@@ -25,6 +25,11 @@ func startNodeJob(ctx context.Context, raw string) error {
 	if e != nil {
 		return e
 	}
+	if req.RequiredCapability != "" && (runtime.GOOS == "windows" || len(req.Command) == 0) {
+		if _, err := elevatedMuxWindow(root, "", req.RequiredCapability); err != nil {
+			return err
+		}
+	}
 	dir, e := jobDir(root, req.ID)
 	if e != nil {
 		return e
@@ -137,7 +142,7 @@ func startNodeJob(ctx context.Context, raw string) error {
 		argv = append(argv, "--cmd", "--")
 		argv = append(argv, req.Command...)
 	}
-	if e = launchRunner(ctx, root, dir, work, argv, env, jobIdentity{}, bound, unlock, os.Stdout); e != nil {
+	if e = launchRunner(ctx, root, dir, work, argv, env, jobIdentity{}, bound, req.RequiredCapability, unlock, os.Stdout); e != nil {
 		// Another submission of the same receipt can win the worker's
 		// operation lock after the launcher hands it off.
 		identity, current, _, readErr := captureJobIdentity(dir)
@@ -154,7 +159,7 @@ func startNodeJob(ctx context.Context, raw string) error {
 }
 
 // The runner owns its lifetime. The caller waits only for registration.
-func launchRunner(ctx context.Context, root, dir, work string, argv []string, env map[string]string, source jobIdentity, workIdentity workspaceBinding, release func(), out io.Writer) error {
+func launchRunner(ctx context.Context, root, dir, work string, argv []string, env map[string]string, source jobIdentity, workIdentity workspaceBinding, required commandRequirement, release func(), out io.Writer) error {
 	exe, e := os.Executable()
 	if e != nil {
 		return e
@@ -172,7 +177,7 @@ func launchRunner(ctx context.Context, root, dir, work string, argv []string, en
 		argv = append([]string{argv[0], "--expect-workspace", workIdentity.key}, argv[1:]...)
 	}
 	if runtime.GOOS == "windows" {
-		return launchMuxRunner(ctx, root, exe, dir, work, argv, env, expected, token, release, out)
+		return launchMuxRunner(ctx, root, exe, dir, work, argv, env, expected, token, required, release, out)
 	}
 	log, e := openJobFile(filepath.Join(work, "launch.log"), jobFileAppendCreate)
 	if e != nil {
@@ -247,14 +252,15 @@ func awaitRunner(ctx context.Context, dir, runID, token string, pid int, done <-
 }
 
 type restartRequest struct {
-	Op        string       `json:"op"`
-	Host      string       `json:"host"`
-	Job       string       `json:"job"`
-	Child     string       `json:"child,omitempty"`
-	Through   string       `json:"through,omitempty"`
-	Profile   string       `json:"profile,omitempty"`
-	Session   string       `json:"session,omitempty"`
-	Overrides modelOptions `json:"overrides,omitzero"`
+	Op                 string             `json:"op"`
+	Host               string             `json:"host"`
+	Job                string             `json:"job"`
+	Child              string             `json:"child,omitempty"`
+	Through            string             `json:"through,omitempty"`
+	Profile            string             `json:"profile,omitempty"`
+	Session            string             `json:"session,omitempty"`
+	Overrides          modelOptions       `json:"overrides,omitzero"`
+	RequiredCapability commandRequirement `json:"required_capability,omitempty"`
 }
 
 var errResumeModelActive = errors.New("cannot change model or effort until the job is idle or ended")
@@ -301,7 +307,8 @@ func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 		target.Job = child
 	}
 	req := restartRequest{Op: op, Host: host, Job: id, Child: o.child, Through: o.through,
-		Profile: o.profile, Session: session, Overrides: modelOptions{Model: o.model, Effort: o.effectiveEffort()}}
+		Profile: o.profile, Session: session, RequiredCapability: o.requiredCapability,
+		Overrides: modelOptions{Model: o.model, Effort: o.effectiveEffort()}}
 	raw, e := json.Marshal(req)
 	if e != nil {
 		return e
@@ -336,7 +343,7 @@ func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 }
 func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity, out io.Writer, binding ...jobClaimInfo) error {
 	op, host, id := req.Op, req.Host, req.Job
-	if op != "resume" && (op != "fork" || !req.Overrides.empty()) {
+	if op == "resume" && req.RequiredCapability != "" || op != "resume" && (op != "fork" || !req.Overrides.empty()) {
 		return errors.New("invalid restart request")
 	}
 	root, e := stateRoot()
@@ -394,6 +401,14 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 	saved, prep, e := readRestartInputs(ctx, dir, work, s, expected != nil)
 	if e != nil {
 		return e
+	}
+	if op == "fork" && req.RequiredCapability != saved.RequiredCapability {
+		return errors.New("fork shares the source checkout and must explicitly request the same worker capability")
+	}
+	if saved.RequiredCapability != "" {
+		if _, e = elevatedMuxWindow(root, "", saved.RequiredCapability); e != nil {
+			return e
+		}
 	}
 	bound, e := bindWorkspace(root, saved.Dir)
 	if e != nil {
@@ -514,6 +529,9 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 		if req.Through != "" {
 			argv = append(argv, "--through", req.Through)
 		}
+		if req.RequiredCapability != "" {
+			argv = append(argv, "--require", string(req.RequiredCapability))
+		}
 	}
 	if req.Profile != "" {
 		argv = append(argv, "--profile", req.Profile)
@@ -535,7 +553,7 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 			return e
 		}
 	}
-	return launchRunner(ctx, root, dir, work, argv, env, identity, bound, unlock, out)
+	return launchRunner(ctx, root, dir, work, argv, env, identity, bound, saved.RequiredCapability, unlock, out)
 }
 
 func (req restartRequest) checkResumeConfig(root, profile string, c *config) error {

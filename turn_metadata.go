@@ -25,7 +25,7 @@ func turnMetadataPath(dir, digest string) string {
 	return filepath.Join(dir, "turns", digest+".json")
 }
 
-func (r *runner) publishAgentTurn(t turn, report []byte, usage *usageSummary, warning *contextWarning, live bool) error {
+func (r *runner) publishAgentTurn(t turn, report []byte, usage *usageSummary, warning *contextWarning, live, retryable bool) error {
 	if previous, err := findTurnReport(r.dir, t.ID); err != nil || previous.Turn != "" {
 		return err
 	}
@@ -48,7 +48,7 @@ func (r *runner) publishAgentTurn(t turn, report []byte, usage *usageSummary, wa
 		_ = r.note("turn/metadata-failed", err.Error())
 		digest = ""
 	}
-	return r.publishTurnReportMetadata(t.ID, report, digest)
+	return r.publishTurnReportMetadata(t.ID, report, digest, retryable)
 }
 
 func readTurnMetadata(dir, id string) (turnMetadata, error) {

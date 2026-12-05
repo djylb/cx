@@ -417,6 +417,7 @@ func (r *runner) clearCurrentTurn() {
 	r.s.LastCompleted = ""
 	r.s.CompletedStatus = ""
 	r.s.CompletedRateLimited = false
+	r.s.CompletedRetryable = false
 	r.s.CompletedResetAt = nil
 	r.s.TurnStatus = ""
 	r.s.InputKind = ""

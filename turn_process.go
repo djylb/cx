@@ -356,13 +356,15 @@ func (s *turnSession[E]) finish(r *runner, exitErr error) error {
 			o.text = fmt.Sprintf("%s exited without a successful result (%v); see server.stderr.log", s.label, exitErr)
 		}
 	}
-	t := fields{"id": r.s.Turn, "status": status, "items": []fields{{"type": "agentMessage", "text": o.text}}}
+	t := fields{"id": r.s.Turn, "status": status}
 	if status == "failed" {
 		failure := fields{"message": o.text}
 		if o.rateLimited {
 			failure["rateLimited"] = true
 		}
 		t["error"] = failure
+	} else {
+		t["items"] = []fields{{"type": "agentMessage", "text": o.text}}
 	}
 	if err := recordTurnUsage(r, o); err != nil {
 		return err

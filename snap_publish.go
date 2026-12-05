@@ -331,11 +331,7 @@ func snapImportGroup(ctx context.Context, store, tmp string, r SnapshotRepo, oid
 func initSnapshotBare(g snapGit, r SnapshotRepo, bare string) error {
 	for _, name := range []string{"HEAD", "config", "objects", "refs"} {
 		if _, err := os.Stat(filepath.Join(bare, name)); os.IsNotExist(err) {
-			format := "sha1"
-			if len(r.OID) == 64 {
-				format = "sha256"
-			}
-			_, initErr := g.get("init", "-q", "--bare", "--object-format="+format, bare)
+			_, initErr := g.get("init", "-q", "--bare", "--object-format="+r.objectFormat(), bare)
 			return initErr
 		} else if err != nil {
 			return err

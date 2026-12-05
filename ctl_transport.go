@@ -421,7 +421,7 @@ func nodeCLI(ctx context.Context, args []string) error {
 			return cacheNode(ctx, args)
 		case "recv":
 			return receive(ctx, args[1:])
-		case "adopt-job", "follow", "observe-one", "wait-ack", "install", "host-config", "host-cache", "check-profile", "doctor", "show", "overview", "rows", "wait-poll", "submit-command":
+		case "adopt-job", "follow", "observe-one", "wait-ack", "install", "host-config", "host-cache", "check-profile", "check-worker-capability", "doctor", "show", "overview", "rows", "wait-poll", "submit-command":
 			return nodeControl(ctx, args)
 		}
 	}

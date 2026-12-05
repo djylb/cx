@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 type PreparedSnapshot struct {
@@ -122,7 +123,11 @@ func (g snapGit) worktree(args ...string) error {
 	return err
 }
 
-func removeUnpublishedWorktree(mirror snapGit, dst string) error {
+// Remove this compatibility path once the node has no linked-worktree checkouts.
+func removeLinkedSnapshotWorktree(mirror snapGit, dst string) error {
+	if info, err := os.Lstat(filepath.Join(dst, ".git")); err == nil && info.IsDir() {
+		return nil // Private metadata is removed with the work directory.
+	}
 	parent := diskPath(dst)
 	relative, err := filepath.Rel(parent, dst)
 	if err != nil {
@@ -148,6 +153,113 @@ func removeUnpublishedWorktree(mirror snapGit, dst string) error {
 
 const snapshotCheckoutAttributes = "* -text !eol -crlf -ident !filter !working-tree-encoding\n"
 
+func checkoutPinPrefix(job string) string {
+	return "refs/cx/checkouts/" + snapSum([]byte(job)) + "/"
+}
+
+func enableSnapshotLongPaths(g snapGit) error {
+	_, err := g.get("config", "--local", "core.longpaths", "true")
+	return err
+}
+
+func pinCheckoutSnapshot(mirror snapGit, job string, r SnapshotRepo) error {
+	lock, err := transferLock(mirror.ctx, mirror.dir+".lock")
+	if err != nil {
+		return err
+	}
+	defer closeBestEffort(lock)
+	if runtime.GOOS == "windows" {
+		// Maintenance may invoke Git directly, without snapGit's -c options.
+		// The pin's absolute path can exceed the default Win32 path limit.
+		if configErr := enableSnapshotLongPaths(mirror); configErr != nil {
+			return configErr
+		}
+		if syncErr := syncSnapshotFile(filepath.Join(mirror.dir, "config"), syncJobFile); syncErr != nil {
+			return syncErr
+		}
+	}
+	prefix := checkoutPinPrefix(job)
+	updates := "update " + prefix + r.OID + " " + r.OID + "\n"
+	if r.Base != "" && r.Base != r.OID {
+		updates += "update " + prefix + r.Base + " " + r.Base + "\n"
+	}
+	if _, err = mirror.input([]byte(updates), "-c", "core.fsync=reference", "-c", "core.fsyncMethod=fsync", "update-ref", "--stdin"); err != nil {
+		return err
+	}
+	// An existing packed pin needs no new loose-ref directory to sync.
+	err = syncJobTree(filepath.Join(mirror.dir, filepath.FromSlash(prefix)), mirror.dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func unpinCheckoutSnapshots(mirror snapGit, job string) error {
+	lock, err := transferLock(mirror.ctx, mirror.dir+".lock")
+	if err != nil {
+		return err
+	}
+	defer closeBestEffort(lock)
+	deletes, err := mirror.input(nil, "for-each-ref", "--format=delete %(refname)", checkoutPinPrefix(job))
+	if err != nil || len(deletes) == 0 {
+		return err
+	}
+	_, err = mirror.input(deletes, "update-ref", "--stdin")
+	return err
+}
+
+func checkoutSnapshotRepo(g, mirror snapGit, job string, r SnapshotRepo) error {
+	if err := pinCheckoutSnapshot(mirror, job, r); err != nil {
+		return err
+	}
+	if _, err := g.get("init", "-q", "--template=", "--object-format="+r.objectFormat()); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		if err := enableSnapshotLongPaths(g); err != nil {
+			return err
+		}
+	}
+	gitDir := filepath.Join(g.dir, ".git")
+	objects := filepath.ToSlash(filepath.Join(mirror.dir, "objects"))
+	if strings.ContainsAny(objects, "\r\n") {
+		return errors.New("unsupported snapshot object directory")
+	}
+	if err := snapImmutable(filepath.Join(gitDir, "objects", "info", "alternates"), []byte(objects+"\n")); err != nil {
+		return err
+	}
+	if len(r.Shallow) > 0 {
+		if err := snapImmutable(filepath.Join(gitDir, "shallow"), []byte(strings.Join(r.Shallow, "\n")+"\n")); err != nil {
+			return err
+		}
+	}
+	if err := snapImmutable(filepath.Join(gitDir, "info", "attributes"), []byte(snapshotCheckoutAttributes)); err != nil {
+		return err
+	}
+	_, err := g.get("checkout", "-q", "--detach", r.OID)
+	return err
+}
+
+// Remove the regular-file branch once the node has no linked-worktree checkouts.
+func privateCheckoutGitDir(repo string) (string, error) {
+	dir := filepath.Join(repo, ".git")
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().IsRegular() {
+		return "", nil
+	}
+	physical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || physical != dir {
+		return "", fmt.Errorf("snapshot repository metadata changed: %s", repo)
+	}
+	return dir, nil
+}
+
 func Materialize(ctx context.Context, job string, m Manifest, target string) (PreparedSnapshot, error) {
 	var out PreparedSnapshot
 	var e error
@@ -169,6 +281,10 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 		return out, e
 	}
 	if e = os.MkdirAll(job, 0700); e != nil {
+		return out, e
+	}
+	job, e = filepath.EvalSymlinks(job)
+	if e != nil {
 		return out, e
 	}
 	lock, e := lockUntil(ctx, filepath.Join(job, "owner.lock"))
@@ -193,14 +309,7 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 	tree := filepath.Join(work, "tree")
 	if _, err := os.Stat(work); err == nil {
 		// Recover an unpublished attempt while holding checkout ownership.
-		for _, repo := range slices.Backward(m.Repositories) {
-			mirror := snapGit{ctx: ctx, dir: repo.bare(target)}
-			dst := filepath.Join(tree, repo.Path)
-			if removeErr := removeUnpublishedWorktree(mirror, dst); removeErr != nil {
-				return out, removeErr
-			}
-		}
-		if removeErr := os.RemoveAll(work); removeErr != nil {
+		if removeErr := discardSnapshotCheckout(ctx, job, target, m); removeErr != nil {
 			return out, removeErr
 		}
 	} else if !os.IsNotExist(err) {
@@ -209,15 +318,12 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 	if e = os.Mkdir(work, 0700); e != nil {
 		return out, e
 	}
-	var added []SnapshotRepo
 	ok := false
 	defer func() {
 		if !ok {
-			for _, r := range slices.Backward(added) {
-				mirror := snapGit{ctx: ctx, dir: r.bare(target)}
-				_ = mirror.worktree("remove", "--force", filepath.Join(tree, r.Path))
-			}
-			_ = os.RemoveAll(work)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = discardSnapshotCheckout(cleanup, job, target, m)
 		}
 	}()
 	out.Source = filepath.Join(tree, m.Main)
@@ -230,19 +336,14 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 		}
 		g := snapGit{ctx: ctx, dir: dst}
 		mirror := snapGit{ctx: ctx, dir: r.bare(target)}
-		attributes := filepath.Join(mirror.dir, "info", "attributes")
-		if err := snapImmutable(attributes, []byte(snapshotCheckoutAttributes)); err != nil {
-			return out, err
-		}
 		if runtime.GOOS == "windows" {
-			if e = snapWindowsNames(mirror, r.OID); e != nil {
-				return out, e
+			if err := snapWindowsNames(mirror, r.OID); err != nil {
+				return out, err
 			}
 		}
-		if err := mirror.worktree("add", "-q", "--force", "--detach", dst, r.OID); err != nil {
+		if err := checkoutSnapshotRepo(g, mirror, job, r); err != nil {
 			return out, err
 		}
-		added = append(added, r)
 		if runtime.GOOS == "windows" {
 			if e = snapWindowsLinks(g); e != nil {
 				return out, e

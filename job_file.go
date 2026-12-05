@@ -116,7 +116,7 @@ func syncExistingJobFile(path string, sync func(*os.File) error) error {
 }
 
 // A prepared reference is reusable after a crash. Commit the files it
-// depends on, including linked Git worktree metadata, before publishing it.
+// depends on, including private or linked Git metadata, before publishing it.
 func syncPreparedCheckout(dir string, syncFile func(*os.File) error, syncDir func(string) error) error {
 	input := filepath.Join(dir, "input")
 	if err := syncExistingJobFile(filepath.Join(input, "manifest.json"), syncFile); err != nil {
@@ -127,7 +127,7 @@ func syncPreparedCheckout(dir string, syncFile func(*os.File) error, syncDir fun
 	}
 	var worktrees []string
 	work := filepath.Join(dir, "work")
-	syncPath := func(path string) error { return syncExistingJobFile(path, syncFile) }
+	syncPath := func(path string) error { return syncSnapshotFile(path, syncFile) }
 	err := syncFileTree(work, syncDir, func(path string) error {
 		if filepath.Base(path) != ".git" {
 			return syncPath(path)

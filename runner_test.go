@@ -70,6 +70,10 @@ func TestMain(m *testing.M) {
 			return
 		case "fixture-command":
 			os.Exit(commandFixture(os.Args[2:]))
+		case "fixture-controller":
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+			main()
+			return
 		case "_command":
 			commandFixtureMain()
 			return
@@ -525,6 +529,34 @@ func fixtureServer() error {
 					}
 				}
 				notify("turn/completed", fields{"turn": completion})
+			case "first-failure":
+				switch os.Getenv("FIXTURE_FIRST_TURN_WORK") {
+				case "edit":
+					// Only the snapshot patch collector sees this edit.
+					if err := os.WriteFile("input.txt", []byte("edited\n"), 0600); err != nil {
+						return err
+					}
+				case "ignored-edit":
+					// The fileChange item reports this write even though Git ignores it.
+					if err := writeFile("ignored"); err != nil {
+						return err
+					}
+				case "command":
+					itemEvent(fields{"type": "commandExecution", "command": "true", "exitCode": 0})
+				case "read":
+					notify("file/read", fields{"turnId": turnID, "path": "input.txt"})
+				case "diff":
+					notify("turn/diff/updated", fields{"turnId": turnID, "diff": "diff --git a/input.txt b/input.txt\n"})
+				case "plan":
+					notify("turn/plan/updated", fields{"turnId": turnID, "plan": []fields{{"step": "inspect", "status": "pending"}}})
+				}
+				failure := fields{"message": "fixture provider unavailable", "codexErrorInfo": "other"}
+				notify("error", fields{"turnId": turnID, "willRetry": false, "error": failure})
+				notify("turn/completed", fields{"turn": fields{"id": turnID, "status": "failed", "error": failure,
+					"items": []fields{{"type": "userMessage"}}}})
+				if os.Getenv("FIXTURE_FIRST_TURN_WORK") == "none" {
+					return nil // End this runner without reclaiming the failed job's checkout.
+				}
 			case "question":
 				text := "STATUS: QUESTION\nNext?"
 				if turnID == "second" {

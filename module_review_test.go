@@ -315,7 +315,7 @@ func TestOutboxReplaysPublishedTurnAttachments(t *testing.T) {
 	s := status{Project: "p", Job: "replay", Engine: "codex", RunID: "job-run", State: "waiting", Finished: 1, LastCompleted: "engine-turn", CompletedStatus: "completed"}
 	r := waitFixture(t, filepath.Join(f.home, "state"), "p/replay", s)
 	warning := &contextWarning{Turn: 1, Percent: 80, Threshold: 60}
-	if err := r.publishAgentTurn(turn{ID: s.LastCompleted, Status: "completed"}, []byte("STATUS: DONE"), nil, warning, true); err != nil {
+	if err := r.publishAgentTurn(turn{ID: s.LastCompleted, Status: "completed"}, []byte("STATUS: DONE"), nil, warning, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.save(); err != nil {

@@ -76,7 +76,8 @@ func hostSettings(ctx context.Context, root string, sets []string, init bool) er
 			return errors.New("expected K=V")
 		}
 		switch {
-		case k == "load_cmd" || k == "psmux" || k == "mux_socket" || k == "mux_session" || k == "env_file" || k == "default_profile":
+		case k == "load_cmd" || k == "psmux" || k == "mux_socket" || k == "mux_session" || k == "env_file" || k == "default_profile" ||
+			k == "elevated_mux_socket" || k == "elevated_mux_session":
 			obj[k] = v
 		case k == "cache_max_bytes" || k == "min_free_bytes":
 			n, parseErr := strconv.ParseUint(v, 10, 64)
@@ -342,6 +343,11 @@ func nodeControl(ctx context.Context, a []string) error {
 	case "check-profile":
 		if len(a) == 2 {
 			_, _, e := selectedProfile(root, a[1], true)
+			return e
+		}
+	case "check-worker-capability":
+		if len(a) == 2 {
+			_, e := elevatedMuxWindow(root, "", commandRequirement(a[1]))
 			return e
 		}
 	case "doctor":

@@ -72,7 +72,7 @@ func TestMuxRunnerCarriesStateAcrossDaemon(t *testing.T) {
 	}
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
-	if err = launchMuxRunner(ctx, root, exe, root, root, []string{"host"}, nil, "fixture", "token", func() {}, os.Stdout); err != nil {
+	if err = launchMuxRunner(ctx, root, exe, root, root, []string{"host"}, nil, "fixture", "token", "", func() {}, os.Stdout); err != nil {
 		t.Fatal(err)
 	}
 	attempts, err := os.ReadDir(filepath.Join(root, ".cx-launches"))

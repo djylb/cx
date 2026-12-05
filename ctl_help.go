@@ -15,8 +15,8 @@ type ctlCommand struct {
 }
 
 const submissionSessionFlags = "session no-session"
-const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept " + submissionSessionFlags
-const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json require"
+const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept require " + submissionSessionFlags
+const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json"
 const projectInitUsage = "NAME --repo DIR [DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
 
 var ctlCommands = map[string]ctlCommand{
@@ -37,7 +37,7 @@ var ctlCommands = map[string]ctlCommand{
 	"doctor":       {"[HOST ...]", "Check execution hosts.", "json lookup"},
 	"events":       {"JOB", "Read recorded events.", ""},
 	"exec":         {"HOST [options] -- ARGV...\n  cx exec HOST --script FILE [--shell SHELL] [options]", "Submit a command job.", "project tag cwd timeout quiet-timeout queue-timeout now wait script shell reuse env profile require " + submissionSessionFlags},
-	"fork":         {"JOB --job CHILD [--through TURN] [--profile NAME]", "Fork an agent thread on its current host.", "job through profile module-override " + submissionSessionFlags},
+	"fork":         {"JOB --job CHILD [--through TURN] [--profile NAME]", "Fork an agent thread on its current host.", "job through profile module-override require " + submissionSessionFlags},
 	"gate":         {"DIR [GATE-ARGS ...]", "Run the source directory's scripts/gate.sh.", ""},
 	"history":      {"JOB [read|turns|items]", "Read agent thread history.", ""},
 	"host":         {"HOST [--cache | --cache-reclaim PROJECT/REPO [--cache-token TOKEN]]", "Inspect or reclaim node caches, or read and update node configuration.", "set cache cache-reclaim cache-token"},
@@ -305,7 +305,7 @@ var ctlFlagDescriptions = map[string]string{
 
 func ctlFlagHelp(op, key string) string {
 	if key == "require" {
-		return "require the command worker’s CAPABILITY (windows-elevated) before executing the payload"
+		return "require worker capability CAPABILITY (windows-elevated) before starting the job"
 	}
 	if op == "integrate" {
 		switch key {

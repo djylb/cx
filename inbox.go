@@ -44,6 +44,9 @@ type approval struct {
 }
 
 func (r *runner) request(m message, capturedParams json.RawMessage) error {
+	if strings.HasPrefix(m.Method, "item/") || inputMethod(m.Method) || approvalMethod(m.Method) {
+		r.firstTurnWithoutActivity = false
+	}
 	provider := m.Method == "item/tool/call" || m.Method == "attestation/generate" || m.Method == "account/chatgptAuthTokens/refresh"
 	switch {
 	case provider || inputMethod(m.Method) || approvalMethod(m.Method):
@@ -939,6 +942,7 @@ func (r *runner) pollAgent() (bool, error) {
 	stop, err := r.poll()
 	if errors.Is(err, errQueuedClose) {
 		r.s.CompletedStatus = "interrupted"
+		r.s.CompletedRetryable = false
 		return true, nil
 	}
 	if !stop && err == nil {

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"testing"
 	"time"
 
@@ -1015,7 +1014,7 @@ func TestCleanupRetriesDetachedDirectoryAfterReapFailure(t *testing.T) {
 	}
 }
 
-func TestMaterializeRetriesUnpublishedRegisteredWorktree(t *testing.T) {
+func TestMaterializeRetriesUnpublishedCheckout(t *testing.T) {
 	ctx := snapTestCtx(t)
 	src := t.TempDir()
 	snapWriteTest(t, filepath.Join(src, "file.txt"), "from the snapshot")
@@ -1032,37 +1031,9 @@ func TestMaterializeRetriesUnpublishedRegisteredWorktree(t *testing.T) {
 	if removeErr := os.RemoveAll(filepath.Join(dir, "state")); removeErr != nil {
 		t.Fatal(removeErr)
 	}
-	trace := filepath.Join(t.TempDir(), "git-trace.json")
-	t.Setenv("GIT_TRACE2_EVENT", trace)
 	recovered, err := Materialize(ctx, dir, manifest, "")
 	if err != nil {
-		t.Fatalf("could not reclaim and retry the registered worktree: %v", err)
-	}
-	traceFile, err := os.Open(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeBestEffort(traceFile)
-	dec := json.NewDecoder(traceFile)
-	var removal bool
-	for {
-		var event struct {
-			Event string
-			Argv  []string
-		}
-		if decodeErr := dec.Decode(&event); decodeErr == io.EOF {
-			break
-		} else if decodeErr != nil {
-			t.Fatal(decodeErr)
-		}
-		at := slices.Index(event.Argv, "worktree")
-		if event.Event == "start" && at >= 0 && len(event.Argv) > at+1 && event.Argv[at+1] == "remove" {
-			removal = true
-			break
-		}
-	}
-	if !removal {
-		t.Fatal("retry skipped removal of the unpublished Git registration")
+		t.Fatalf("could not reclaim and retry the unpublished checkout: %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(recovered.Source, "unpublished.txt")); !os.IsNotExist(statErr) {
 		t.Fatalf("retried checkout reused unpublished bytes: %v", statErr)

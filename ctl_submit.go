@@ -36,6 +36,7 @@ type jobSubmission struct {
 	Sources                                         map[string]string  `json:",omitempty"`
 	Branches                                        map[string]*string `json:",omitempty"`
 	ReuseKey                                        string
+	RequiredCapability                              commandRequirement `json:",omitempty"`
 	ID, Host, Role, Parent, Session, Source, Prompt string
 	Snapshot                                        SnapshotID
 	Options, Command                                []string
@@ -147,11 +148,11 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		fmt.Println(id)
 		return nil
 	}
-	if o.requiredCapability != "" && !o.command {
-		return ctlUsage(op, errors.New("--require needs --cmd"))
-	}
 	if len(o.env) > 0 && !o.command {
 		if o.previous != "" {
+			if o.requiredCapability != "" {
+				return ctlUsage(op, errors.New("--require applies to the original submission"))
+			}
 			return ctlUsage(op, errors.New("--env applies to a new agent job"))
 		}
 		if err := validateAgentEnv(o.env); err != nil {
@@ -292,11 +293,24 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	if e != nil {
 		return e
 	}
+	if o.requiredCapability != "" && !o.command && h.Platform != "" && !strings.HasPrefix(h.Platform, "windows/") {
+		return ctlUsage(op, errors.New("--require windows-elevated needs a Windows node"))
+	}
+	if o.requiredCapability != "" && (h.Platform == "" || strings.HasPrefix(h.Platform, "windows/")) {
+		check, checkErr := h.call(ctx, 10*time.Second, "check-worker-capability", string(o.requiredCapability))
+		if checkErr != nil {
+			return checkErr
+		}
+		if check.code != 0 {
+			return check.output()
+		}
+	}
 	id := p + "/" + j
 	if _, e = jobDir("", id); e != nil {
 		return e
 	}
 	req := jobSubmission{ID: id, Host: host, Role: o.role, Parent: o.parent, Session: session, Command: o.argv, Prompt: prompt}
+	req.RequiredCapability = o.requiredCapability
 	if req.Role == "" {
 		req.Role = "worker"
 	}
@@ -472,9 +486,6 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		req.Options = append(req.Options, "--env", entry)
 	}
 	if o.command {
-		if o.requiredCapability != "" {
-			req.Options = append(req.Options, "--require", string(o.requiredCapability))
-		}
 		req.ReuseKey = runReuseKey(req.Snapshot, src, req.Command, o.env)
 		if req.hasModuleWork() {
 			metadata, err := json.Marshal(req.moduleWork)
@@ -503,6 +514,10 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		return e
 	}
 	origin := submissionOrigin{Source: canonical, Snapshot: req.Snapshot, JobOptions: req.Options, ModuleOptions: o.moduleArguments(), Role: req.Role, Parent: req.Parent, Command: o.command, History: o.history, CleanBase: o.cleanBase}
+	if req.RequiredCapability != "" {
+		// Older nodes also need to see the requirement when parsing start flags.
+		req.Options = append(req.Options, "--require", string(req.RequiredCapability))
+	}
 	if e = forgetResult(host, id); e != nil {
 		return e
 	}

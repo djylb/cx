@@ -262,8 +262,7 @@ func (r *runner) releaseClosedWorkspace() (string, error) {
 	if err := releaseSnapshotWorktrees(ctx, work); err != nil {
 		return "", err
 	}
-	checkout := filepath.Join(work, "work")
-	return "released", cleanupError(os.RemoveAll(checkout), checkout)
+	return "released", nil
 }
 
 func cleanControllerJob(ctx context.Context, h endpoint, host, id string) error {
@@ -347,19 +346,40 @@ func releaseSnapshotWorktrees(ctx context.Context, work string) error {
 	if e != nil {
 		return e
 	}
-	for _, r := range m.Repositories {
-		target := filepath.Join(work, "work", "tree", r.Path)
-		g := snapGit{ctx: ctx, dir: r.bare(store)}
-		if _, e = os.Lstat(filepath.Join(target, ".git")); e == nil {
-			if e = g.worktree("remove", "--force", target); e != nil {
-				return e
-			}
-		} else if !os.IsNotExist(e) {
-			return e
+	return discardSnapshotCheckout(ctx, work, store, m)
+}
+
+func discardSnapshotCheckout(ctx context.Context, job, store string, m Manifest) error {
+	job, err := filepath.EvalSymlinks(job)
+	if err != nil {
+		return err
+	}
+	work := filepath.Join(job, "work")
+	for _, r := range slices.Backward(m.Repositories) {
+		mirror := snapGit{ctx: ctx, dir: r.bare(store)}
+		if _, err := os.Stat(mirror.dir); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return err
 		}
-		if e = g.worktree("prune", "--expire", "now"); e != nil {
-			return e
+		if err := removeLinkedSnapshotWorktree(mirror, filepath.Join(work, "tree", r.Path)); err != nil {
+			return err
 		}
 	}
-	return nil
+	if err := cleanupError(os.RemoveAll(work), work); err != nil {
+		return err
+	}
+	// Keep the alternate objects reachable until the checkout is gone.
+	var unpinErr error
+	for _, r := range m.Repositories {
+		mirror := snapGit{ctx: ctx, dir: r.bare(store)}
+		if _, err := os.Stat(mirror.dir); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			unpinErr = errors.Join(unpinErr, err)
+			continue
+		}
+		unpinErr = errors.Join(unpinErr, unpinCheckoutSnapshots(mirror, job))
+	}
+	return unpinErr
 }

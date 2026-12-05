@@ -320,6 +320,7 @@ func (t *claudeTurns) event(r *runner, e claudeEvent) error {
 	switch e.Type {
 	case "assistant":
 		for _, block := range e.Message.Content {
+			r.firstTurnWithoutActivity = false
 			switch block.Type {
 			case "text":
 				if err := r.engineEvent("item/completed", fields{"item": fields{"type": "agentMessage", "text": block.Text}}); err != nil {
@@ -341,6 +342,7 @@ func (t *claudeTurns) event(r *runner, e claudeEvent) error {
 	case "user":
 		for _, block := range e.Message.Content {
 			if block.Type == "tool_result" {
+				r.firstTurnWithoutActivity = false
 				if !block.IsError {
 					read := t.readTools[block.ToolUseID]
 					r.recordReadPaths(r.s.Turn, r.c.Dir, read.paths, read.source)

@@ -15,6 +15,8 @@ func commandTokenElevated() (bool, error) {
 	return false, fmt.Errorf("execution platform is %s; Windows process tokens are unavailable", runtime.GOOS)
 }
 
+func checkAdministratorPath(string) error { return nil }
+
 // The app-server runs in its own process group so that a stall restart can kill its commands too.
 func ownGroup(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {

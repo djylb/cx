@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,42 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// The psmux registry contains its authentication key. Both the registry and
+// the launcher must be owned by administrators and inaccessible to job users.
+func checkAdministratorPath(path string) error {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	administrator := func(sid *windows.SID) bool {
+		return sid != nil && (sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) || sid.IsWellKnown(windows.WinLocalSystemSid))
+	}
+	if !administrator(owner) {
+		return errors.New("owner must be Administrators or SYSTEM")
+	}
+	acl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	if acl == nil || acl.AceCount == 0 {
+		return errors.New("expected an administrator-only DACL")
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return err
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !administrator((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+			return errors.New("expected an administrator-only DACL")
+		}
+	}
+	return nil
+}
 
 func commandTokenElevated() (bool, error) {
 	var elevated, size uint32

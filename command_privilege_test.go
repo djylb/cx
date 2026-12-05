@@ -52,7 +52,7 @@ func TestCommandPrivilegeCLI(t *testing.T) {
 		t.Fatalf("denied payload ran: %v", err)
 	}
 	cliOutput(t, 2, nil, f.cx, "exec", "local", "--require", "unknown", "--", "true")
-	cliOutput(t, 2, nil, f.cx, "run", "local", src, "agent", "unused", "--require", windowsElevated)
+	cliOutput(t, 2, nil, f.cx, "run", "local", src, "agent", filepath.Join(src, "baseline"), "--require", windowsElevated)
 	cliOutput(t, 0, nil, f.cx, "run", "local", src, "snapshot", "--cmd", "--sync", "--require", windowsElevated, "--", "sh", "-c", `echo ran > "$1"`, "sh", marker)
 	cliOutput(t, 1, nil, f.cx, "wait", "p/snapshot", "--timeout", "10s")
 	for _, id := range []string{"p/required", "p/snapshot"} {

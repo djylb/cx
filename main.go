@@ -145,6 +145,7 @@ type status struct {
 	Finished             int64  `json:"completed_turns"`
 	StallCount           int    `json:"stall_count,omitempty"`
 	CompletedRateLimited bool   `json:"last_completed_rate_limited,omitempty"`
+	CompletedRetryable   bool   `json:"last_completed_retryable,omitempty"`
 	ModuleHandoff        bool   `json:"module_handoff,omitempty"`
 	Privileged           bool   `json:"privileged,omitempty"`
 	final                bool
@@ -515,6 +516,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	var force, command, network, noNetwork bool
 	var requestedProfile, jobHost string
+	var forkRequirement commandRequirement
 	var resumedModel modelOptions
 	if op == "resume" {
 		fs.StringVar(&resumedModel.Model, "model", "", "model override")
@@ -526,12 +528,15 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	if op == "start" || op == "fork" {
 		fs.StringVar(&jobHost, "job-host", "", "execution host label for the job session")
 	}
+	if op == "fork" {
+		fs.Func("require", "require the source job's worker capability", forkRequirement.set)
+	}
 	newProfile := op == "start"
 
 	var prompt, preamblePath, stallNudgePath, moduleWorkFile string
 	if op == "start" {
 		fs.BoolVar(&command, "cmd", false, "start a command")
-		fs.Func("require", "require command capability windows-elevated", c.RequiredCapability.set)
+		fs.Func("require", "require worker capability windows-elevated", c.RequiredCapability.set)
 		fs.Func("env", "job environment NAME=VALUE", func(v string) error {
 			return addCommandEnv(&c.Env, v, runtime.GOOS == "windows")
 		})
@@ -626,8 +631,13 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		*project, *job = p, j
 	}
 	if op == "start" {
+		if w := workerWindow(ctx); w != nil && w.DataDir != "" && c.RequiredCapability != windowsElevated {
+			return errors.New("administrator psmux requires an explicit --require windows-elevated")
+		}
 		if c.RequiredCapability != "" && !command && !c.Shell {
-			return errors.New("--require is only available on command jobs")
+			if runtime.GOOS != "windows" || workerWindow(ctx) == nil || workerWindow(ctx).DataDir == "" {
+				return fmt.Errorf("--require windows-elevated needs the configured Windows administrator worker; %s", elevatedSetup)
+			}
 		}
 		top := *project
 		if top == "" {
@@ -731,6 +741,12 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		expectedRun, expectedDir = "", ""
 		if sourceErr = readJobConfig(src, &c); sourceErr != nil {
 			return sourceErr
+		}
+		if forkRequirement != c.RequiredCapability {
+			return errors.New("fork shares the source checkout and must explicitly request the same worker capability")
+		}
+		if forkRequirement != "" && (workerWindow(ctx) == nil || workerWindow(ctx).DataDir == "") {
+			return fmt.Errorf("--require windows-elevated needs the configured Windows administrator worker; %s", elevatedSetup)
 		}
 		sourceWork, sourceErr := workDir(src, from)
 		if sourceErr != nil {
@@ -942,7 +958,6 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 				c.SlotClass = testSlotClass
 			}
 			s.Engine = "cmd"
-			s.RequiredCapability = c.RequiredCapability
 		} else {
 			c.Quiet = 0
 			eng, engineErr := lookupEngine(c.Engine)
@@ -1048,12 +1063,13 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			}
 		}
 		s.LaunchID = launchID
+		s.RequiredCapability = c.RequiredCapability
 		if len(c.Argv) == 0 {
 			s.Mux = workerWindow(ctx)
 		} else if directSubmit && runtime.GOOS == "windows" {
 			// Publish the command pane identity before the worker handoff.
 			// Orphan recovery can close it even if the worker never started.
-			s.Mux, startErr = newMuxWindow(root)
+			s.Mux, startErr = newMuxWindow(root, c.RequiredCapability)
 			if startErr != nil {
 				return startErr
 			}
@@ -1312,6 +1328,12 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			return err
 		}
 	}
+	if len(r.c.Argv) == 0 && (runtime.GOOS == "windows" || r.c.RequiredCapability != "") {
+		r.observeWorkerPrivilege()
+		if capabilityErr := r.s.checkRequiredCapability(); capabilityErr != nil {
+			return r.failStart(capabilityErr)
+		}
+	}
 	if err = r.save(); err != nil {
 		return err
 	}
@@ -1336,6 +1358,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 				r.s.PID = 0
 				r.s.State = "done"
 				r.s.CompletedStatus = "interrupted"
+				r.s.CompletedRetryable = false
 				return r.saveTerminal()
 			}
 			return r.failStart(err)

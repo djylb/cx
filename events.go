@@ -61,11 +61,12 @@ const failedReportHeading = "STATUS: FAILED"
 const turnReportKind = "turn_report"
 
 type turnReportRef struct {
-	Metadata string `json:"metadata,omitempty"`
-	Turn     string `json:"turn"`
-	Path     string `json:"path"`
-	SHA256   string `json:"sha256"`
-	Size     int64  `json:"size"`
+	Metadata  string `json:"metadata,omitempty"`
+	Turn      string `json:"turn"`
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	Size      int64  `json:"size"`
+	Retryable bool   `json:"retryable,omitempty"`
 }
 
 func turnReportPath(id string) (string, error) {
@@ -183,10 +184,10 @@ func readTurnReport(ctx context.Context, dir, id string) ([]byte, error) {
 }
 
 func (r *runner) publishTurnReport(id string, report []byte) error {
-	return r.publishTurnReportMetadata(id, report, "")
+	return r.publishTurnReportMetadata(id, report, "", false)
 }
 
-func (r *runner) publishTurnReportMetadata(id string, report []byte, metadata string) error {
+func (r *runner) publishTurnReportMetadata(id string, report []byte, metadata string, retryable bool) error {
 	path, err := turnReportPath(id)
 	if err != nil {
 		return err
@@ -195,7 +196,7 @@ func (r *runner) publishTurnReportMetadata(id string, report []byte, metadata st
 	if mkdirErr := os.MkdirAll(filepath.Dir(full), 0700); mkdirErr != nil {
 		return mkdirErr
 	}
-	ref := turnReportRef{Turn: id, Path: path, Size: int64(len(report)), SHA256: snapSum(report), Metadata: metadata}
+	ref := turnReportRef{Turn: id, Path: path, Size: int64(len(report)), SHA256: snapSum(report), Metadata: metadata, Retryable: retryable}
 	previous, err := findTurnReport(r.dir, id)
 	if err != nil || previous.Turn != "" {
 		return err
@@ -305,7 +306,7 @@ func reportStatus(firstLine string) string {
 	return ""
 }
 
-func (r *runner) describeFailure(e *turnError) string {
+func (r *runner) describeFailure(e *turnError, retryable bool) string {
 	report := failedReportHeading + "\n"
 	if e != nil {
 		report += r.c.secret.text(e.Message) + "\n"
@@ -313,7 +314,7 @@ func (r *runner) describeFailure(e *turnError) string {
 			report += r.c.secret.text(e.AdditionalDetails) + "\n"
 		}
 	}
-	report += "retry=false\n"
+	report += fmt.Sprintf("retry=%t\n", retryable)
 	if e != nil {
 		if len(e.Code) != 0 && string(e.Code) != "null" {
 			report += "code=" + r.c.secret.text(string(e.Code)) + "\n"
@@ -321,6 +322,9 @@ func (r *runner) describeFailure(e *turnError) string {
 		if len(e.ErrorInfo) != 0 && string(e.ErrorInfo) != "null" {
 			report += "errorInfo=" + r.c.secret.text(string(e.ErrorInfo)) + "\n"
 		}
+	}
+	if retryable {
+		report += "\n" + r.retrySubmissionHint() + "\n"
 	}
 	return report
 }
@@ -447,13 +451,21 @@ func (r *runner) finishTurn(t turn, live bool) error {
 		}
 	}
 	report := r.c.secret.reportText(r.lastText)
+	retryable := false
 	if t.Status == "failed" {
+		r.observeTurnItems(t.Items)
+		var err error
+		retryable, err = r.retryableFirstFailure(t.ID)
+		if err != nil {
+			return err
+		}
 		r.s.Approvals = nil
 		if report != "" {
 			report = "\n" + report
 		}
-		report = r.describeFailure(t.Error) + report
+		report = r.describeFailure(t.Error, retryable) + report
 	}
+	r.firstTurnWithoutActivity = false
 	if !strings.HasPrefix(t.ID, refreshRequestPrefix) {
 		if note := r.outstandingRefreshNote(); note != "" {
 			first, rest, _ := strings.Cut(report, "\n")
@@ -478,7 +490,7 @@ func (r *runner) finishTurn(t turn, live bool) error {
 		}
 	}
 	warning := r.usageWarning(usage)
-	if err := r.publishAgentTurn(t, []byte(report), usage, warning, !alreadyCompleted && live); err != nil {
+	if err := r.publishAgentTurn(t, []byte(report), usage, warning, !alreadyCompleted && live, retryable); err != nil {
 		return err
 	}
 	check := !alreadyCompleted && live && (t.Status == "completed" || t.Status == "failed") && hasAcceptance(r.c.Work)
@@ -490,6 +502,7 @@ func (r *runner) finishTurn(t turn, live bool) error {
 		r.s.LastCompleted = t.ID
 	}
 	r.s.CompletedStatus = t.Status
+	r.s.CompletedRetryable = retryable
 	r.s.CompletedRateLimited = t.Error != nil && t.Error.rateLimited()
 	now := timeshim.Or(r.clock).Now()
 	r.s.CompletedResetAt = nil
@@ -544,7 +557,9 @@ func (r *runner) notify(m message) error {
 	switch m.Method {
 	case "turn/started", "turn/completed", "turn/plan/updated", "turn/diff/updated", "item/started", "item/completed", "file/read", "item/fileRead", "thread/tokenUsage/updated", "account/rateLimits/updated", "error", "serverRequest/resolved":
 	default:
-		return nil
+		if !r.firstTurnWithoutActivity || !strings.HasPrefix(m.Method, "item/") {
+			return nil
+		}
 	}
 	var e event
 	if err := json.Unmarshal(m.Params, &e); err != nil {
@@ -572,6 +587,7 @@ func (r *runner) notify(m message) error {
 		if err := r.writeProgress(m.Method, e.Turn.ID); err != nil {
 			return err
 		}
+		r.observeTurnItems(e.Turn.Items)
 		if e.Turn.Error != nil || e.Turn.Status == "failed" {
 			return r.finish(e.Turn)
 		}
@@ -618,6 +634,9 @@ func (r *runner) notify(m message) error {
 			}
 		}
 	case "turn/plan/updated":
+		if len(e.Plan) != 0 || e.Explanation != "" {
+			r.firstTurnWithoutActivity = false
+		}
 		parts := []string{r.c.secret.text(e.Explanation)}
 		r.s.PlanStep = ""
 		for _, p := range e.Plan {
@@ -629,6 +648,9 @@ func (r *runner) notify(m message) error {
 		}
 		return r.writeProgress(m.Method, strings.Join(parts, " | "))
 	case "turn/diff/updated":
+		if e.Diff != "" {
+			r.firstTurnWithoutActivity = false
+		}
 		var files []string
 		var oldFile string
 		added, removed, gitFiles := 0, 0, 0
@@ -656,9 +678,13 @@ func (r *runner) notify(m message) error {
 		}
 		return r.note(m.Method, fmt.Sprintf("+%d -%d %s", added, removed, strings.Join(files, ", ")))
 	case "file/read", "item/fileRead":
+		r.firstTurnWithoutActivity = false
 		r.recordReadPaths(e.TurnID, e.Cwd, []string{e.Path}, "structured")
 	case "item/started", "item/completed":
 		i := e.Item
+		if i.Type != "userMessage" {
+			r.firstTurnWithoutActivity = false
+		}
 		turnID := e.TurnID
 		if turnID == "" && r.active() {
 			turnID = r.s.Turn
@@ -702,6 +728,9 @@ func (r *runner) notify(m message) error {
 		}
 	case "serverRequest/resolved":
 		return r.removeApproval(e.RequestID)
+	default:
+		// Other item notifications include streamed deltas and tool activity.
+		r.firstTurnWithoutActivity = false
 	}
 	return nil
 }
@@ -1052,6 +1081,9 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 			}
 		}()
 	}
+	if id == "initial" && r.s.Finished == 0 && r.s.Turn == "" && r.s.Restarts == 0 {
+		r.firstTurnWithoutActivity = true
+	}
 	if r.turns != nil {
 		return r.turns.start(r, input, id)
 	}
@@ -1106,6 +1138,7 @@ func (r *runner) sendInput(input any, id string, steer bool) (err error) {
 	if r.s.LastCompleted == result.Turn.ID {
 		return nil
 	} // a fast completion may precede the reply
+	r.observeTurnItems(result.Turn.Items)
 	if result.Turn.Error != nil || result.Turn.Status == "failed" {
 		return r.finish(result.Turn)
 	}

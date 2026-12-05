@@ -452,11 +452,14 @@ func (t *opencodeTurns) event(r *runner, e opencodeEvent) error {
 		}
 		return r.engineEvent("item/completed", fields{"item": fields{"type": "agentMessage", "text": e.Part.Text}})
 	case "tool_use":
+		r.firstTurnWithoutActivity = false
 		if e.Part.State.Status == "completed" {
 			read, cwd := opencodeReadPaths(e.Part.Tool, e.Part.State.Input)
 			r.recordReadPaths(r.s.Turn, cwd, read.paths, read.source)
 		}
 		return r.localEvent("opencode/tool", r.c.secret.text(e.Part.Tool))
+	case "reasoning", "patch":
+		r.firstTurnWithoutActivity = false
 	case "step_finish":
 		t.finished = true
 		if e.Part.Tokens != nil {

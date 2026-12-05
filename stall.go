@@ -99,6 +99,7 @@ func (r *runner) watchdog() error {
 
 // restartServer replaces the app-server process (also after it died) and resumes the same thread.
 func (r *runner) restartServer() error {
+	r.firstTurnWithoutActivity = false
 	if r.follow != nil {
 		r.cancelFollow()
 		if r.budget != nil {

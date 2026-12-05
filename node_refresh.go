@@ -290,8 +290,9 @@ func refreshCheckout(ctx context.Context, work string, next jobBaseline) (string
 	if err != nil {
 		return "", err
 	}
-	for _, repo := range old.Repositories {
-		if err = checkRefreshRepo(ctx, tree, store, repo); err != nil {
+	checkoutJob := filepath.Dir(filepath.Dir(tree))
+	for i, repo := range old.Repositories {
+		if err = prepareRefreshRepo(ctx, checkoutJob, tree, store, repo, newManifest.Repositories[i]); err != nil {
 			return "", err
 		}
 	}
@@ -352,7 +353,7 @@ func refreshCheckout(ctx context.Context, work string, next jobBaseline) (string
 	return next.Question, err
 }
 
-func checkRefreshRepo(ctx context.Context, tree, store string, repo SnapshotRepo) error {
+func prepareRefreshRepo(ctx context.Context, job, tree, store string, repo, next SnapshotRepo) error {
 	src := filepath.Join(tree, repo.Path)
 	physical, err := filepath.EvalSymlinks(src)
 	if err != nil {
@@ -366,6 +367,17 @@ func checkRefreshRepo(ctx context.Context, tree, store string, repo SnapshotRepo
 	if err != nil {
 		return err
 	}
+	gitDir, gitErr := privateCheckoutGitDir(src)
+	if gitErr != nil {
+		return gitErr
+	}
+	if gitDir != "" {
+		if filepath.Clean(common) != gitDir {
+			return fmt.Errorf("snapshot repository metadata changed: %s", repo.Path)
+		}
+		return pinCheckoutSnapshot(snapGit{ctx: ctx, dir: next.bare(store)}, job, next)
+	}
+	// Remove this branch once the node has no linked-worktree checkouts.
 	bare, err := filepath.EvalSymlinks(repo.bare(store))
 	if err != nil {
 		return err
