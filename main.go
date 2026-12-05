@@ -90,6 +90,7 @@ func (c *config) privileged() bool {
 }
 
 type status struct {
+	CloseSource *closeSource `json:"close_source,omitempty"`
 	commandPrivilege
 	OutputDrain string `json:"output_drain,omitempty"`
 	// TurnContext is the context share sampled for the last completed turn;
@@ -296,6 +297,7 @@ func printStatus(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
+	s.observeCloseSource(dir)
 	return json.NewEncoder(os.Stdout).Encode(s.view(statusTime(ctx)))
 }
 
@@ -483,11 +485,13 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	}
 	var marker markerOptions
 	var closeOpts closeOptions
+	var closeReason string
 	if isMarker(op) {
 		fs.StringVar(&marker.ID, "cmd-id", os.Getenv("CXRUN_CMD_ID"), "idempotency key")
 		fs.Func("turn-id", "target turn", func(v string) error { marker.Turn = &v; return nil })
 	}
 	if op == "close" {
+		fs.StringVar(&closeReason, "reason", "", "reason for closing the job")
 		fs.BoolVar(&closeOpts.json, "json", false, "report job and cleanup status as JSON")
 		fs.DurationVar(&closeOpts.timeout, "timeout", 0, "observation deadline")
 	}
@@ -791,6 +795,13 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 		if fs.NArg() != 0 {
 			return errors.New("unexpected control arguments")
 		}
+		marker.Source, _ = ctx.Value(closeSourceKey{}).(*closeSource)
+		if marker.Source == nil {
+			marker.Source = newCloseSource("cx node close")
+		}
+		source := *marker.Source
+		source.Reason = closeReason
+		marker.Source = source.knownFields()
 		return nodeClose(ctx, root, dir, closeOpts, marker, os.Stdout)
 	}
 	if limit > 0 {
@@ -926,7 +937,8 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 				return fmt.Errorf("invalid job host: %w", err)
 			}
 		}
-		s.Profile, _, err = selectedProfile(root, profile, newProfile)
+		var account hostProfile
+		s.Profile, account, err = selectedProfile(root, profile, newProfile)
 		if err != nil {
 			return err
 		}
@@ -1001,9 +1013,6 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			return checkoutErr
 		}
 		if checkout.manifest.hasReadonlyMembers() {
-			if writeErr := checkout.manifest.validateJobWrites(s.Engine, c.Sandbox); writeErr != nil {
-				return writeErr
-			}
 			if cwd, cwdErr := filepath.EvalSymlinks(c.Dir); cwdErr != nil {
 				return cwdErr
 			} else if cwd != filepath.Join(checkout.tree, checkout.manifest.Main) {
@@ -1024,6 +1033,21 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			}
 			if _, ownErr := c.checkoutWriteRoots(checkout); ownErr != nil {
 				return ownErr
+			}
+		}
+		if len(c.Argv) != 0 {
+			if startErr = c.checkCommandPath(root, account); startErr != nil {
+				if launchID != "" && workerWindow(ctx) == nil {
+					if _, missing := errors.AsType[commandNotFound](startErr); missing {
+						work := filepath.Join(root, ".work", c.Project, *job)
+						path, pathErr := commandRejectionPath(work, launchID)
+						if pathErr != nil {
+							return errors.Join(startErr, pathErr)
+						}
+						return errors.Join(startErr, atomicWrite(path, []byte(commandRejectionPrefix+startErr.Error())))
+					}
+				}
+				return startErr
 			}
 		}
 		if len(c.Argv) == 0 {
@@ -1326,6 +1350,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	r.s.QueueReason = ""
 	if op == "resume" {
 		r.s.Restarts++
+		r.s.CloseSource = nil
 		r.s.Error = ""
 		r.s.Approvals = nil
 	}

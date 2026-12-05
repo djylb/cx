@@ -30,7 +30,7 @@ var ctlCommands = map[string]ctlCommand{
 	"chat-read":    {"CHANNEL", "Read channel messages.", "since cursor timeout max-bytes latest"},
 	"chat-wait":    {"CHANNEL", "Wait for matching channel messages.", "since cursor timeout mention max-bytes"},
 	"clean":        {"JOB", "Remove a terminal job's private state.", ""},
-	"close":        {"JOB [--json] [--timeout DURATION] [--cmd-id ID]", "Close a job and wait for node cleanup. Reuse the same command ID to observe the operation.", "json timeout"},
+	"close":        {"JOB [--json] [--timeout DURATION] [--cmd-id ID] [--reason TEXT]", "Close a job and wait for node cleanup. Reuse the same command ID to observe the operation.", "json timeout"},
 	"compact":      {"JOB", "Request thread compaction. The receipt reports acceptance. Follow the result with cx tail JOB.", ""},
 	"deny":         {"JOB", "Deny a pending request.", ""},
 	"diff":         {"JOB", "Read recorded diff events.", ""},
@@ -82,7 +82,7 @@ var ctlCommands = map[string]ctlCommand{
 	"undo":         {"JOB --before TURN", "Revert an agent thread to before a turn.", ""},
 	"usage":        {"JOB", "Read the engine account's usage.", ""},
 	"version":      {"", "Print the cx version.", ""},
-	"wait":         {"JOB [--timeout DURATION] [--message ID]\n  cx wait --any [options]", "Wait for a turn, job, admission block, or matching message.", "any timeout host project job session cursor from-start chat all message"},
+	"wait":         {"JOB [--timeout DURATION] [--message ID]\n  cx wait (--any | --all) [options]", "Wait for a job event or every selected job to finish.", "any all timeout host project job session all-sessions cursor from-start chat message"},
 }
 
 func cliFlags(name string) *flag.FlagSet {
@@ -178,9 +178,15 @@ func printCtlHelp(w io.Writer, op string) {
 		_, _ = fmt.Fprintln(w, "  The updated session applies to ls, overview, and wait --any after a successful adoption.")
 	}
 	if op == "wait" {
-		_, _ = fmt.Fprintln(w, "\nwait --any observes the current session unless --session or --all is set.")
-		_, _ = fmt.Fprintln(w, "  When no session is detected, set CX_SESSION or pass --session or --all.")
+		_, _ = fmt.Fprintln(w, "\nwait --any and --all observe the current session unless --session or --all-sessions is set.")
+		_, _ = fmt.Fprintln(w, "  When no session is detected, set CX_SESSION or pass --session or --all-sessions.")
 		_, _ = fmt.Fprintln(w, "  A new cursor starts at each host's current job state. --from-start replays retained job history for a new cursor.")
+		_, _ = fmt.Fprintln(w, "  cx wait --any --cursor X --job HOST:PROJECT/A --job HOST:PROJECT/B")
+		_, _ = fmt.Fprintln(w, "  cx wait --all --job HOST:PROJECT/A --job HOST:PROJECT/B")
+		_, _ = fmt.Fprintln(w, "  --all returns a JSON array of terminal summaries, including jobs already finished.")
+		_, _ = fmt.Fprintln(w, "  It returns 0 if all succeeded, or the first nonzero --any terminal code in output order.")
+		_, _ = fmt.Fprintln(w, "  A failed command job has terminal code 1. Its process exit code is in exit_code.")
+		_, _ = fmt.Fprintln(w, "  --all waits through admission, turn completions and input requests. --chat and --from-start require --any.")
 		_, _ = fmt.Fprintln(w, "  Host failures are reported and retried independently until the observation deadline.")
 		_, _ = fmt.Fprintln(w, "  Job events give turn (0 without a completed turn), next (a result command when available),")
 		_, _ = fmt.Fprintln(w, "  and rate_limited (true when a usage or rate limit ended the selected turn). On a rate limit, reset_at is Unix seconds or null.")
@@ -357,17 +363,23 @@ func ctlFlagHelp(op, key string) string {
 		if op == "wait" {
 			return "replay retained turn completions and pending events for a new --any cursor"
 		}
+	case "all":
+		if op == "wait" {
+			return "wait for all selected jobs to reach terminal states"
+		}
+	case "all-sessions":
+		return "include jobs from every session"
 	case "job":
 		if op == "ls" {
 			return "select `HOST:PROJECT/JOB` (repeatable)"
 		}
 		if op == "wait" {
-			return "select `HOST:PROJECT/JOB` (repeatable with --any)"
+			return "select `HOST:PROJECT/JOB` (repeatable with --any or --all)"
 		}
 	case "project":
 		switch op {
 		case "wait":
-			return "select `PROJECT` (repeatable with --any)"
+			return "select `PROJECT` (repeatable with --any or --all)"
 		case "snapshot", "run", "submit", "agent":
 			return "select `PROJECT` (otherwise use CX_PROJECT or match DIR to a project member)"
 		}

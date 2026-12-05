@@ -124,10 +124,14 @@ func runMuxWorker(ctx context.Context, path string) (result error) {
 		rejection = "owner-busy"
 	case errors.Is(err, errJobReplaced):
 		rejection = "job-replaced"
+	default:
+		if missing, ok := errors.AsType[commandNotFound](err); ok {
+			rejection = commandRejectionPrefix + missing.Error()
+		}
 	}
 	if rejection != "" {
 		// The launcher can already have removed this launch's directory.
-		if writeErr := writeJobBytes(path+".rejected", []byte(rejection)); !os.IsNotExist(writeErr) {
+		if writeErr := atomicWrite(path+".rejected", []byte(rejection)); !os.IsNotExist(writeErr) {
 			return errors.Join(err, writeErr)
 		}
 	}

@@ -525,6 +525,7 @@ func control(ctx context.Context, op, dir string, args []string) error {
 		if err != nil {
 			return err
 		}
+		s.observeCloseSource(dir)
 		view := s.view(statusTime(ctx))
 		view.modelOptions = modelOptions{Model: c.Model, Effort: c.Effort}
 		return json.NewEncoder(os.Stdout).Encode(view)

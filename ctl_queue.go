@@ -168,7 +168,11 @@ func deployJob(ctx context.Context, hs endpoints, h endpoint, q queuedJob, repor
 			return fmt.Errorf("node registration unconfirmed: %w", ctlExit(9))
 		}
 		if r.code != 0 {
-			return r.output()
+			registrationErr := r.output()
+			if message := strings.TrimSpace(r.diagnostic); message != "" {
+				return fmt.Errorf("%s: %w", message, registrationErr)
+			}
+			return registrationErr
 		}
 		var receipt status
 		if err = json.Unmarshal(r.data, &receipt); err != nil {

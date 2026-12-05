@@ -527,7 +527,7 @@ func TestB3ChatContract(t *testing.T) {
 	}
 	checkWait := func(want int, limit, event string) {
 		t.Helper()
-		out := cliOutput(t, want, nil, f.cx, "wait", "--any", "--chat", "reports", "--timeout", limit, "--all", "--from-start")
+		out := cliOutput(t, want, nil, f.cx, "wait", "--any", "--chat", "reports", "--timeout", limit, "--all-sessions", "--from-start")
 		if want == 124 {
 			if len(out) != 0 {
 				t.Fatalf("unexpected wait output: %s", out)
@@ -559,7 +559,7 @@ func TestB3ChatContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CX_CHAT_LOCAL_ROOT", brokenRoot)
-	if out, diag := cliStreams(t, 124, nil, f.cx, "wait", "--any", "--all", "--chat", "reports", "--timeout", "1s"); len(out) != 0 ||
+	if out, diag := cliStreams(t, 124, nil, f.cx, "wait", "--any", "--all-sessions", "--chat", "reports", "--timeout", "1s"); len(out) != 0 ||
 		!strings.Contains(diag, "#reports unavailable, retrying") {
 		t.Fatalf("failed channel wait: %s (%s)", out, diag)
 	}

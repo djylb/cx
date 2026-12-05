@@ -400,7 +400,7 @@ func TestWaitThirteenMachineContract(t *testing.T) {
 			t.Fatalf("closed controller stdout should fail before acknowledgement: %v", err)
 		}
 		one := cliOutput(t, 13, nil, f.cx, "wait", "local:q/queue-thirteen", "--timeout", "2m")
-		anyJob := cliOutput(t, 13, nil, f.cx, "wait", "--any", "--all", "--from-start", "--project", "q", "--timeout", "2m")
+		anyJob := cliOutput(t, 13, nil, f.cx, "wait", "--any", "--all-sessions", "--from-start", "--project", "q", "--timeout", "2m")
 		for _, body := range [][]byte{one, anyJob} {
 			var row waitObservation
 			if err := json.Unmarshal(body, &row); err != nil || row.State != "queued" || row.QueueReason != r.s.QueueReason ||

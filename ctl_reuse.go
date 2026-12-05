@@ -30,7 +30,7 @@ type reuseHit struct {
 	Reused bool   `json:"reused"`
 }
 
-func lookupReuse(ctx context.Context, h endpoint, q reuseQuery) (bool, error) {
+func lookupReuse(ctx context.Context, h endpoint, q reuseQuery, projectSource string) (bool, error) {
 	data, e := json.Marshal(q)
 	if e != nil {
 		return false, e
@@ -52,7 +52,17 @@ func lookupReuse(ctx context.Context, h endpoint, q reuseQuery) (bool, error) {
 	if !hit.matchesRequirement(q.RequiredCapability) {
 		return false, nil
 	}
-	if e = r.output(); e != nil {
+	if projectSource != "" {
+		project, _, _ := strings.Cut(hit.Job, "/")
+		e = json.NewEncoder(os.Stdout).Encode(struct {
+			reuseHit
+			Project string `json:"project"`
+			Source  string `json:"project_source"`
+		}{hit, project, projectSource})
+	} else {
+		e = r.output()
+	}
+	if e != nil {
 		return false, e
 	}
 	if hit.Exit != 0 {

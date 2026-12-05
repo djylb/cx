@@ -30,10 +30,22 @@ func TestWindowsJobPathUsesPayloadExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if path, index := lookupJobPath("tool", file["PATH"], file["PATHEXT"]); !strings.EqualFold(path, filepath.Join(first, "tool.XB")) || index != 1 {
-		t.Fatalf("lookup = %q at %d", path, index)
+		t.Fatalf("lookup = %q at %d with PATH %q and PATHEXT %q", path, index, file["PATH"], file["PATHEXT"])
 	}
 	if path, _ := lookupJobPath("tool", ".;", ".EXE"); path != "" {
 		t.Fatalf("relative PATH matched %q", path)
+	}
+}
+
+func TestWindowsCommandRejectsMissingExecutable(t *testing.T) {
+	h := commands(t)
+	out := h.cli(1, "start", "--job", "p/missing", "--dir", h.work, "--job-host", "win", "--cmd",
+		"--env", "PATH="+h.work, "--", "bash", "-c", "exit 0")
+	if !strings.Contains(out, "command bash not found on win; use pwsh -c or cmd /c") {
+		t.Fatalf("missing executable diagnostic: %s", out)
+	}
+	if _, _, err := loadJobStatus(filepath.Join(h.root, "p", "missing")); !errors.Is(err, errNotRegistered) {
+		t.Fatalf("registered a job with a missing executable: %v", err)
 	}
 }
 

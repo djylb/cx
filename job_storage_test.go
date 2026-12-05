@@ -16,11 +16,13 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	allowed := map[string]map[string]int{
 		// These records are private cache maintenance metadata outside all job directories.
 		"build_cache.go": {"prepareCaches": 2, "newGoBuildPartition": 1, "prepareCacheEntry": 1, "scanCaches": 1, "startScopedCommand": 1},
-		"main.go":        {"atomicWrite": 1, "atomicWriteSync": 1, "writeJSON": 1, "detachCleanJob": 1},
-		"ctl_apply.go":   {"installPlans": 2, "applyTurn": 1, "writeApplyLog": 1},
-		"ctl_center.go":  {"freezeCompilerSource": 2, "compileSnapshot": 1},
-		"ctl_chat.go":    {"ctlChat": 1},
-		"ctl_claims.go":  {"withRestartClaim": 1, "sampleForAdmission": 1}, // Controller-private admission marker and shared observations.
+		"main.go":        {"atomicWrite": 1, "atomicWriteSync": 1, "writeJSON": 1, "detachCleanJob": 1, "runNodeWithRegistration": 1},
+		// A launch-scoped command rejection marker, created once per launch ID.
+		"ctl_runner_mux.go": {"runMuxWorker": 1},
+		"ctl_apply.go":      {"installPlans": 2, "applyTurn": 1, "writeApplyLog": 1},
+		"ctl_center.go":     {"freezeCompilerSource": 2, "compileSnapshot": 1},
+		"ctl_chat.go":       {"ctlChat": 1},
+		"ctl_claims.go":     {"withRestartClaim": 1, "sampleForAdmission": 1}, // Controller-private admission marker and shared observations.
 		// Controller configuration mirrors, outside every job directory.
 		"ctl_context.go":          {"writeConfigFile": 1, "pushContext": 1},
 		"ctl_deploy.go":           {"configRelease": 1, "rememberPlatformVersion": 1, "cacheArtifact": 1, "cacheNode": 1},

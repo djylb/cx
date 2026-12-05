@@ -72,14 +72,6 @@ func (m Manifest) formatVersion() int {
 	return 1
 }
 
-// Read-only members require an engine that can enforce per-path write permissions.
-func (m Manifest) validateJobWrites(engine, sandbox string) error {
-	if m.hasReadonlyMembers() && ((engine != "codex" && engine != "claude") || sandbox == dangerFullAccess) {
-		return errors.New("read-only project members require a Codex or Claude job with workspace-write or read-only sandbox")
-	}
-	return nil
-}
-
 func (r SnapshotRepo) key() string {
 	if r.StoreID != "" {
 		return r.StoreID

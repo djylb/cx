@@ -125,6 +125,11 @@ func readProject(name string) (projectDefinition, error) {
 var undefinedProjects sync.Map
 
 func resolveProject(ctx context.Context, dir, name string) (string, projectDefinition, error) {
+	name, def, _, err := resolveProjectSource(ctx, dir, name)
+	return name, def, err
+}
+
+func resolveProjectSource(ctx context.Context, dir, name string) (string, projectDefinition, string, error) {
 	explicit := name != ""
 	if name == "" {
 		name = os.Getenv("CX_PROJECT")
@@ -137,23 +142,27 @@ func resolveProject(ctx context.Context, dir, name string) (string, projectDefin
 				diagnosticf("cx: notice: project %s has no definition; submitting %s as a single repository (see cx project init)\n", name, dir)
 			}
 		}
-		return name, def, e
+		source := "CX_PROJECT"
+		if explicit {
+			source = "--project"
+		}
+		return name, def, source, e
 	}
-	var matched string
+	var matched, member string
 	var def projectDefinition
 	if identity, e := projectMemberPath(ctx, dir); e == nil {
 		directory, e := projectDirectory()
 		if e != nil {
-			return "", def, e
+			return "", def, "", e
 		}
 		files, e := filepath.Glob(filepath.Join(directory, "*.toml"))
 		if e != nil {
-			return "", def, e
+			return "", def, "", e
 		}
 		for _, path := range files {
 			candidate, e := decodeProject(path)
 			if e != nil {
-				return "", def, e
+				return "", def, "", e
 			}
 			for _, repo := range candidate.Repositories {
 				if repo.Readonly {
@@ -164,26 +173,28 @@ func resolveProject(ctx context.Context, dir, name string) (string, projectDefin
 					continue
 				}
 				if matched != "" {
-					return "", def, errors.New("repository belongs to multiple projects; use --project or set CX_PROJECT")
+					return "", def, "", errors.New("repository belongs to multiple projects; use --project or set CX_PROJECT")
 				}
+				member = identity
 				matched, def = strings.TrimSuffix(filepath.Base(path), ".toml"), candidate
 				break
 			}
 		}
 	}
 	if matched != "" {
-		return matched, def, nil
+		return matched, def, "project definition containing " + member, nil
 	}
 	p := probe(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
 	if p == "" {
 		p, _ = filepath.Abs(dir)
 	}
+	source := "directory name of " + p
 	p = regexp.MustCompile("[^A-Za-z0-9_.-]").ReplaceAllString(filepath.Base(p), "-")
 	p = strings.TrimLeft(p, "._-")
 	if p == "" {
-		return "project", def, nil
+		return "project", def, source, nil
 	}
-	return p[:min(48, len(p))], def, nil
+	return p[:min(48, len(p))], def, source, nil
 }
 
 func ctlProject(ctx context.Context, a []string) error {

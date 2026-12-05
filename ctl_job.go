@@ -158,6 +158,12 @@ func startNodeJob(ctx context.Context, raw string) error {
 	return nil
 }
 
+const commandRejectionPrefix = "command-not-found: "
+
+func commandRejectionPath(work, token string) (string, error) {
+	return jobPath(work, "launch-"+token+".rejected")
+}
+
 // The runner owns its lifetime. The caller waits only for registration.
 func launchRunner(ctx context.Context, root, dir, work string, argv []string, env map[string]string, source jobIdentity, workIdentity workspaceBinding, required commandRequirement, release func(), out io.Writer) error {
 	exe, e := os.Executable()
@@ -179,6 +185,11 @@ func launchRunner(ctx context.Context, root, dir, work string, argv []string, en
 	if runtime.GOOS == "windows" {
 		return launchMuxRunner(ctx, root, exe, dir, work, argv, env, expected, token, required, release, out)
 	}
+	rejected, e := commandRejectionPath(work, token)
+	if e != nil {
+		return e
+	}
+	defer removeBestEffort(rejected)
 	log, e := openJobFile(filepath.Join(work, "launch.log"), jobFileAppendCreate)
 	if e != nil {
 		return e
@@ -199,7 +210,7 @@ func launchRunner(ctx context.Context, root, dir, work string, argv []string, en
 	release()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	return awaitRunner(ctx, dir, expected, token, cmd.Process.Pid, done, "", out)
+	return awaitRunner(ctx, dir, expected, token, cmd.Process.Pid, done, rejected, out)
 }
 
 // A worker acknowledges ownership with its launch token or, for the command
@@ -237,6 +248,9 @@ func awaitRunner(ctx context.Context, dir, runID, token string, pid int, done <-
 			case "job-replaced":
 				return errJobReplaced
 			}
+			if message, ok := strings.CutPrefix(string(data), commandRejectionPrefix); ok {
+				return errors.New(message)
+			}
 		}
 		if exited {
 			return errors.Join(errors.New("worker exited before acquiring ownership"), workerErr)
@@ -252,6 +266,7 @@ func awaitRunner(ctx context.Context, dir, runID, token string, pid int, done <-
 }
 
 type restartRequest struct {
+	CloseSource        *closeSource       `json:"close_source,omitempty"`
 	Op                 string             `json:"op"`
 	Host               string             `json:"host"`
 	Job                string             `json:"job"`
@@ -309,6 +324,10 @@ func ctlRestart(ctx context.Context, op string, o ctlOptions) error {
 	req := restartRequest{Op: op, Host: host, Job: id, Child: o.child, Through: o.through,
 		Profile: o.profile, Session: session, RequiredCapability: o.requiredCapability,
 		Overrides: modelOptions{Model: o.model, Effort: o.effectiveEffort()}}
+	if !req.Overrides.empty() {
+		req.CloseSource = newCloseSource("cx resume")
+		req.CloseSource.Reason = "restart idle runner to change model or effort"
+	}
 	raw, e := json.Marshal(req)
 	if e != nil {
 		return e
@@ -432,7 +451,12 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 		// An empty turn target withdraws the close if the runner starts a turn.
 		// Wait outside the workspace lock so that a concurrent refresh can finish.
 		idle := ""
-		stopped, err := deliverClose(ctx, dir, &identity, markerOptions{Turn: &idle}, nil)
+		source := req.CloseSource
+		if source == nil {
+			source = newCloseSource("cx resume")
+			source.Reason = "restart idle runner to change model or effort"
+		}
+		stopped, err := deliverClose(ctx, dir, &identity, markerOptions{Turn: &idle, Source: source.knownFields()}, nil)
 		if err != nil {
 			return err
 		}

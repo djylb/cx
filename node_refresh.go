@@ -347,9 +347,42 @@ func refreshCheckout(ctx context.Context, work string, next jobBaseline) (string
 	if err = writeJSON(marker, next.Request); err != nil {
 		return "", err
 	}
-	err = installPlans(plans, func() error {
-		return commitRefresh(commitCtx, work, next, plans, newManifest)
-	})
+	makeWritable := func() error {
+		if modeErr := newManifest.setReadonlyMembersWritable(tree, true); modeErr != nil {
+			return modeErr
+		}
+		for i, plan := range plans {
+			if newManifest.Repositories[i].Readonly && len(plan.delta) > 0 {
+				// Chmod changes file ctimes. Refresh the scratch index that
+				// git apply --index uses for installation and rollback.
+				if _, indexErr := plan.work.get("update-index", "--refresh"); indexErr != nil {
+					return plan.checkoutError("refresh scratch index after chmod", indexErr)
+				}
+			}
+		}
+		return nil
+	}
+	err = makeWritable()
+	if err == nil {
+		err = installPlans(plans, func() error {
+			recordErr := newManifest.setReadonlyMembersWritable(tree, false)
+			if recordErr == nil {
+				recordErr = commitRefresh(commitCtx, work, next, plans, newManifest)
+			}
+			if recordErr != nil {
+				// installPlans may still need to undo worktree changes.
+				if unlockErr := makeWritable(); unlockErr != nil {
+					return errors.Join(recordErr, errApplyRollback, unlockErr)
+				}
+			}
+			return recordErr
+		})
+	}
+	if err != nil {
+		if protectErr := newManifest.setReadonlyMembersWritable(tree, false); protectErr != nil {
+			err = errors.Join(err, errApplyRollback, protectErr)
+		}
+	}
 	if !errors.Is(err, errApplyRollback) {
 		if removeErr := os.Remove(marker); removeErr != nil && err != nil {
 			return "", errors.Join(err, errApplyRollback, removeErr)

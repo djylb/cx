@@ -108,7 +108,7 @@ func TestPreswitchCacheAndDiskAdmission(t *testing.T) {
 	t.Cleanup(func() { cliOutput(t, 0, nil, f.cx, "close", "local:p/disk") })
 	dir := filepath.Join(root, "p", "disk")
 	one := []string{"wait", "local:p/disk"}
-	anyJob := []string{"wait", "--any", "--all", "--from-start", "--project", "p", "--cursor", "disk"}
+	anyJob := []string{"wait", "--any", "--all-sessions", "--from-start", "--project", "p", "--cursor", "disk"}
 	assertQueued := func(reason string, args ...string) {
 		t.Helper()
 		got := cliOutput(t, exitQueued, nil, f.cx, args...)

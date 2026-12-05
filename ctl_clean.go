@@ -356,13 +356,25 @@ func discardSnapshotCheckout(ctx context.Context, job, store string, m Manifest)
 	}
 	work := filepath.Join(job, "work")
 	for _, r := range slices.Backward(m.Repositories) {
+		dst := filepath.Join(work, "tree", r.Path)
+		if r.Readonly {
+			physical, err := filepath.EvalSymlinks(dst)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if err == nil && physical == dst {
+				if err := setSnapshotMemberWritable(dst, true); err != nil {
+					return err
+				}
+			}
+		}
 		mirror := snapGit{ctx: ctx, dir: r.bare(store)}
 		if _, err := os.Stat(mirror.dir); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
 			return err
 		}
-		if err := removeLinkedSnapshotWorktree(mirror, filepath.Join(work, "tree", r.Path)); err != nil {
+		if err := removeLinkedSnapshotWorktree(mirror, dst); err != nil {
 			return err
 		}
 	}

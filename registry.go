@@ -355,6 +355,7 @@ func listJobs(ctx context.Context, root, project, session string, briefOnly bool
 		if briefOnly {
 			return false, out.Encode(briefStatus(ctx, filepath.Join(root, s.Project, s.Job), s, now))
 		}
+		s.observeCloseSource(filepath.Join(root, s.Project, s.Job))
 		return false, out.Encode(struct {
 			RateLimit rateLimitView `json:"rate_limit"`
 			statusView
@@ -363,12 +364,14 @@ func listJobs(ctx context.Context, root, project, session string, briefOnly bool
 }
 
 func briefStatus(ctx context.Context, dir string, s status, now int64) any {
+	s.observeCloseSource(dir)
 	rate := s.rateLimitView(now)
 	last := completedTurn(s)
 	if last.Number == 0 || last.TurnID == "" {
 		last.TurnID, last.Outcome = "", ""
 	}
 	return struct {
+		CloseSource        *closeSource  `json:"close_source,omitempty"`
 		LastEvent          time.Time     `json:"last_event_time"`
 		RateLimit          rateLimitView `json:"rate_limit"`
 		Project            string        `json:"project"`
@@ -388,6 +391,6 @@ func briefStatus(ctx context.Context, dir string, s status, now int64) any {
 		Project: s.Project, Job: s.Job, Session: s.Session, Profile: s.Profile, State: s.State, Phase: s.phase(ctx, dir, rate.RateLimited),
 		Turn: s.Turn, Finished: s.Finished, LastEvent: s.LastEvent, LastCompleted: last.TurnID, CompletedStatus: last.Outcome,
 		QueueReason: s.QueueReason, ChangedFilesSource: engineFileCountSource,
-		turnSummary: s.turnSummary, RateLimit: rate,
+		turnSummary: s.turnSummary, RateLimit: rate, CloseSource: s.CloseSource,
 	}
 }

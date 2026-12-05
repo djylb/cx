@@ -13,12 +13,92 @@ import (
 	"github.com/djylb/timeshim"
 )
 
+type closeSource struct {
+	Command string `json:"command"`
+	Host    string `json:"host"`
+	Session string `json:"session"`
+	At      string `json:"at"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type closeSourceKey struct{}
+
+func newCloseSource(command string) *closeSource {
+	host, _ := os.Hostname()
+	return &closeSource{Command: command, Host: host, Session: currentSession(), At: time.Now().UTC().Format(time.RFC3339Nano)}
+}
+
+func (s closeSource) knownFields() *closeSource {
+	for _, field := range []*string{&s.Command, &s.Host, &s.Session, &s.At} {
+		if *field == "" {
+			*field = "unknown"
+		}
+	}
+	return &s
+}
+
+func (s closeSource) text() string {
+	source := s.knownFields()
+	text := fmt.Sprintf("closed by %s from host %s, session %s at %s", source.Command, source.Host, source.Session, source.At)
+	if source.Reason != "" {
+		text += fmt.Sprintf(" (reason: %q)", source.Reason)
+	}
+	return text
+}
+
+func (s *status) observeCloseSource(dir string) {
+	if s.CloseSource != nil {
+		s.CloseSource = s.CloseSource.knownFields()
+		return
+	}
+	// Old runners left delivery receipts even though their status had no source.
+	if !s.final {
+		return
+	}
+	current, cursor, err := loadJobStatus(dir)
+	if err != nil || !current.final || current.RunID != s.RunID || current.Restarts != s.Restarts {
+		return
+	}
+	// Terminal delivery acknowledgements are committed in the final segment.
+	// A close from an earlier runner must not be attributed to a resumed job.
+	tail, err := openStateTail(dir, stateCursor{Seg: cursor.Seg})
+	if err != nil {
+		return
+	}
+	defer closeBestEffort(tail)
+	records, err := tail.Next()
+	if err != nil {
+		return
+	}
+	for _, record := range records {
+		if record.position.Seg != cursor.Seg || record.Seq >= cursor.Seq {
+			break
+		}
+		var ack inboxAck
+		if record.Kind != "inbox_ack" || json.Unmarshal(record.Value, &ack) != nil || ack.Result != "delivered" {
+			continue
+		}
+		request, err := inboxRecord(dir, ack.ID)
+		if err == nil && request.Kind == "close" && request.Seq == ack.Seq {
+			var marker controlMarker
+			if json.Unmarshal(request.Value, &marker) == nil && marker.Source != nil {
+				s.CloseSource = marker.Source.knownFields()
+			} else {
+				s.CloseSource = (closeSource{}).knownFields()
+			}
+			return
+		}
+	}
+}
+
 type markerOptions struct {
-	Turn *string
-	ID   string
+	Source *closeSource
+	Turn   *string
+	ID     string
 }
 
 type controlMarker struct {
+	Source  *closeSource    `json:"close_source,omitempty"`
 	ID      string          `json:"id"`
 	Turn    *string         `json:"turn_id"`
 	Request json.RawMessage `json:"request_id,omitempty"`
@@ -255,10 +335,17 @@ func publishControlFor(ctx context.Context, dir string, expected *jobIdentity, o
 			if err := json.Unmarshal(previous.Value, &original); err != nil {
 				return err
 			}
+			m.Source = original.Source // A retry keeps the first request’s provenance.
 			if m.Turn == nil {
 				m.Turn = original.Turn
 			}
 		} else {
+			if op == "close" {
+				m.Source = opt.Source
+				if m.Source == nil {
+					m.Source = (closeSource{}).knownFields()
+				}
+			}
 			if s.Engine == "cmd" && op != "close" && op != "admit" {
 				return errors.New("command only accepts close or admit")
 			}
@@ -320,6 +407,10 @@ func (r *runner) takeMarker(op string) (controlMarker, bool, error) {
 					return m, false, claimErr
 				}
 				r.closeRequest = record.Seq
+				if m.Source == nil {
+					m.Source = &closeSource{}
+				}
+				r.s.CloseSource = m.Source.knownFields()
 			}
 			return m, true, nil
 		}

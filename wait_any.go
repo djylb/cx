@@ -59,6 +59,7 @@ type waitReport struct {
 	RecoverableTurn int64          `json:"recoverable_turn,omitempty"`
 	ReportTurn      int64          `json:"report_turn,omitempty"`
 	Code            int            `json:"code"`
+	ExitCode        *int64         `json:"exit_code,omitempty"`
 	RateLimited     bool           `json:"rate_limited"`
 }
 
@@ -76,11 +77,14 @@ type waitPollRequest struct {
 	Jobs      []string
 	Limit     time.Duration
 	FromStart bool
+	All       bool
 }
 
 type waitPollResponse struct {
-	Row    *waitReport
-	Cursor json.RawMessage
+	Row         *waitReport
+	Rows        *[]*waitReport      `json:"rows,omitempty"`
+	Suggestions map[string][]string `json:"suggestions,omitempty"`
+	Cursor      json.RawMessage
 }
 
 const exitQueued = 13
@@ -720,16 +724,10 @@ func waitEvent(s status, before waitCursor, anchor, cursor stateCursor, outbox u
 		if key != before.Terminal && !quietClose {
 			next.Terminal = key
 			next.StateCursor = cursor.String()
-			report.Event = "terminal"
-			report.EventID = waitEventID(s.RunID, report.Event, key)
+			report = terminalWaitReport(s, key)
 			if s.Engine == "cmd" {
 				next.Finished = s.Finished
-				report.Outcome = s.CompletedStatus
-				if s.LastCompleted != "" {
-					report.Turn = s.Finished
-				}
 			}
-			report.Code, _ = outcomeResult(s.State, report.Outcome)
 			return report, next
 		}
 	}
@@ -744,6 +742,19 @@ func waitEvent(s status, before waitCursor, anchor, cursor stateCursor, outbox u
 		return report, next
 	}
 	return nil, before
+}
+
+func terminalWaitReport(s status, key string) *waitReport {
+	report := &waitReport{Project: s.Project, Job: s.Job, State: s.State, Finished: s.Finished, Event: "terminal"}
+	report.EventID = waitEventID(s.RunID, report.Event, key)
+	if s.Engine == "cmd" {
+		report.Outcome, report.ExitCode = s.CompletedStatus, s.ExitCode
+		if s.LastCompleted != "" {
+			report.Turn = s.Finished
+		}
+	}
+	report.Code, _ = outcomeResult(s.State, report.Outcome)
+	return report
 }
 
 // interruptedTurn identifies a started agent turn left unfinished when the job ended.

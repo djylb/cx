@@ -226,7 +226,7 @@ func TestWaitAnyUnknownSession(t *testing.T) {
 	f := newControllerFixture(t)
 	t.Setenv("CX_SESSION", "")
 	out, diag := cliStreams(t, 2, nil, f.cx, "wait", "--any", "--timeout", "20s")
-	if len(out) != 0 || !strings.Contains(diag, "set CX_SESSION or use --session or --all") {
+	if len(out) != 0 || !strings.Contains(diag, "set CX_SESSION or use --session or --all-sessions") {
 		t.Fatalf("unknown session diagnostic: %s (%s)", out, diag)
 	}
 }

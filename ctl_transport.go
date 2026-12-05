@@ -624,8 +624,9 @@ func idleCallError(ctx context.Context, step, diag string, err error) error {
 }
 
 type reply struct {
-	data []byte
-	code int
+	data       []byte
+	code       int
+	diagnostic string
 }
 
 func (h endpoint) call(ctx context.Context, per time.Duration, args ...string) (reply, error) {
@@ -684,10 +685,11 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 			if !outage.IsZero() {
 				diagnosticf("%s: connection recovered after %s\n", opts.observation, time.Since(outage).Round(time.Millisecond))
 			}
-			if err != nil && opts.diagnose && diag.Len() > 0 {
-				diagnosticf("%s", cleanDiag(diag.Bytes()))
+			message := cleanDiag(diag.Bytes())
+			if err != nil && opts.diagnose && message != "" {
+				diagnosticf("%s", message)
 			}
-			return reply{b, code}, nil
+			return reply{data: b, code: code, diagnostic: message}, nil
 		}
 		if cause := parent.Err(); cause != nil {
 			if !opts.diagnose && errors.Is(err, cause) {

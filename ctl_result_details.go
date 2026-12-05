@@ -144,10 +144,11 @@ func observedTurnActivity(ctx context.Context, dir, turnID string) (string, erro
 // ResultDetails records the engine state and log of a sealed turn.
 type ResultDetails struct {
 	commandPrivilege
-	Status   *string `json:"status"`
-	ExitCode *int64  `json:"exit_code"`
-	Engine   string  `json:"engine"`
-	Log      string  `json:"log,omitempty"`
+	Status         *string `json:"status"`
+	ExitCode       *int64  `json:"exit_code"`
+	Engine         string  `json:"engine"`
+	Log            string  `json:"log,omitempty"`
+	FailureContext string  `json:"failure_context,omitempty"`
 }
 
 // The detailed archive includes the same sealed turn plus a log. Its separate
@@ -180,10 +181,13 @@ func stageResultDetails(ctx context.Context, dir, folder, extra string, s status
 	if err != nil {
 		return err
 	}
+	s.observeCloseSource(dir)
+	m.CloseSource = firstCloseSource(s.CloseSource, m.CloseSource)
 	sealed := m.ResultDetails
 	m.ResultDetails = &ResultDetails{Engine: s.Engine, Log: log}
 	if sealed != nil {
 		m.Status, m.ExitCode, m.commandPrivilege = sealed.Status, sealed.ExitCode, sealed.commandPrivilege
+		m.FailureContext = sealed.FailureContext
 	}
 	if latest {
 		var after status
@@ -201,6 +205,12 @@ func stageResultDetails(ctx context.Context, dir, folder, extra string, s status
 				return err
 			}
 			m.Log = ""
+		}
+	}
+	if m.Engine == "cmd" && commandFailed(m.ResultDetails) && m.FailureContext == "" && m.Log == commandOutputName {
+		m.FailureContext, err = commandFailureContext(ctx, extra, false)
+		if err != nil {
+			return err
 		}
 	}
 	data, err := json.Marshal(m)
@@ -303,6 +313,7 @@ func turnLogRange(ctx context.Context, in io.Reader, id string, size int64) (sta
 }
 
 type resultOutput struct {
+	CloseSource *closeSource `json:"close_source,omitempty"`
 	commandPrivilege
 	CumulativeUsage  *usageCounters     `json:"cumulative_usage"`
 	Usage            *usageSummary      `json:"usage"`
@@ -316,6 +327,7 @@ type resultOutput struct {
 	Status           *string            `json:"status"`
 	ExitCode         *int64             `json:"exit_code"`
 	Outcome          *string            `json:"outcome"`
+	FailureContext   string             `json:"failure_context,omitempty"`
 	EndReason        *turnEndReason     `json:"end_reason"`
 	ReportKind       string             `json:"report_kind"`
 	LogPath          *string            `json:"log_path"`
@@ -359,7 +371,14 @@ func cachedResultReport(dest string, target observedResult) (string, error) {
 	return "", nil
 }
 
-func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode bool) (err error) {
+func firstCloseSource(current, sealed *closeSource) *closeSource {
+	if current != nil {
+		return current
+	}
+	return sealed
+}
+
+func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode bool, source *closeSource) (err error) {
 	manifest := filepath.Join(dir, "result.json")
 	var m turnResult
 	if err = readJSON(manifest, &m); err != nil {
@@ -436,9 +455,10 @@ func displayResultDetails(out io.Writer, dir, id string, logOnly, passExitCode b
 		recordedOutcome = &outcome
 	}
 	return json.NewEncoder(out).Encode(resultOutput{
+		CloseSource:    firstCloseSource(source, m.CloseSource),
 		ContextVersion: m.ContextVersion, Usage: m.Usage, CumulativeUsage: m.CumulativeUsage, ContextWarning: m.ContextWarning, AcceptanceStatus: m.AcceptanceStatus, Acceptance: m.Acceptance, Changeset: m.Changeset, ReadsPath: path, ReadsStatus: reads.Status,
 		commandPrivilege: m.commandPrivilege, Job: id, Engine: m.Engine, Status: m.Status, ExitCode: m.ExitCode, Turn: m.Turn,
-		Outcome: recordedOutcome, EndReason: reason, ReportKind: resultReportKind(dir, m),
+		Outcome: recordedOutcome, EndReason: reason, FailureContext: m.FailureContext, ReportKind: resultReportKind(dir, m),
 		ReportPath: report, LogPath: logPath, PatchManifest: manifest, Artifacts: artifacts,
 	})
 }

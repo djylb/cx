@@ -482,3 +482,29 @@ func TestAdmitRequiresAQueuedJob(t *testing.T) {
 	h.cli(0, "close", "--job", "p/running")
 	h.cli(1, "wait", "--job", "p/running")
 }
+
+func TestControllerRejectsMissingCommandBeforeRegistration(t *testing.T) {
+	f := newControllerFixture(t)
+	const missing = "cx-fixture-missing-command"
+	want := "command " + missing + " not found on "
+	_, diagnostic := cliStreams(t, 1, nil, f.cx, "exec", "local", "--tag", "missing-exec", "--", missing)
+	if !strings.Contains(diagnostic, want) {
+		t.Fatalf("exec diagnostic = %q", diagnostic)
+	}
+	source := filepath.Join(f.home, "source")
+	snapWriteTest(t, filepath.Join(source, "README"), "fixture\n")
+	cliOutput(t, 0, nil, "git", "-C", source, "init", "--quiet")
+	cliOutput(t, 0, nil, "git", "-C", source, "add", "README")
+	cliOutput(t, 0, nil, "git", "-C", source, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "fixture")
+	_, diagnostic = cliStreams(t, 8, nil, f.cx, "run", "local", source, "missing-run", "--sync", "--cmd", "--", missing)
+	if !strings.Contains(diagnostic, want+"local") {
+		t.Fatalf("run diagnostic = %q", diagnostic)
+	}
+	for _, tag := range []string{"missing-exec", "missing-run"} {
+		dir := filepath.Join(os.Getenv("CXRUN_STATE"), "p", tag)
+		if _, _, err := loadJobStatus(dir); !errors.Is(err, errNotRegistered) {
+			t.Fatalf("%s registered a job: %v", tag, err)
+		}
+	}
+	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "valid-exec", "--wait", "--", "true")
+}

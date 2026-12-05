@@ -152,8 +152,7 @@ func (r *runner) serveCommand() (err error) {
 	r.c.mark(cmd, r.dir)
 	if search {
 		name := cmd.Args[0]
-		env := cmd.Environ()
-		cmd.Path, _ = lookupJobPath(name, jobEnvValue(env, "PATH"), jobEnvValue(env, "PATHEXT"))
+		cmd.Path = resolveJobExecutable(name, cmd.Environ())
 		if cmd.Path == "" {
 			return &exec.Error{Name: name, Err: exec.ErrNotFound}
 		}
@@ -267,6 +266,51 @@ func commandArgv(argv []string, shell bool) *exec.Cmd {
 		return shellCommand(argv[0])
 	}
 	return exec.Command(argv[0], argv[1:]...)
+}
+
+type commandNotFound struct {
+	name, host string
+}
+
+func (e commandNotFound) Error() string {
+	message := fmt.Sprintf("command %s not found on %s", e.name, e.host)
+	if runtime.GOOS == "windows" {
+		message += "; use pwsh -c or cmd /c for shell commands"
+	}
+	return message
+}
+
+func (c config) checkCommandPath(root string, p hostProfile) error {
+	if c.Shell || !executableName(c.Argv[0]) {
+		return nil
+	}
+	path := shimPath(os.Getenv("PATH"))
+	env, err := p.readEnvFile(root, path)
+	if err != nil {
+		return err
+	}
+	c.localEnv = append(c.localEnv, "PATH="+path)
+	for key, value := range env {
+		c.localEnv = append(c.localEnv, key+"="+value)
+	}
+	cmd := &exec.Cmd{Dir: c.Dir}
+	c.mark(cmd, "")
+	if resolveJobExecutable(c.Argv[0], cmd.Environ()) != "" {
+		return nil
+	}
+	host := c.Host
+	if host == "" {
+		host, _ = os.Hostname()
+		if host == "" {
+			host = "local"
+		}
+	}
+	return commandNotFound{name: c.Argv[0], host: host}
+}
+
+func resolveJobExecutable(name string, env []string) string {
+	path, _ := lookupJobPath(name, jobEnvValue(env, "PATH"), jobEnvValue(env, "PATHEXT"))
+	return path
 }
 
 func executableName(name string) bool {

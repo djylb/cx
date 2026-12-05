@@ -66,12 +66,12 @@ func submitScript(ctx context.Context, h endpoint, args []string, path, shell st
 		var ex *exec.ExitError
 		if errors.As(e, &ex) && ex.ExitCode() >= 0 && ex.ExitCode() != 255 {
 			diagnosticf("%s", cleanDiag(diag.Bytes()))
-			return reply{out.Bytes(), ex.ExitCode()}, nil
+			return reply{data: out.Bytes(), code: ex.ExitCode()}, nil
 		}
 		diagnosticf("%v %v\n", e, cleanDiag(diag.Bytes()))
 		return reply{}, ctlExit(9)
 	}
-	return reply{out.Bytes(), 0}, nil
+	return reply{data: out.Bytes(), code: 0}, nil
 }
 
 func receiveScript(ctx context.Context, args []string) error {

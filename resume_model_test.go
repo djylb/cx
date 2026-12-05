@@ -105,6 +105,28 @@ func TestControllerResumeModel(t *testing.T) {
 				t.Fatalf("expected model notice for %s, got %s", want.Model, diag)
 			}
 			h.await(id, func(s status) bool { return s.State == "waiting" && s.Restarts == initial.Restarts+1 })
+			tail, err := inboxTail(dir, stateCursor{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeBestEffort(tail)
+			records, err := tail.Next()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var source *closeSource
+			for _, record := range records {
+				if record.Kind == "close" {
+					var marker controlMarker
+					if err = json.Unmarshal(record.Value, &marker); err != nil {
+						t.Fatal(err)
+					}
+					source = marker.Source
+				}
+			}
+			if source == nil || source.Command != "cx resume" || source.Session != "fixture" || source.Reason == "" {
+				t.Fatalf("model restart close source: %+v", source)
+			}
 			assertResumeModelStatus(t, f, addr, want)
 			cliOutput(t, 0, nil, f.cx, "say", addr, follow)
 			final := h.await(id, func(s status) bool { return s.State == "waiting" && s.Finished == 2 })

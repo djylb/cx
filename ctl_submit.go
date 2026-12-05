@@ -275,10 +275,12 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		return e
 	}
 	var def projectDefinition
+	var projectSource string
 	if batch != nil {
-		def = batch.project.definition
+		def, projectSource = batch.project.definition, batch.projectSource
 	} else {
-		p, def, e = resolveProject(ctx, src, p)
+		p, def, projectSource, e = resolveProjectSource(ctx, src, p)
+		projectSource = submissionProjectSource(tag, o.project, projectSource)
 		if e != nil {
 			return e
 		}
@@ -500,7 +502,10 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 			req.ReuseKey = snapSum(append([]byte(req.ReuseKey), metadata...))
 		}
 		if o.reuse {
-			found, reuseErr := lookupReuse(ctx, h, reuseQuery{RequiredCapability: o.requiredCapability, ID: id, Host: host, Key: req.ReuseKey, Profile: o.profile})
+			found, reuseErr := lookupReuse(ctx, h, reuseQuery{RequiredCapability: o.requiredCapability, ID: id, Host: host, Key: req.ReuseKey, Profile: o.profile}, projectSource)
+			if found && !o.json {
+				diagnosticf("project %s (from %s)\n", p, projectSource)
+			}
 			if reuseErr != nil || found {
 				return reuseErr
 			}
@@ -540,8 +545,9 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	}
 	if rebase.key == "" {
 		if o.json {
-			return json.NewEncoder(os.Stdout).Encode(fields{"job": id, "host": host, "claims_unchecked": append([]string{}, unchecked...)})
+			return json.NewEncoder(os.Stdout).Encode(fields{"job": id, "host": host, "project": p, "project_source": projectSource, "claims_unchecked": append([]string{}, unchecked...)})
 		}
+		diagnosticf("project %s (from %s)\n", p, projectSource)
 		fmt.Println(id)
 	}
 	return nil
@@ -610,6 +616,13 @@ func submissionTag(tag, project string) (string, string, error) {
 	return project, tag, nil
 }
 
+func submissionProjectSource(tag, explicit, source string) string {
+	if explicit == "" && strings.Contains(tag, "/") {
+		return "qualified tag"
+	}
+	return source
+}
+
 type batchProject struct {
 	definition projectDefinition
 	snapshot   SnapshotID
@@ -617,9 +630,9 @@ type batchProject struct {
 }
 
 type batchRow struct {
-	id, prompt string
-	modules    []string
-	project    *batchProject
+	id, prompt, projectSource string
+	modules                   []string
+	project                   *batchProject
 }
 
 func batchModules(raw string) ([]string, error) {
@@ -667,7 +680,7 @@ func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 		return errors.New("batch requires UTF-8 text")
 	}
 	var jobs []batchRow
-	var defaultName string
+	var defaultName, defaultSource string
 	projects := map[string]*batchProject{}
 	seen := map[string]bool{}
 	lineNumber := 0
@@ -691,21 +704,22 @@ func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 		if tagErr != nil {
 			return tagErr
 		}
+		source := "--project"
 		if project == "" {
-			project = defaultName
+			project, source = defaultName, defaultSource
 		}
 		if projects[project] == nil {
-			name, def, projectErr := resolveProject(ctx, src, project)
+			name, def, resolvedSource, projectErr := resolveProjectSource(ctx, src, project)
 			if projectErr != nil {
 				return projectErr
 			}
 			if project == "" {
-				defaultName = name
+				defaultName, defaultSource = name, resolvedSource
 			}
 			if projects[name] == nil {
 				projects[name] = &batchProject{definition: def}
 			}
-			project = name
+			project, source = name, resolvedSource
 		}
 		id := project + "/" + tag
 		if _, e = jobDir("", id); e != nil {
@@ -719,7 +733,7 @@ func submitBatch(ctx context.Context, hs endpoints, o ctlOptions) error {
 			return fmt.Errorf("batch line %d: duplicate tag or empty prompt", lineNumber)
 		}
 		seen[id] = true
-		jobs = append(jobs, batchRow{id: id, prompt: p, modules: rowOptions.modules, project: projects[project]})
+		jobs = append(jobs, batchRow{id: id, prompt: p, projectSource: submissionProjectSource(parts[0], o.project, source), modules: rowOptions.modules, project: projects[project]})
 	}
 	if err = checkSubmissionProfile(ctx, hs, host, o.profile); err != nil {
 		return err
@@ -901,11 +915,6 @@ func verifySourceBase(ctx context.Context, src string, req *jobSubmission, o ctl
 	m, e := loadSnapshot(req.Snapshot)
 	if e != nil {
 		return e
-	}
-	if o.engine != "" || o.command {
-		if e = m.validateJobWrites(o.engine, o.sandbox); e != nil {
-			return e
-		}
 	}
 	root, e := m.sourceRoot(ctx, src)
 	if e != nil {

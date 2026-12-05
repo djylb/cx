@@ -183,6 +183,13 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 			}
 		}
 	}
+	if op == "close" || op == "interrupt" {
+		source, err := json.Marshal(newCloseSource("cx " + op))
+		if err != nil {
+			return err
+		}
+		action = append(action, "--close-source="+string(source))
+	}
 	r, e := h.invoke(ctx, idle, false, append(action, argv...)...)
 	if e != nil {
 		if op == "close" && errors.Is(e, ctlExit(9)) {
@@ -198,6 +205,9 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 
 func controlFlags(op string) *flag.FlagSet {
 	f := ctlFlags(op, &ctlOptions{})
+	if op == "close" {
+		f.String("reason", "", "reason for closing the job")
+	}
 	var o options
 	o.flags(f, op)
 	if op == "say" {
@@ -330,6 +340,16 @@ func nodeAction(ctx context.Context, a []string, binding ...jobClaimInfo) error 
 	}
 	op, id := a[0], a[1]
 	operands := a[2:]
+	if (op == "close" || op == "interrupt") && len(operands) != 0 {
+		if raw, ok := strings.CutPrefix(operands[0], "--close-source="); ok {
+			var source closeSource
+			if err := json.Unmarshal([]byte(raw), &source); err != nil {
+				return err
+			}
+			ctx = context.WithValue(ctx, closeSourceKey{}, &source)
+			operands = operands[1:]
+		}
+	}
 	var host string
 	if op == "say" {
 		if len(operands) == 0 {
@@ -351,6 +371,9 @@ func nodeAction(ctx context.Context, a []string, binding ...jobClaimInfo) error 
 			return e
 		}
 		if s.Engine == "cmd" {
+			if ctx.Value(closeSourceKey{}) == nil {
+				ctx = context.WithValue(ctx, closeSourceKey{}, newCloseSource("cx interrupt"))
+			}
 			op = "close"
 		}
 	}

@@ -32,6 +32,7 @@ type ResultBase struct {
 }
 
 type turnResult struct {
+	CloseSource      *closeSource       `json:"close_source,omitempty"`
 	Role             string             `json:"role,omitempty"`
 	CumulativeUsage  *usageCounters     `json:"cumulative_usage"`
 	Usage            *usageSummary      `json:"usage"`
@@ -204,7 +205,7 @@ func sealTurn(ctx context.Context, dir string, s status, n int64) (string, error
 	if e = writeJobBytes(filepath.Join(result.Dir, "last.md"), report); e != nil {
 		return "", e
 	}
-	meta := turnResult{AcceptanceStatus: "none", Turn: n, TurnID: s.LastCompleted, Repositories: []turnPatch{}, Bases: map[string]ResultBase{}}
+	meta := turnResult{CloseSource: s.CloseSource, AcceptanceStatus: "none", Turn: n, TurnID: s.LastCompleted, Repositories: []turnPatch{}, Bases: map[string]ResultBase{}}
 	if s.Engine != "cmd" {
 		meta.Outcome = s.CompletedStatus
 	}
@@ -213,6 +214,12 @@ func sealTurn(ctx context.Context, dir string, s status, n int64) (string, error
 		// when the result is first collected.
 		state := s.State
 		meta.ResultDetails = &ResultDetails{commandPrivilege: s.commandPrivilege, Status: &state, ExitCode: s.ExitCode, Engine: s.Engine}
+		if s.Engine == "cmd" && commandFailed(meta.ResultDetails) {
+			meta.FailureContext, e = commandFailureContext(ctx, dir, true)
+			if e != nil {
+				return "", e
+			}
+		}
 	}
 	var req jobSubmission
 	if err := readJSON(filepath.Join(work, "request.json"), &req); err == nil {
@@ -476,6 +483,7 @@ func nodeObserveResult(ctx context.Context, a []string) error {
 			return errJobReplaced
 		}
 		if resultTurnCompleted(observer.s, n) || observer.s.final {
+			observer.s.observeCloseSource(dir)
 			return json.NewEncoder(os.Stdout).Encode(observer.s)
 		}
 		if err = pause(ctx, 200*time.Millisecond); err == nil {
@@ -908,8 +916,17 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		if op == "patch" && selection == includeInterruptedTurn && errors.Is(e, ctlExit(44)) && target.Number > 0 && target.Number == interruptedTurn(s) {
 			return collectWorktreePatch(ctx, h, id, s, o)
 		}
+		if op == "result" && errors.Is(e, ctlExit(44)) && s.CloseSource != nil {
+			if o.json && !o.path && !o.log && !o.reads {
+				return errors.Join(e, json.NewEncoder(os.Stdout).Encode(fields{
+					"job": id, "status": s.State, "close_source": s.CloseSource, "error": e.Error(),
+				}))
+			}
+			return resultUnavailable(fmt.Sprintf("%v (%s)", e, s.CloseSource.text()))
+		}
 		return e
 	}
+	o.resultCloseSource = s.CloseSource
 	n := target.Number
 	turn := strconv.FormatInt(n, 10)
 	dest, e := resultDest(host, id, s.RunID, turn)
@@ -1000,7 +1017,7 @@ func displayTurn(dir, id, op string, o ctlOptions) error {
 		return displayResultReads(os.Stdout, dir)
 	}
 	if o.json || o.log {
-		return displayResultDetails(os.Stdout, dir, id, o.log, o.exitCode)
+		return displayResultDetails(os.Stdout, dir, id, o.log, o.exitCode, o.resultCloseSource)
 	}
 	if op == "result" {
 		var b bytes.Buffer
@@ -1032,6 +1049,19 @@ func writeTurn(out io.Writer, dir, id, op string, o ctlOptions) error {
 	b, e := readSharedFile(p)
 	if e != nil {
 		return e
+	}
+	if source := firstCloseSource(o.resultCloseSource, m.CloseSource); op == "result" && source != nil {
+		_, _ = fmt.Fprintln(out, source.text())
+	}
+	if op == "result" && m.ResultDetails != nil && m.Engine == "cmd" {
+		if m.ExitCode != nil {
+			_, _ = fmt.Fprintf(out, "Command exit code: %d\n", *m.ExitCode)
+		} else {
+			_, _ = fmt.Fprintln(out, "Command exit code: unavailable")
+		}
+		if m.FailureContext != "" {
+			_, _ = fmt.Fprintf(out, "Command failure context:\n%s\n", m.FailureContext)
+		}
 	}
 	report := string(b)
 	if !o.full {

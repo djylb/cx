@@ -36,6 +36,7 @@ type closeOperation struct {
 }
 
 type closeIntent struct {
+	Source       *closeSource `json:"close_source,omitempty"`
 	ID           string       `json:"cmd_id"`
 	RunID        string       `json:"run_id"`
 	Directory    string       `json:"directory"`
@@ -158,7 +159,7 @@ func closeIntentFor(dir string, marker markerOptions) (closeIntent, error) {
 			marker.Turn = &turn
 		}
 	}
-	intent := closeIntent{ID: marker.ID, RunID: id.run, Directory: id.key, Resumes: s.Restarts - s.EngineRestarts, Turn: marker.Turn}
+	intent := closeIntent{ID: marker.ID, RunID: id.run, Directory: id.key, Resumes: s.Restarts - s.EngineRestarts, Turn: marker.Turn, Source: marker.Source}
 	if s.final {
 		intent.InitialFinal = &cursor
 	}
@@ -499,7 +500,7 @@ func (o closeOperation) beginDelivery(ctx context.Context, i closeIntent) (statu
 		return s, cursor, stateRecord{}, nil
 	}
 	id := i.identity()
-	record, err := publishControlFor(ctx, o.dir, &id, "close", markerOptions{Turn: i.Turn, ID: i.ID}, nil)
+	record, err := publishControlFor(ctx, o.dir, &id, "close", markerOptions{Turn: i.Turn, ID: i.ID, Source: i.Source}, nil)
 	return s, cursor, record, err
 }
 

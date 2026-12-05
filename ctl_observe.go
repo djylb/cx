@@ -441,7 +441,13 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						state += " (" + reason + ")"
 					}
 					if row["cache_warning"] != nil {
-						state += " (pinned cache over budget)"
+						state += " (cache warning: pinned caches over budget; job unaffected)"
+					}
+					if raw := row["close_source"]; raw != nil {
+						var source closeSource
+						if data, err := json.Marshal(raw); err == nil && json.Unmarshal(data, &source) == nil {
+							state += " (" + source.text() + ")"
+						}
 					}
 					if priv == true {
 						state += " privileged"
@@ -456,7 +462,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				}
 			}
 			if hostWarning != "" && !reportedCacheWarning[name] {
-				diagnosticf("cx ls: %s: %s. See cx host %s --cache\n", name, hostWarning, name)
+				diagnosticf("cx ls: %s: cache warning: %s. Jobs unaffected. See cx host %s --cache\n", name, hostWarning, name)
 			}
 			reportedCacheWarning[name] = hostWarning != ""
 		}

@@ -87,6 +87,59 @@ func TestProjectSnapshotFromMemberWorktree(t *testing.T) {
 	}
 }
 
+func TestProjectReadonlyCommandFromLinkedWorktree(t *testing.T) {
+	f := newControllerFixture(t)
+	base := t.TempDir()
+	app, wt, input := filepath.Join(base, "app"), filepath.Join(base, "linked"), filepath.Join(base, "data")
+	snapWriteTest(t, filepath.Join(app, "source.txt"), "configured checkout\n")
+	cliOutput(t, 0, nil, "git", "-C", app, "init", "-q")
+	cliOutput(t, 0, nil, "git", "-C", app, "add", "--all")
+	cliOutput(t, 0, nil, "git", "-C", app, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "base")
+	cliOutput(t, 0, nil, "git", "-C", app, "worktree", "add", "-q", "--detach", wt)
+	snapWriteTest(t, filepath.Join(wt, "source.txt"), "submitting checkout\n")
+	snapWriteTest(t, filepath.Join(input, "nested", "fixture.txt"), "frozen input\n")
+	cliOutput(t, 0, nil, f.cx, "project", "init", "p", "--repo", app, "--context", input)
+
+	const command = `set -eu
+test "$(cat source.txt)" = "submitting checkout"
+fixture=../data/nested/fixture.txt
+test "$(cat "$fixture")" = "frozen input"
+# Privileged root may bypass mode bits. The test also inspects the modes.
+if [ "$(id -u)" -ne 0 ] || [ ! -w "$fixture" ]; then
+    if (printf changed >> "$fixture") 2>/dev/null; then exit 1; fi
+    if (printf new > ../data/nested/new) 2>/dev/null; then exit 1; fi
+    if (mkdir ../data/new) 2>/dev/null; then exit 1; fi
+fi
+printf writable > job-output.txt`
+	cliOutput(t, 0, nil, f.cx, "run", "local", wt, "readonly-cmd", "--project", "p", "--cmd", "--timeout", "10s", "--", "sh", "-c", command)
+	const job = "p/readonly-cmd"
+	cliOutput(t, 0, nil, f.cx, "wait", job, "--timeout", "20s")
+
+	work := filepath.Join(os.Getenv("CXRUN_STATE"), ".work", job, "work")
+	dst := filepath.Join(work, "tree", "data")
+	checkReadonlyMode(t, dst, filepath.Join(dst, "nested"), filepath.Join(dst, "nested", "fixture.txt"))
+	cliOutput(t, 0, nil, f.cx, "clean", job)
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Fatalf("worktree after clean: %v", err)
+	}
+	cliOutput(t, 0, nil, f.cx, "run", "local", wt, "readonly-full-access", "--project", "p", "--sandbox", "danger-full-access", "--cmd", "--timeout", "10s", "--", "true")
+	cliOutput(t, 0, nil, f.cx, "wait", "p/readonly-full-access", "--timeout", "20s")
+	cliOutput(t, 0, nil, f.cx, "clean", "p/readonly-full-access")
+}
+
+func checkReadonlyMode(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0222 != 0 {
+			t.Fatalf("context path %s is writable: %v", path, info.Mode())
+		}
+	}
+}
+
 func TestProjectReadonlySnapshot(t *testing.T) {
 	t.Run("directory", func(t *testing.T) { testProjectReadonlySnapshot(t, false) })
 	t.Run("git", func(t *testing.T) { testProjectReadonlySnapshot(t, true) })
@@ -245,15 +298,37 @@ func testProjectReadonlySnapshot(t *testing.T, gitContext bool) {
 	// A refresh updates the context through the same private Git checkout.
 	t.Setenv("CX_SNAPSHOT_STORE", filepath.Join(base, "controller-store"))
 	snapWriteTest(t, filepath.Join(input, "fixture.txt"), "refreshed input\n")
+	snapWriteTest(t, filepath.Join(input, "nested", "new.txt"), "new input\n")
 	next, _ := freeze()
 	t.Setenv("CX_SNAPSHOT_STORE", nodeStore)
 	baseline := jobBaseline{refreshRequest: refreshRequest{Snapshot: next}, Request: "refresh-fixture", FromTurn: 1}
+	fixture := filepath.Join(dst, "fixture.txt")
+	// Block the HEAD update after the worktree has been installed.
+	headLock := filepath.Join(dst, ".git", "HEAD.lock")
+	snapWriteTest(t, headLock, "")
+	_, err = refreshCheckout(ctx, job, baseline)
+	if err == nil || !strings.Contains(err.Error(), "HEAD.lock") {
+		t.Fatalf("refresh with locked HEAD: %v", err)
+	}
+	if err = os.Remove(headLock); err != nil {
+		t.Fatal(err)
+	}
+	checkContents("frozen input\n")
+	if _, err = os.Stat(filepath.Join(dst, "nested", "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("new context file after rollback: %v", err)
+	}
+	checkReadonlyMode(t, dst, fixture)
+
 	if _, err = refreshCheckout(ctx, job, baseline); err != nil {
 		t.Fatal(err)
 	}
 	checkContents("refreshed input\n")
+	checkReadonlyMode(t, dst, fixture, filepath.Join(dst, "nested"), filepath.Join(dst, "nested", "new.txt"))
 
-	snapWriteTest(t, filepath.Join(dst, "fixture.txt"), "local change\n")
+	if err = os.Chmod(fixture, 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapWriteTest(t, fixture, "local change\n")
 	snapWriteTest(t, filepath.Join(prep.Source, "source.txt"), "job change\n")
 	result, err := Collect(ctx, job)
 	if err != nil {
@@ -314,5 +389,28 @@ exec sh -c "$1"
 	_, diag := cliStreams(t, 2, nil, f.cx, "run", "local", app, "ambiguous", "--cmd", "--", "true")
 	if !strings.Contains(diag, "repository belongs to multiple projects; use --project") {
 		t.Fatal(diag)
+	}
+}
+
+func TestSubmissionReportsProjectSource(t *testing.T) {
+	f := newControllerFixture(t)
+	t.Setenv("CX_PROJECT", "")
+	src := filepath.Join(t.TempDir(), "checkout-name")
+	snapWriteTest(t, filepath.Join(src, "fixture"), "snapshot")
+	cliOutput(t, 0, nil, "git", "-C", src, "init", "-q")
+	cliOutput(t, 0, nil, "git", "-C", src, "add", "--all")
+	cliOutput(t, 0, nil, "git", "-C", src, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "base")
+	cliOutput(t, 0, nil, f.cx, "project", "init", "assigned", "--repo", src)
+	out, diag := cliStreams(t, 0, nil, f.cx, "run", "local", src, "text", "--sync", "--cmd", "--", "true")
+	if string(out) != "assigned/text\n" || !strings.Contains(diag, "project assigned (from project definition containing ") {
+		t.Fatalf("run output: %s (%s)", out, diag)
+	}
+	out = cliOutput(t, 0, nil, f.cx, "submit", "local", src, "json", "--json", "--sync", "--cmd", "--", "true")
+	var report struct {
+		Project string `json:"project"`
+		Source  string `json:"project_source"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil || report.Project != "assigned" || report.Source != "project definition containing "+canonicalPath(src) {
+		t.Fatalf("submit output: %s (%v)", out, err)
 	}
 }

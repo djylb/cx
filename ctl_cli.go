@@ -21,6 +21,7 @@ import (
 )
 
 type ctlOptions struct {
+	resultCloseSource                                                               *closeSource
 	requiredCapability                                                              commandRequirement
 	revision, tree, runID                                                           string
 	lookup                                                                          string
@@ -45,6 +46,7 @@ type ctlOptions struct {
 	inplace, interactive, web, hard, network, noNetwork                             bool
 	command, reuse, sync, force, noTools, messages, latest, now                     bool
 	incremental, allowConflicts, brief, usage, active, noAccept, reads, exitCode    bool
+	waitAll, allSessions                                                            bool
 }
 
 func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
@@ -88,6 +90,14 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 	const defaultPreviewBytes = 8192
 	o.max = defaultPreviewBytes
 	for k := range strings.FieldsSeq(cmd.flags) {
+		if op == "wait" && k == "all" {
+			f.BoolVar(&o.waitAll, k, false, ctlFlagHelp(op, k))
+			continue
+		}
+		if k == "all-sessions" {
+			f.BoolVar(&o.allSessions, k, false, ctlFlagHelp(op, k))
+			continue
+		}
 		if op == "wait" && k == "project" {
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error { o.projects = append(o.projects, v); return nil })
 			continue
@@ -415,10 +425,19 @@ func controller(ctx context.Context, a []string) error {
 	if op == "fork" || op == "resume" {
 		return ctlRestart(ctx, op, o)
 	}
-	if op == "wait" && !o.any && (o.all || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.jobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart) {
-		return ctlUsage(op, errors.New("wait filters require --any"))
+	if op == "wait" && o.any && o.waitAll {
+		return ctlUsage(op, errors.New("--any and --all are mutually exclusive"))
 	}
-	if op == "wait" && o.any {
+	if op == "wait" && !o.any && !o.waitAll && (o.allSessions || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.jobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart) {
+		return ctlUsage(op, errors.New("wait filters require --any or --all; use cx wait --any --cursor X --job HOST:PROJECT/A --job HOST:PROJECT/B"))
+	}
+	if op == "wait" && (o.any || o.waitAll) {
+		if o.waitAll && (len(o.channels) > 0 || o.fromStart) {
+			return ctlUsage(op, errors.New("--chat and --from-start require --any"))
+		}
+		if o.allSessions && o.explicitSession {
+			return ctlUsage(op, errors.New("--session and --all-sessions are mutually exclusive"))
+		}
 		if o.waitMessage != "" {
 			return ctlUsage(op, errors.New("--message requires a single job"))
 		}
@@ -426,11 +445,11 @@ func controller(ctx context.Context, a []string) error {
 			return ctlUsage(op, err)
 		}
 	}
-	if (op == "ls" || op == "overview" || op == "wait" && o.any) && !o.all && !o.active && !o.explicitSession {
+	if (op == "ls" || op == "overview" || op == "wait" && (o.any || o.waitAll)) && !o.allSessions && !o.all && !o.active && !o.explicitSession {
 		o.session = currentSession()
 		if o.session == "" {
 			if op == "wait" {
-				return ctlUsage(op, errors.New("current session unknown; set CX_SESSION or use --session or --all"))
+				return ctlUsage(op, errors.New("current session unknown; set CX_SESSION or use --session or --all-sessions"))
 			}
 			diagnosticf("cx %s: current session unknown, showing jobs from all sessions\n", op)
 		}
@@ -452,7 +471,7 @@ func controller(ctx context.Context, a []string) error {
 		if _, configured := hs[o.pos[0]]; configured {
 			return displayHosts(ctx, hs, "ls", ctlOptions{hosts: o.pos, all: true, json: true})
 		}
-	case op == "wait" && o.any:
+	case op == "wait" && (o.any || o.waitAll):
 		return ctlWaitAny(ctx, hs, o)
 	}
 	if op == "rebase" {
@@ -607,7 +626,7 @@ func controller(ctx context.Context, a []string) error {
 					return e
 				}
 			}
-			found, reuseErr := lookupReuse(ctx, h, q)
+			found, reuseErr := lookupReuse(ctx, h, q, "")
 			if reuseErr != nil || found {
 				return reuseErr
 			}

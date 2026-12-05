@@ -369,3 +369,77 @@ func TestCloseConcurrentObserversAndWithdrawnRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestControllerCloseSource(t *testing.T) {
+	f := newControllerFixture(t)
+	const job = "local:p/close-source"
+	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "close-source", "--timeout", "30s", "--", "sh", "-c", "while :; do sleep 1; done")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	dir := filepath.Join(os.Getenv("CXRUN_STATE"), "p", "close-source")
+	if err := awaitFixtureCondition(ctx, func() (bool, error) {
+		s, _, err := loadJobStatus(dir)
+		return s.CommandPID != 0, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CX_SESSION", "closing-session")
+	args := []string{"close", job, "--cmd-id", "close-source-op"}
+	cliOutput(t, 0, nil, f.cx, append(args, "--reason", "stop the fixture")...)
+	t.Setenv("CX_SESSION", "retry-session")
+	cliOutput(t, 0, nil, f.cx, append(args, "--reason", "retry")...)
+
+	var s status
+	if data := cliOutput(t, 0, nil, f.cx, "status", job); json.Unmarshal(data, &s) != nil || s.CloseSource == nil {
+		t.Fatalf("status lacks close source: %s", data)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source := s.CloseSource; source.Command != "cx close" || source.Host != host || source.Session != "closing-session" || source.Reason != "stop the fixture" {
+		t.Fatalf("wrong close source: %+v", source)
+	}
+	if _, err = time.Parse(time.RFC3339Nano, s.CloseSource.At); err != nil {
+		t.Fatal(err)
+	}
+	var result resultOutput
+	if data := cliOutput(t, 0, nil, f.cx, "result", job, "--json"); json.Unmarshal(data, &result) != nil || result.CloseSource == nil || *result.CloseSource != *s.CloseSource {
+		t.Fatalf("result lacks original close source: %s", data)
+	}
+	for _, args := range [][]string{{"result", job, "--full"}, {"ls", "--all"}} {
+		if data := cliOutput(t, 0, nil, f.cx, args...); !bytes.Contains(data, []byte("closed by cx close")) ||
+			!bytes.Contains(data, []byte("closing-session")) {
+			t.Fatalf("%v lacks close source: %s", args, data)
+		}
+	}
+}
+
+func TestLegacyCloseSourceFromTerminalReceipt(t *testing.T) {
+	f := newControllerFixture(t)
+	dir := filepath.Join(os.Getenv("CXRUN_STATE"), "p", "legacy-close")
+	c := config{RunID: "legacy-run", Engine: "codex"}
+	s := status{Project: "p", Job: "legacy-close", RunID: c.RunID, State: "waiting", Engine: c.Engine}
+	if err := register(filepath.Dir(dir), dir, c, s); err != nil {
+		t.Fatal(err)
+	}
+	marker := stateRecord{Kind: "close", ID: "legacy-request", Value: json.RawMessage(`{"id":"legacy-request","turn_id":""}`)}
+	if _, err := appendJobMailbox(t.Context(), dir, "inbox", nil, marker, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := runner{dir: dir, s: s, c: c, ctx: t.Context()}
+	startFixtureWriter(t, &r)
+	if _, taken, err := r.takeMarker("close"); err != nil || !taken {
+		t.Fatalf("take legacy close: %t, %v", taken, err)
+	}
+	r.s.State, r.closeCompleted = "done", true
+	r.s.CloseSource = nil // Match the final status written by an older runner.
+	if err := r.saveTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	data := cliOutput(t, 0, nil, f.cx, "status", "local:p/legacy-close")
+	if err := json.Unmarshal(data, &s); err != nil || s.CloseSource == nil || *s.CloseSource != *(closeSource{}).knownFields() {
+		t.Fatalf("legacy source: %s (%v)", data, err)
+	}
+}

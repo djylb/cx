@@ -405,21 +405,7 @@ func nodeControl(ctx context.Context, a []string) error {
 			}
 			callCtx, cancel := timeshim.WithTimeout(ctx, timeshim.Or(contextClock(ctx)), req.Limit)
 			defer cancel()
-			var row *waitReport
-			var err error
-			cursor := req.Cursor
-			if cursor == nil {
-				cursor, err = initialWaitBaseline(callCtx, root, req.Session, req.FromStart)
-			} else if err = validateWaitBaseline(cursor); err == nil {
-				row, err = pollWaitAny(callCtx, root, req.Projects, req.Session, cursor, req.Jobs...)
-			}
-			if err != nil {
-				if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-					return errObserveTimeout
-				}
-				return err
-			}
-			return json.NewEncoder(os.Stdout).Encode(fields{"row": row, "cursor": cursor})
+			return nodeWaitPoll(callCtx, root, req, os.Stdout)
 		}
 	}
 	return errors.New("invalid node arguments")

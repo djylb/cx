@@ -69,7 +69,7 @@ func TestResultPropagatesCommandExitAfterOutput(t *testing.T) {
 	brokeWriter := errors.New("fixture could not write result")
 	for _, logOnly := range []bool{true, false} {
 		writer := waitWriterFunc(func([]byte) (int, error) { return 0, brokeWriter })
-		if err := displayResultDetails(writer, filepath.Dir(result.PatchManifest), addr, logOnly, true); !errors.Is(err, brokeWriter) {
+		if err := displayResultDetails(writer, filepath.Dir(result.PatchManifest), addr, logOnly, true, nil); !errors.Is(err, brokeWriter) {
 			t.Fatalf("output error lost (log only %t): %v", logOnly, err)
 		}
 	}
@@ -308,5 +308,55 @@ func TestResultOutputClarity(t *testing.T) {
 	}
 	for _, flag := range []string{"--full", "--json", "--log"} {
 		cliOutput(t, 2, nil, f.cx, "result", job, "--path", flag)
+	}
+}
+
+func TestCommandResultFailureContext(t *testing.T) {
+	f := newControllerFixture(t)
+	const addr = "local:p/context"
+	cliOutput(t, 37, nil, f.cx, "exec", "local", "--tag", "context", "--wait", "--", "sh", "-c", `
+printf 'early error\nold exit status 2\nsurrounding output\nbuild exited with retry\nexit_code=37\nfollowing output\n'
+i=0
+while [ "$i" -lt 1600 ]; do
+	printf 'later output intentionally pushes diagnostics out of the report tail\n'
+	i=$((i + 1))
+done
+exit 37`)
+	for _, args := range [][]string{{"result", addr}, {"result", addr, "--json"}} {
+		out := cliOutput(t, 0, nil, f.cx, args...)
+		var excerpt string
+		if len(args) == 2 {
+			if !bytes.Contains(out, []byte("Command exit code: 37")) {
+				t.Fatalf("text result lacks exit code: %s", out)
+			}
+			excerpt = string(out)
+		} else {
+			var result resultOutput
+			if err := json.Unmarshal(out, &result); err != nil || result.ExitCode == nil || *result.ExitCode != 37 {
+				t.Fatalf("invalid JSON result: %s (%v)", out, err)
+			}
+			excerpt = result.FailureContext
+		}
+		if !strings.Contains(excerpt, "surrounding output\nbuild exited with retry\nexit_code=37\nfollowing output") || strings.Contains(excerpt, "old exit status") {
+			t.Fatalf("unexpected failure context: %q", excerpt)
+		}
+	}
+}
+
+func TestCommandResultFirstErrorContext(t *testing.T) {
+	f := newControllerFixture(t)
+	const addr = "local:p/first-error"
+	cliOutput(t, 1, nil, f.cx, "exec", "local", "--tag", "first-error", "--wait", "--", "sh", "-c",
+		"set -e; printf 'before\nerror: first failure\nafter\nerror: secondary failure\n'; false")
+	var state status
+	out := cliOutput(t, 0, nil, f.cx, "status", addr)
+	if err := json.Unmarshal(out, &state); err != nil || state.FailedCommand == nil ||
+		state.FailedCommand.ExitCode != 1 || !strings.HasPrefix(state.FailedCommand.Command, "sh -c ") {
+		t.Fatalf("unexpected failed command: %s (%v)", out, err)
+	}
+	var result resultOutput
+	out = cliOutput(t, 0, nil, f.cx, "result", addr, "--json")
+	if err := json.Unmarshal(out, &result); err != nil || !strings.HasPrefix(result.FailureContext, "before\nerror: first failure\nafter") {
+		t.Fatalf("missing first error context: %s (%v)", out, err)
 	}
 }

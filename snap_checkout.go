@@ -260,6 +260,62 @@ func privateCheckoutGitDir(repo string) (string, error) {
 	return dir, nil
 }
 
+func setSnapshotMemberWritable(dir string, writable bool) error {
+	metadata := filepath.Join(dir, ".git")
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// The node owns the Git metadata. Leave symlink targets untouched.
+		if path == metadata {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode() &^ 0222
+		if writable {
+			mode = info.Mode() | 0200
+		}
+		if mode == info.Mode() {
+			return nil
+		}
+		// On Windows Chmod uses the owner write bit to set the read-only attribute.
+		return os.Chmod(path, mode)
+	})
+	if err != nil {
+		return fmt.Errorf("set snapshot member permissions for %s: %w", dir, err)
+	}
+	return nil
+}
+
+func (m Manifest) setReadonlyMembersWritable(tree string, writable bool) error {
+	var err error
+	for _, repo := range m.Repositories {
+		if !repo.Readonly {
+			continue
+		}
+		dst := filepath.Join(tree, repo.Path)
+		physical, pathErr := filepath.EvalSymlinks(dst)
+		if pathErr == nil {
+			if physical == dst {
+				pathErr = setSnapshotMemberWritable(dst, writable)
+			} else {
+				pathErr = fmt.Errorf("snapshot repository root changed: %s", repo.Path)
+			}
+		}
+		err = errors.Join(err, pathErr)
+	}
+	return err
+}
+
 func Materialize(ctx context.Context, job string, m Manifest, target string) (PreparedSnapshot, error) {
 	var out PreparedSnapshot
 	var e error
@@ -302,11 +358,14 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 	if e = validateSnapshotRepos(ctx, target, m); e != nil {
 		return out, fmt.Errorf("snapshot repository unavailable, republish snapshot %s: %w", snapSum(b), e)
 	}
-	if prepared, found, err := readPreparedSnapshot(ctx, job); err != nil || found {
-		return prepared, err
-	}
 	work := filepath.Join(job, "work")
 	tree := filepath.Join(work, "tree")
+	if prepared, found, err := readPreparedSnapshot(ctx, job); err != nil || found {
+		if err != nil {
+			return prepared, err
+		}
+		return prepared, m.setReadonlyMembersWritable(tree, false)
+	}
 	if _, err := os.Stat(work); err == nil {
 		// Recover an unpublished attempt while holding checkout ownership.
 		if removeErr := discardSnapshotCheckout(ctx, job, target, m); removeErr != nil {
@@ -394,6 +453,9 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 	}
 	if runtime.GOOS == "windows" {
 		out.Env["PATH"] = os.Getenv("PATH") + string(os.PathListSeparator) + filepath.Join(os.Getenv("APPDATA"), "npm")
+	}
+	if e = m.setReadonlyMembersWritable(tree, false); e != nil {
+		return out, e
 	}
 	if e = publishPreparedSnapshot(job, out); e != nil {
 		// A link can already be visible if only its final directory flush
