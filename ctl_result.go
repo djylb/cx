@@ -67,6 +67,22 @@ type resultTransferInterrupted struct{ error }
 
 func (e resultTransferInterrupted) Unwrap() error { return e.error }
 
+// pendingCloseRun picks the run whose queued close applies to a lookup. The
+// status can be partial when the lookup failed, and an unreachable node (exit 9)
+// still allows the cached close record to be reported.
+func pendingCloseRun(s status, err error, requested string) (string, bool) {
+	if s.CloseSource != nil || s.RunID == "" && !errors.Is(err, ctlExit(9)) {
+		return "", false
+	}
+	if s.RunID == "" {
+		return requested, true
+	}
+	if requested != "" && requested != s.RunID {
+		return "", false
+	}
+	return s.RunID, true
+}
+
 func unsealedTurn(n int64, s status) error {
 	msg := fmt.Sprintf("turn %d not sealed yet", n)
 	if s.State == "queued" && s.QueueReason != "" {
@@ -487,7 +503,7 @@ func nodeObserveResult(ctx context.Context, a []string) error {
 			return errJobReplaced
 		}
 		if resultTurnCompleted(observer.s, n) || observer.s.final {
-			observer.s.observeCloseSource(dir)
+			observeCloseSource(&observer.s, dir)
 			return json.NewEncoder(os.Stdout).Encode(observer.s)
 		}
 		if err = pause(ctx, 200*time.Millisecond); err == nil {
@@ -899,8 +915,8 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	}
 	if op == "result" && o.reads && o.all {
 		s, target, selectErr := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
-		if s.CloseSource == nil && (s.RunID != "" || errors.Is(selectErr, ctlExit(9))) {
-			if p := oldestPendingClose(pending, id, s.RunID); p.ID != "" {
+		if run, ok := pendingCloseRun(s, selectErr, ""); ok {
+			if p := oldestPendingClose(pending, id, run); p.ID != "" {
 				diagnosticf("cx: %s\n", pendingCloseText(p.Source.At))
 			}
 		}
@@ -934,11 +950,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		}
 	}
 	s, target, e := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
-	if s.CloseSource == nil && (s.RunID != "" || errors.Is(e, ctlExit(9))) && (o.runID == "" || s.RunID == "" || o.runID == s.RunID) {
-		run := s.RunID
-		if run == "" {
-			run = o.runID
-		}
+	if run, ok := pendingCloseRun(s, e, o.runID); ok {
 		o.resultPendingCloseSince = oldestPendingClose(pending, id, run).Source.At
 	}
 	if o.resultPendingCloseSince != "" {

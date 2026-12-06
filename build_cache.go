@@ -1561,7 +1561,7 @@ func measuredCacheProtection(ctx context.Context, root string, row cacheCandidat
 }
 
 func lockUnpinnedCache(ctx context.Context, root string, row cacheCandidate) (*os.File, string, error) {
-	pinned, err := scanCachePins(ctx, root, row.path, nil)
+	pinned, err := scanCachePins(ctx, root, row.path, &cacheMeasurement{})
 	if err != nil {
 		return nil, "", err
 	}

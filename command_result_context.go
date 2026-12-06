@@ -80,7 +80,7 @@ func readCommandDiagnosticLine(ctx context.Context, in *bufio.Reader) (string, i
 	var kind int
 	for ctx.Err() == nil {
 		part, err := in.ReadSlice('\n')
-		if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
 			return "", 0, err
 		}
 		window := overlap + string(part)
@@ -91,7 +91,7 @@ func readCommandDiagnosticLine(ctx context.Context, in *bufio.Reader) (string, i
 			kind = 1
 		}
 		line += string(part[:min(len(part), previewBytes-len(line))])
-		if err != bufio.ErrBufferFull {
+		if !errors.Is(err, bufio.ErrBufferFull) {
 			line = strings.TrimRight(strings.ToValidUTF8(line, "�"), "\r\n")
 			return line, kind, err
 		}

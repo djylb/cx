@@ -297,7 +297,7 @@ func printStatus(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	s.observeCloseSource(dir)
+	observeCloseSource(&s, dir)
 	return json.NewEncoder(os.Stdout).Encode(s.view(statusTime(ctx)))
 }
 

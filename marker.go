@@ -46,7 +46,7 @@ func (s closeSource) text() string {
 	return text
 }
 
-func (s *status) observeCloseSource(dir string) {
+func observeCloseSource(s *status, dir string) {
 	if s.CloseSource != nil {
 		s.CloseSource = s.CloseSource.knownFields()
 		return

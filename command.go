@@ -280,7 +280,7 @@ func (e commandNotFound) Error() string {
 	return message
 }
 
-func (c config) checkCommandPath(root string, p hostProfile) error {
+func (c *config) checkCommandPath(root string, p hostProfile) error {
 	if c.Shell || !executableName(c.Argv[0]) {
 		return nil
 	}

@@ -93,10 +93,13 @@ func reclaimCargoCacheTarget(ctx context.Context, root, rel, key, token string, 
 	}
 
 	lease, reason, err := lockUnpinnedCache(ctx, root, row)
-	if err != nil {
-		return view, err
-	}
-	if reason != "" {
+	if err != nil || reason != "" {
+		if lease != nil {
+			closeBestEffort(lease)
+		}
+		if err != nil {
+			return view, err
+		}
 		return refuseCargoCacheReclaim(view, token, reason)
 	}
 	// Preview only probes the existing lease. Execution holds it through

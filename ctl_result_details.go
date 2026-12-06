@@ -181,7 +181,7 @@ func stageResultDetails(ctx context.Context, dir, folder, extra string, s status
 	if err != nil {
 		return err
 	}
-	s.observeCloseSource(dir)
+	observeCloseSource(&s, dir)
 	m.CloseSource = firstCloseSource(s.CloseSource, m.CloseSource)
 	sealed := m.ResultDetails
 	m.ResultDetails = &ResultDetails{Engine: s.Engine, Log: log}

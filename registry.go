@@ -355,7 +355,7 @@ func listJobs(ctx context.Context, root, project, session string, briefOnly bool
 		if briefOnly {
 			return false, out.Encode(briefStatus(ctx, filepath.Join(root, s.Project, s.Job), s, now))
 		}
-		s.observeCloseSource(filepath.Join(root, s.Project, s.Job))
+		observeCloseSource(&s, filepath.Join(root, s.Project, s.Job))
 		return false, out.Encode(struct {
 			RateLimit rateLimitView `json:"rate_limit"`
 			statusView
@@ -364,7 +364,7 @@ func listJobs(ctx context.Context, root, project, session string, briefOnly bool
 }
 
 func briefStatus(ctx context.Context, dir string, s status, now int64) any {
-	s.observeCloseSource(dir)
+	observeCloseSource(&s, dir)
 	rate := s.rateLimitView(now)
 	last := completedTurn(s)
 	if last.Number == 0 || last.TurnID == "" {
