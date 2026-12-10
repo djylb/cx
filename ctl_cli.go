@@ -430,6 +430,10 @@ func controller(ctx context.Context, a []string) error {
 	if op == "wait" && o.any && o.waitAll {
 		return ctlUsage(op, errors.New("--any and --all are mutually exclusive"))
 	}
+	if op == "wait" && !o.any && !o.waitAll && len(o.jobsByHost) > 0 && len(o.pos) == 0 && o.cursor == "" &&
+		len(o.hosts) == 0 && len(o.projects) == 0 && len(o.channels) == 0 && !o.allSessions && !o.explicitSession && !o.fromStart {
+		o.waitAll = true // --job alone asks for those jobs to settle.
+	}
 	if op == "wait" && !o.any && !o.waitAll && (o.allSessions || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.jobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart) {
 		return ctlUsage(op, errors.New("wait filters require --any or --all; use cx wait --any --cursor X --job HOST:PROJECT/A --job HOST:PROJECT/B"))
 	}
@@ -886,7 +890,7 @@ func cursorFile(parts ...string) (string, error) {
 	return p, os.MkdirAll(filepath.Dir(p), 0700)
 }
 
-var keyEvent = regexp.MustCompile("^(item/(started|completed) commandExecution|command/(start|exit|stop)|turn/(plan/updated|steer|start|completed|interrupt)|compact/completed|item/completed plan|error|stall|agent/(ask|send)|server/request|failed|restart)$")
+var keyEvent = regexp.MustCompile("^(item/(started|completed) commandExecution|command/(start|exit|stop)|turn/(plan/updated|steer|start|completed|interrupt)|compact/completed|item/completed plan|error|stall|agent/(ask|send)|server/request|failed|restart|(opencode|claude|agy)/tool)$")
 
 func splitJobAddress(ctx context.Context, address string) (name, id string, e error) {
 	name, id, qualified := strings.Cut(address, ":")

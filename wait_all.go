@@ -133,6 +133,11 @@ func scanWaitAll(ctx context.Context, root string, req waitPollRequest, cursor m
 			return true, false, err
 		}
 		if !s.final {
+			if row := idleAgentWaitReport(s); row != nil {
+				rows = append(rows, row)
+				positions[id] = cursor[id]
+				return true, false, nil
+			}
 			active = true
 			return true, true, nil
 		}
@@ -173,4 +178,17 @@ func scanWaitAll(ctx context.Context, root string, req waitPollRequest, cursor m
 		}
 	}
 	return rows, positions, true, nil
+}
+
+// An agent job never ends on its own: it seals each turn and waits for the
+// next instruction. For --all, a sealed idle turn is as settled as it gets.
+func idleAgentWaitReport(s status) *waitReport {
+	if s.Engine == "cmd" || s.State != "waiting" || s.Finished == 0 || !readyResult(s) {
+		return nil
+	}
+	report := &waitReport{Project: s.Project, Job: s.Job, State: s.State, Finished: s.Finished, Turn: s.Finished,
+		Outcome: s.CompletedStatus, Event: "idle"}
+	report.EventID = waitEventID(s.RunID, report.Event, s.LastCompleted)
+	report.Code, _ = outcomeResult(s.State, report.Outcome)
+	return report
 }

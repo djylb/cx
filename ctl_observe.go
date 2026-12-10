@@ -265,7 +265,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 	reportedCacheWarning := map[string]bool{}
 	header := true
 	for ctx.Err() == nil {
-		hiddenFinished := 0
+		hiddenFinished, otherSessions := 0, 0
 		listedAt := timeshim.Or(contextClock(ctx)).Now()
 		ch := make(chan hostReply, len(names))
 		for _, name := range names {
@@ -407,8 +407,16 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				diagnosticf("%s: ls cache: %v\n", name, cacheErr)
 			}
 			rows = slices.DeleteFunc(rows, func(row fields) bool {
-				return !o.selectsJob(name, listingJobID(row)) || (o.project != "" && row["project"] != o.project) ||
-					(o.session != "" && row["session"] != o.session)
+				if !o.selectsJob(name, listingJobID(row)) || (o.project != "" && row["project"] != o.project) {
+					return true
+				}
+				if o.session != "" && row["session"] != o.session {
+					if op == "ls" && !o.explicitSession {
+						otherSessions++
+					}
+					return true
+				}
+				return false
 			})
 			if asOf != "" {
 				for _, row := range rows {
@@ -520,6 +528,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				diagnosticf("cx ls: %s: cache warning: %s. Jobs unaffected. See cx host %s --cache\n", name, hostWarning, name)
 			}
 			reportedCacheWarning[name] = hostWarning != ""
+		}
+		if otherSessions > 0 && !o.watch && !o.json {
+			diagnosticf("cx ls: %d jobs from other sessions are hidden; use --all-sessions to list them\n", otherSessions)
 		}
 		if hiddenFinished > 0 && !o.watch {
 			diagnosticf("cx ls: %d jobs finished more than %s ago are hidden; use --finished to list them\n", hiddenFinished, settledListingAge)
