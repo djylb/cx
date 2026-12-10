@@ -157,7 +157,7 @@ func jobWaitPoll(h endpoint, name, file string, req waitPollRequest) func(contex
 				return waitDelivery{}, waitUnavailable{errors.New("node did not return all-job results")}
 			}
 			for _, row := range *result.Rows {
-				if row == nil || row.Event != "terminal" || row.EventID == "" {
+				if row == nil || row.Event != "terminal" && row.Event != "idle" || row.EventID == "" {
 					return waitDelivery{}, waitUnavailable{errors.New("invalid all-job result")}
 				}
 				row.Host = name

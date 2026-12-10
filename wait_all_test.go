@@ -58,3 +58,26 @@ func TestWaitJobSuggestsRegisteredProject(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitAllSettlesIdleAgentTurns(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	done := waitFixture(t, root, "p/cmd", status{Project: "p", Job: "cmd", RunID: "cmd", Engine: "cmd", Session: "fixture", State: "done", ExitCode: new(int64(0))})
+	if err := done.saveTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	waitFixture(t, root, "p/agent", status{Project: "p", Job: "agent", RunID: "agent", Engine: "opencode", Session: "fixture",
+		State: "waiting", Finished: 1, Turn: "t1", LastCompleted: "t1", TurnStatus: "completed", CompletedStatus: "completed"})
+	// --job alone implies --all.
+	data := cliOutput(t, 0, nil, f.cx, "wait", "--timeout", "10s", "--job", "local:p/cmd", "--job", "local:p/agent")
+	var rows []waitReport
+	if err := json.Unmarshal(data, &rows); err != nil || len(rows) != 2 {
+		t.Fatalf("invalid batch: %s (%v)", data, err)
+	}
+	for _, row := range rows {
+		want := map[string]string{"cmd": "terminal", "agent": "idle"}[row.Job]
+		if row.Host != "local" || row.Event != want || row.Code != 0 {
+			t.Fatalf("unexpected row: %s", data)
+		}
+	}
+}
