@@ -69,6 +69,10 @@ func (r *runner) publishOutputTail() error {
 	if err != nil {
 		return err
 	}
+	if length > size {
+		// The report keeps only the tail; say so, or callers mistake it for the whole output.
+		b = append(fmt.Appendf(nil, "[cx: output is %d bytes; this report keeps the last %d. Read all of it with cx result JOB --log]\n", length, size), b...)
+	}
 	const turnID = "1"
 	if err := r.publishTurnReport(turnID, b); err != nil {
 		return err
