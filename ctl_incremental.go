@@ -95,6 +95,19 @@ func (f *patchRepoFilter) matches(path, repoID string) bool {
 	return f.repo == path || f.repo == repoID
 }
 
+// memberName lets --repo . select the member named after the current directory. Other values stay member names,
+// so a source path is still rejected with the list of members.
+func memberName(repo string) string {
+	if repo != "." {
+		return repo
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return repo
+	}
+	return filepath.Base(wd)
+}
+
 func (f *patchRepoFilter) selected(rows []selectedPatch) ([]selectedPatch, error) {
 	if f.repo != "" && len(rows) != 1 {
 		slices.Sort(f.available)
@@ -130,7 +143,7 @@ func selectPatches(ctx context.Context, h endpoint, host, id, runID, latest, scr
 	if since != 0 {
 		since = max(first, since)
 	}
-	filter := patchRepoFilter{repo: o.repo}
+	filter := patchRepoFilter{repo: memberName(o.repo)}
 	var rows []selectedPatch
 	latestRows := make(map[string]turnPatch, len(current.Repositories))
 	for _, row := range current.Repositories {
