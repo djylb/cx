@@ -176,11 +176,24 @@ Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not
 
 ### Common mistakes
 
-- **Waiting for jobs.** Choose the mode by how many jobs you wait for. For one job, use `cx wait --job HOST:P/J --timeout 55m` without `--any`: it returns as soon as the job stops, whether it finished, failed or needs input. For several jobs, use `cx wait --any --job HOST:P/A --job HOST:P/B --cursor NAME --timeout 55m`: it returns on the first event, so a job that fails or asks a question is handled at once. Handle that job, then run the same command with the same cursor to keep waiting for the rest. Use `--all` (or `--job` alone) for several jobs only when nothing can be done until every one of them has settled, since it holds back a failed or waiting job until the others stop. Prefer `--job` over the positional `cx wait JOB` form.
+- **Waiting for jobs.** Choose the mode by how many jobs you wait for. For one job, use `cx wait --job HOST:P/J --timeout 55m` without `--any`: it returns as soon as the job stops, whether it finished, failed or needs input. For several jobs, use `cx wait --any --job HOST:P/A --job HOST:P/B --cursor NAME --timeout 55m`: it returns on the first event, so a job that fails or asks a question is handled at once. Handle that job, then run the same command with the same cursor to keep waiting for the rest. Use `--all` (or `--job` alone) for several jobs only when nothing can be done until every one of them has settled, since it holds back a failed or waiting job until the others stop. Jobs on different hosts go in one command:
+
+  ```sh
+  cx wait --any --job linux:p/a --job win:p/b --job local:q/c --cursor lanes --timeout 55m
+  ```
+
+  Prefer `--job` over the positional `cx wait JOB` form.
 - **Several waiters.** All waits in one session share the cursor `default`. Give each waiter (for example each subagent) its own `--cursor NAME`. "another process is waiting on cursor" means another wait on that cursor is still alive; the lock is released as soon as its holder exits.
 - **Command jobs that print nothing.** A command job with no standard output for 15 minutes (`--quiet-timeout`, default 15m) is marked `stalled`. Stream output instead of redirecting it all to a file (in PowerShell, `2>&1 | % { "$_" }`), or raise `--quiet-timeout`.
 - **Missing time limits.** Give every command a time limit: an inner `timeout` in the job's command, `--timeout` on `cx run`/`cx exec`, and `--timeout` on `cx wait`. Treat a timeout as a failure to investigate.
-- **Finding jobs.** Filter by address instead of filtering the whole table: `cx ls --all HOST:PROJECT/`. By default `cx ls` shows the current session only; `--all` or `--all-sessions` shows every session.
+- **Finding jobs.** Filter with options instead of filtering the whole table. `--host`, `--project` and `--job` repeat, and one command covers several hosts:
+
+  ```sh
+  cx ls --all --active --host linux --host win --project p
+  cx ls --job linux:p/a --job win:p/b
+  ```
+
+  `cx ls --all win:p/` is not a filter: a project prefix with a trailing slash is rejected. By default `cx ls` shows the current session only; `--all` or `--all-sessions` shows every session.
 - **Common messages.** "turn N not sealed yet": the turn is still running; wait instead of polling `cx result`. "seal result ... deadline exceeded" or "transfer ... deadline exceeded": the node was too busy or the link too slow; retry. `cx close` reporting that teardown or close cleanup is still pending: the close was accepted and the node is finishing; run `cx close` again later. A submit error that says the submission continues in the background: the job may already be queued, so check it with `cx ls` instead of submitting again.
 - **Git history in snapshots.** `--with-history` includes the history of the source checkout's `HEAD` only (or the `A..HEAD` range you give), not its other local branches. For a rebase, check out the branch to move and give a range that reaches the target, or hand the job a `git bundle` of the commits it needs.
 - **Running cx inside a job.** A job is not a controller: tell agents not to run `cx` commands in their prompts. Run `cx refresh`, `cx say` and the like from the controller. `cx refresh` waits up to 60 seconds (`--timeout`) for an idle job to install the new baseline and exits nonzero if the node fails to install it. A busy job installs it before its next turn; a failure then arrives as a question event in `cx wait`.

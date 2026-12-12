@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/djylb/timeshim"
 )
@@ -430,7 +429,7 @@ func launchMuxCommand(ctx context.Context, window *muxWindow, root, p, j, runID,
 	if e != nil {
 		return nil, e
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, muxLaunchTimeout)
 	defer cancel()
 	work := filepath.Join(root, ".work", p, j)
 	argv := []string{"_command", "--state", root, "--project", p, "--job", j, "--expect-run", runID, "--expect-dir", directory}

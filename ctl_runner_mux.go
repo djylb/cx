@@ -26,6 +26,12 @@ type muxLaunch struct {
 
 const muxCleanupTimeout = 5 * time.Second
 
+// muxLaunchTimeout bounds one psmux new-window/new-session call. A launch normally
+// takes well under a second, but on a Windows host whose disk is saturated by other
+// jobs, console and process creation have been measured at several seconds and once
+// exceeded 8. The bound only detects a psmux server that no longer answers.
+const muxLaunchTimeout = 60 * time.Second
+
 type muxWindow struct {
 	Program string `json:"program"`
 	Socket  string `json:"socket"`
@@ -142,7 +148,7 @@ func launchMuxRunner(ctx context.Context, root, exe, dir, work string, argv []st
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, muxLaunchTimeout)
 	defer cancel()
 	path, dispose, err := startMuxWorker(ctx, window, root, exe, work, argv, env)
 	if err != nil {
