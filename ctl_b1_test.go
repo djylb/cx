@@ -670,3 +670,11 @@ esac
 		t.Fatalf("hosts exit code: %v", err)
 	}
 }
+
+func TestTailCommandJobShowsOutput(t *testing.T) {
+	f := newControllerFixture(t)
+	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "echo", "--wait", "--", "/bin/echo", "command output")
+	if got := string(cliOutput(t, 0, nil, f.cx, "tail", "local:p/echo")); got != "command output\n" {
+		t.Fatalf("tail = %q", got)
+	}
+}

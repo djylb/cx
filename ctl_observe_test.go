@@ -1103,3 +1103,32 @@ func TestBriefListReportsCacheWarningOncePerHost(t *testing.T) {
 		t.Fatalf("structured rows: %s, stderr=%s", jsonRows, diag)
 	}
 }
+
+func TestRefreshActiveRowsReadsOnlyActiveJobs(t *testing.T) {
+	newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	for _, s := range []status{
+		{Project: "p", Job: "live", RunID: "live", Session: "fixture", State: "waiting"},
+		{Project: "p", Job: "unlisted", RunID: "unlisted", Session: "fixture", State: "waiting"},
+	} {
+		waitFixture(t, root, s.Project+"/"+s.Job, s)
+	}
+	hosts, err := loadEndpoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []fields{
+		{"project": "p", "job": "live", "status": "running"},
+		{"project": "p", "job": "gone", "status": "running"},
+		{"project": "p", "job": "old", "status": "done"},
+	}
+	got := refreshActiveRows(t.Context(), hosts["local"], "local", rows)
+	byJob := map[any]fields{}
+	for _, row := range got {
+		byJob[row["job"]] = row
+	}
+	if len(got) != 2 || byJob["live"]["status"] != "waiting" || byJob["live"]["stale"] != false ||
+		byJob["old"]["status"] != "done" || byJob["old"]["stale"] != nil {
+		t.Fatalf("refreshed rows: %v", got)
+	}
+}

@@ -118,13 +118,13 @@ func workDir(dir string, s status) (string, error) {
 	}
 	return dir, nil
 }
-func nodeRows(ctx context.Context, root, p, session, chatProject string, overview bool) error {
+func nodeRows(ctx context.Context, root, p, session, chatProject string, overview bool, jobs ...string) error {
 	current := executableIdentity() // the cx installed on this node now
 	now := statusTime(ctx)
 	rows := make([]fields, 0) // Encode an empty list as [].
 	var rate any
 	var latest string
-	e := scanJobs(ctx, root, p, session, func(s status) (bool, error) {
+	e := scanSelectedJobs(ctx, root, p, session, jobs, func(s status) (bool, error) {
 		dir := filepath.Join(root, s.Project, s.Job)
 		b, e := json.Marshal(briefStatus(ctx, dir, s, now))
 		if e != nil {

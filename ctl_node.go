@@ -361,8 +361,9 @@ func nodeControl(ctx context.Context, a []string) error {
 			return nodeRows(ctx, root, a[1], a[2], a[3], true)
 		}
 	case "rows":
-		if len(a) == 3 {
-			return nodeRows(ctx, root, a[1], a[2], "", false)
+		if len(a) >= 3 {
+			// Trailing job IDs restrict the listing to those jobs.
+			return nodeRows(ctx, root, a[1], a[2], "", false, a[3:]...)
 		}
 	case "show":
 		if len(a) == 4 {

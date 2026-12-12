@@ -146,6 +146,10 @@ func streamLog(ctx context.Context, dir string, pos tailPosition) error {
 				w.pos.Mode = "offset"
 			}
 		}
+		if w.pos.Mode == "seq" && !w.pos.Raw && s.Engine == "cmd" {
+			// A command job's progress is only start and exit; follow its output instead.
+			w.pos.Mode, w.pos.Raw, w.pos.Next = "offset", true, 0
+		}
 		if w.pos.Mode == "seq" {
 			e = writeJobProgress(&w, dir, uint64(w.pos.Next), s, &observer.identity)
 		} else {

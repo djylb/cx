@@ -123,6 +123,9 @@ func initializeJobWaitCursor(ctx context.Context, h endpoint, name, file string,
 
 func jobWaitPoll(h endpoint, name, file string, req waitPollRequest) func(context.Context) (waitDelivery, error) {
 	return func(ctx context.Context) (waitDelivery, error) {
+		if err := failedSubmission(name, req.Jobs); err != nil {
+			return waitDelivery{}, err
+		}
 		before, err := readWaitCursorFile(file)
 		if err != nil {
 			return waitDelivery{}, err
@@ -511,4 +514,27 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 		return waitForEvents(ctx, sources, os.Stdout, diagnosticf, true)
 	}
 	return waitForAny(ctx, sources, os.Stdout, diagnosticf)
+}
+
+// failedSubmission ends a wait on a job whose background submission failed.
+// The node never registers such a job, so polling it would only time out.
+func failedSubmission(host string, jobs []string) error {
+	for _, id := range jobs {
+		dir, err := submissionDir(host, id)
+		if err != nil {
+			return err
+		}
+		s, err := readSubmissionProgress(dir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if s.State == "submit_failed" {
+			diagnosticf("cx wait: %s:%s submission failed: %s; see cx status %s:%s\n", host, id, strings.TrimSpace(s.Reason), host, id)
+			return ctlExit(1)
+		}
+	}
+	return nil
 }

@@ -30,6 +30,55 @@ type hostReply struct {
 // hostListingDeadline bounds one host's listing call; on expiry ls shows the cached snapshot.
 const hostListingDeadline = 45 * time.Second
 
+// activeRefreshDeadline bounds the per-job query that refreshes a cached
+// snapshot after the full listing timed out.
+const activeRefreshDeadline = 20 * time.Second
+
+// refreshActiveRows re-reads only the jobs a cached snapshot shows as active.
+// A busy node can answer for a few job directories when scanning all of them
+// does not finish. Refreshed rows are marked "stale": false; a job missing from
+// the reply is gone and is dropped.
+func refreshActiveRows(ctx context.Context, h endpoint, host string, rows []fields) []fields {
+	var ids []string
+	for _, row := range rows {
+		if activeListState(row["status"]) || row["pending_close_since"] != nil {
+			ids = append(ids, listingJobID(row))
+		}
+	}
+	if len(ids) == 0 {
+		return rows
+	}
+	callCtx, cancel := context.WithTimeout(ctx, activeRefreshDeadline)
+	defer cancel()
+	r, err := h.call(callCtx, 15*time.Second, append([]string{"rows", "", ""}, ids...)...)
+	var fresh []fields
+	if err == nil && r.code == 0 {
+		err = decodeRows(r.data, &fresh)
+	} else if err == nil {
+		err = fmt.Errorf("code %d", r.code)
+	}
+	if err != nil {
+		diagnosticf("%s: active job refresh failed: %v\n", host, err)
+		return rows
+	}
+	byID := make(map[string]fields, len(fresh))
+	for _, row := range fresh {
+		row["stale"], row["host"] = false, host
+		byID[listingJobID(row)] = row
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		id := listingJobID(row)
+		if !slices.Contains(ids, id) {
+			out = append(out, row)
+		} else if row, ok := byID[id]; ok {
+			out = append(out, row)
+		}
+	}
+	diagnosticf("%s: refreshed %d active jobs individually\n", host, len(byID))
+	return out
+}
+
 func listingJobID(row fields) string {
 	return strings.TrimLeft(fmt.Sprint(row["project"], "/", row["job"]), "/")
 }
@@ -398,6 +447,10 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				if cacheErr == nil {
 					rows = snapshot.Jobs
 					asOf = snapshot.AsOf.Format(time.RFC3339Nano)
+					// Only a slow node gets a second, narrower call; an unreachable one would fail again.
+					if op == "ls" && ctx.Err() == nil && errors.Is(v.e, context.DeadlineExceeded) {
+						rows = refreshActiveRows(ctx, hs[name], name, rows)
+					}
 				}
 				if asOf != "" {
 					diagnosticf("%s: unreachable (last successful observation: %s; %v)\n", name, asOf, reports[name]["error"])
@@ -433,6 +486,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 			})
 			if asOf != "" {
 				for _, row := range rows {
+					if row["stale"] == false {
+						continue
+					}
 					row["stale"] = true
 					row["as_of"] = asOf
 					row["host"] = name

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -97,4 +98,23 @@ func TestWaitAllPendingSayKeepsAgentActive(t *testing.T) {
 	}
 	// The sealed first turn must not settle a job whose next turn is queued.
 	cliOutput(t, 124, nil, f.cx, "wait", "--timeout", "2s", "--job", "local:p/agent")
+}
+
+func TestWaitReportsFailedSubmission(t *testing.T) {
+	f := newControllerFixture(t)
+	dir, err := submissionDir("local", "p/broken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeJSON(filepath.Join(dir, "submission.json"), submissionProgress{State: "submit_failed", Project: "p", Job: "broken",
+		Host: "local", Reason: "packet receive: fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	_, diag := cliStreams(t, 1, nil, f.cx, "wait", "--timeout", "20s", "--job", "local:p/broken")
+	if !strings.Contains(diag, "submission failed: packet receive: fixture") {
+		t.Fatalf("diagnostic: %s", diag)
+	}
 }

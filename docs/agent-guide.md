@@ -316,7 +316,7 @@ Project definitions are kept in `~/.config/cx/projects/NAME.toml`. Remove defini
 
 ## Other commands
 
-- **Event history.** `cx events JOB`, `cx plan JOB` and `cx diff JOB` print the recorded events, plan updates and diff events of a job; `cx tail JOB` follows its log.
+- **Event history.** `cx events JOB`, `cx plan JOB` and `cx diff JOB` print the recorded events, plan updates and diff events of a job; `cx tail JOB` follows its log. For a command job it follows the command's output. When a background submission fails, `cx wait --job` exits with code 1 within one poll and names the failure.
 - **Codex-only controls.** For Codex jobs: `cx history JOB` (thread history), `cx threads JOB`, `cx undo JOB --before TURN`, `cx settings JOB --scope turn|thread --model M --effort E`, `cx review JOB --target JSON`, `cx limits JOB` and `cx usage JOB` (account limits and usage), `cx mcp JOB …` and `cx rpc JOB METHOD` for the engine's own MCP and RPC surface. Other engines reject them; see the engine capability table in the [reference](reference.md).
 - **Host settings.** `cx host HOST` prints a node's configuration; `cx host HOST --set NAME=VALUE` changes one setting (see the reference for names).
 - **Baselines.** `cx mirror DIR` (or `--project P`) publishes a snapshot of the source with its Git history and current branch refs to the default submit host, without starting a job, and prints its ID. Reuse it with `--snapshot ID`; later transfers send only what changed.
@@ -327,7 +327,7 @@ Project definitions are kept in `~/.config/cx/projects/NAME.toml`. Remove defini
 
 Jobs run on their hosts without the controller and keep their state on the node. An agent that needs an answer ends its turn with `STATUS: QUESTION`. The job keeps its thread and continues when the manager replies with `cx say`. After reconnecting, reuse your `cx wait --any` cursor or run `cx ls --active --brief` to see running, queued, submitting, and waiting jobs across all hosts and sessions. Repeat `--host HOST` to limit the listing and its usage totals to selected hosts. Add `--json` for structured output. Changing host, project, or job filters keeps the same session cursor. A second wait on that cursor exits with code 2 and reports the active observer’s PID and start time. Stop it by PID or use `--cursor NAME` for an independent cursor.
 
-Use `cx status HOST` for a JSON listing of jobs across sessions on a configured host. Use `cx status HOST:PROJECT/JOB` for one job. Host status, unfiltered `cx ls`, and `cx overview` work without a local project definition. When a host is unreachable, `cx ls` shows its cached jobs with the time of the last successful observation. In JSON listings, check `stale` and `as_of` before acting on a cached job status.
+Use `cx status HOST` for a JSON listing of jobs across sessions on a configured host. Use `cx status HOST:PROJECT/JOB` for one job. Host status, unfiltered `cx ls`, and `cx overview` work without a local project definition. When a host is unreachable, `cx ls` shows its cached jobs with the time of the last successful observation. In JSON listings, check `stale` and `as_of` before acting on a cached job status. When the host answers but its full listing times out, `cx ls` re-reads the jobs the cache shows as active one by one. Those rows have `stale: false`; active jobs that no longer exist are dropped.
 
 ## Collect, review, and clean up
 
