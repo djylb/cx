@@ -27,6 +27,9 @@ type hostReply struct {
 	nodeFacts   bool
 }
 
+// hostListingDeadline bounds one host's listing call; on expiry ls shows the cached snapshot.
+const hostListingDeadline = 45 * time.Second
+
 func listingJobID(row fields) string {
 	return strings.TrimLeft(fmt.Sprint(row["project"], "/", row["job"]), "/")
 }
@@ -302,7 +305,13 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					pendingPath, pending = loadPendingCloses(h, name)
 				}
 				asOf := observationTime(ctx)
-				r, e := h.call(ctx, 30*time.Second, args...)
+				callCtx, cancel := ctx, context.CancelFunc(func() {})
+				if op == "ls" || op == "overview" {
+					// A slow host falls back to its cached snapshot instead of holding up every other host.
+					callCtx, cancel = context.WithTimeout(ctx, hostListingDeadline)
+				}
+				r, e := h.call(callCtx, 30*time.Second, args...)
+				cancel()
 				nodeFacts := op == "doctor" && e == nil && r.code == 0
 				if op == "doctor" && e == nil && r.code == missingNodeBinary && h.SSH != "" {
 					var f fields
@@ -499,6 +508,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					state := fmt.Sprint(row["status"])
 					if reason, ok := row["queue_reason"].(string); state == "queued" && ok && reason != "" {
 						state += " (" + reason + ")"
+					}
+					if quiet := quietFor(row, observationTime(ctx)); quiet != "" {
+						state += " (no output for " + quiet + ")"
 					}
 					if row["cache_warning"] != nil {
 						state += " (cache warning: pinned caches over budget; job unaffected)"
@@ -773,4 +785,23 @@ func decodeRows(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
 	return dec.Decode(v)
+}
+
+// quietThreshold is how long a running job may go without events before ls flags it.
+const quietThreshold = 15 * time.Minute
+
+// quietFor reports how long a running job has produced no events, once that passes quietThreshold.
+func quietFor(row fields, now time.Time) string {
+	if row["status"] != "running" {
+		return ""
+	}
+	raw, _ := row["last_event_time"].(string)
+	last, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil || last.IsZero() {
+		return ""
+	}
+	if d := now.Sub(last); d >= quietThreshold {
+		return d.Truncate(time.Minute).String()
+	}
+	return ""
 }

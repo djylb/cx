@@ -425,7 +425,9 @@ func waitJobMessage(ctx context.Context, dir string, acknowledge bool, messageID
 				return waitObservation{}, lookupErr
 			}
 		}
-		if terminal || advanced || messageCompleted || (!question && !busy && (s.State == "waiting" || s.State != "queued" && s.Finished > 0)) {
+		// A started turn that has not sealed is still work in progress, whatever the state field says.
+		inFlight := s.Turn != "" && s.Turn != s.LastCompleted
+		if terminal || advanced || messageCompleted || (!question && !busy && !inFlight && (s.State == "waiting" || s.State != "queued" && s.Finished > 0)) {
 			observation := waitResult(initial, s, busy && !messageCompleted, observer.selected)
 			s = observation.status
 			if s.Engine == "cmd" || terminalCodes[s.State] != 0 {

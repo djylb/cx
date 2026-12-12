@@ -366,25 +366,28 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 		select {
 		case launchErr = <-ack:
 			if launchErr != nil {
-				return launchErr
+				return submissionContinues(req.Host, req.ID, launchErr)
 			}
 		case <-ctx.Done():
-			return ctx.Err()
+			return submissionContinues(req.Host, req.ID, ctx.Err())
 		case <-timeshim.After(timeshim.Or(contextClock(ctx)), 5*time.Second):
-			return errors.New("submission worker acknowledgement timed out")
+			return submissionContinues(req.Host, req.ID, errors.New("submission worker acknowledgement timed out"))
 		}
 	}
 	releaseAdmission()
 	if sync {
 		_, e = observeSubmission(ctx, req.Host, req.ID, "wait", transferLimit)
-		if e == nil && unchecked != nil {
+		if e != nil {
+			return submissionContinues(req.Host, req.ID, e)
+		}
+		if unchecked != nil {
 			progress, readErr := readSubmissionProgress(dir)
 			if readErr != nil {
 				return readErr
 			}
 			*unchecked = progress.ClaimsUnchecked
 		}
-		return e
+		return nil
 	}
 	return nil
 }
@@ -536,4 +539,11 @@ func observeSubmission(ctx context.Context, host, id, op string, limit time.Dura
 			return true, e
 		}
 	}
+}
+
+// submissionContinues reports a controller-side failure after the detached submission worker started. The
+// worker finishes the submission on its own, so the caller must check the job instead of submitting it again.
+func submissionContinues(host, id string, err error) error {
+	return fmt.Errorf("%w; the submission continues in the background and the job may already be queued. "+
+		"Check it with cx ls %s:%s or wait with cx wait --job %s:%s; do not resubmit", err, host, id, host, id)
 }

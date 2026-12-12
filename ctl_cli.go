@@ -107,6 +107,13 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		if (op == "wait" || op == "ls") && k == "job" {
 			f.Func(k, ctlFlagHelp(op, k), func(v string) error {
 				host, id, ok := strings.Cut(v, ":")
+				if !ok && op == "wait" && validateWaitJob(v) == nil {
+					// PROJECT/JOB as printed by submit: use the host this controller recorded at submission.
+					// Without a record the address stays ambiguous and is rejected below.
+					if recorded, routeErr := recordedRoute(v); routeErr == nil && recorded != "" {
+						host, id, ok = recorded, v, true
+					}
+				}
 				if !ok || host == "" || validateWaitJob(id) != nil {
 					return fmt.Errorf("expected HOST:PROJECT/JOB, got %q", v)
 				}

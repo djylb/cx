@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -281,7 +282,7 @@ func TestSSHSessionWaitUsesCurrentGeneration(t *testing.T) {
 	}
 	current := fixtureMaster(t, ctx, h.SSH)
 	if current.generation == master.generation || cmd.master != current ||
-		cmd.Args[4] != current.controlOption() {
+		!slices.Contains(cmd.Args, current.controlOption()) {
 		t.Fatalf("command did not use current generation: %v, %v", cmd.master, cmd.Args)
 	}
 }

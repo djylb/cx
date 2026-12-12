@@ -81,7 +81,8 @@ func (m *sshMaster) controlOption() string {
 }
 
 func endpointSSHOptions(ctx context.Context, host string) ([]string, sshMaster, error) {
-	opts := []string{"-oBatchMode=yes", "-oConnectTimeout=" + strconv.Itoa(int(sshConnect/time.Second))}
+	// Compression keeps JSON listings (several MB on a busy node) quick over slow links.
+	opts := []string{"-oBatchMode=yes", "-oCompression=yes", "-oConnectTimeout=" + strconv.Itoa(int(sshConnect/time.Second))}
 	var master sshMaster
 	if e := ctx.Err(); e != nil {
 		return nil, master, e

@@ -977,6 +977,9 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 			}
 			return resultUnavailable(fmt.Sprintf("%v (%s)", e, s.CloseSource.text()))
 		}
+		if op == "result" && !o.wait && s.CloseSource == nil && strings.Contains(e.Error(), "not sealed yet") {
+			return resultUnavailable(fmt.Sprintf("%v; instead of polling cx result, wait with cx wait --job %s:%s --timeout 55m (repeat --job for several jobs) or add --wait", e, host, id))
+		}
 		return e
 	}
 	o.resultCloseSource = s.CloseSource

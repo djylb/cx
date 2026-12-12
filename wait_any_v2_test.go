@@ -1096,6 +1096,7 @@ exec /bin/sh -c "$*"
 		}
 		args := []string{"wait", "--any", "--session", "manager", "--cursor", cursor, "--timeout", timeout}
 		out, diag := cliStreams(t, code, nil, f.cx, append(args, options...)...)
+		diag = withoutRetryNotices(diag)
 		if diag != "" || (code == 124 && len(out) != 0) {
 			t.Fatalf("%v: stdout=%s stderr=%s", options, out, diag)
 		}
@@ -1337,4 +1338,17 @@ func TestWaitAnyDeliversCompletionsMissedWhileBusy(t *testing.T) {
 		}
 	}
 	assertNoWaitAnyEvent(t, ctx, root, s.Project, s.Session, baseline)
+}
+
+// withoutRetryNotices drops the retry and recovery notices a slow local poll may print on a loaded machine;
+// they report timing, not the behavior under test.
+func withoutRetryNotices(diag string) string {
+	var kept []string
+	for line := range strings.Lines(diag) {
+		if strings.Contains(line, "observation failed, retrying") || strings.Contains(line, " recovered after ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "")
 }

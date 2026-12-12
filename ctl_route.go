@@ -29,6 +29,17 @@ func rememberRoute(id, host string) error {
 	}
 	return writeJSON(path, host)
 }
+
+// recordedRoute returns the host this controller recorded for id, without discovery.
+func recordedRoute(id string) (string, error) {
+	path, e := routePath(id)
+	if e != nil {
+		return "", e
+	}
+	var host string
+	return host, readJSON(path, &host)
+}
+
 func lookupRoute(ctx context.Context, id string) (string, error) {
 	path, e := routePath(id)
 	if e != nil {
