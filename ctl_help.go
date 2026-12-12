@@ -47,7 +47,7 @@ var ctlCommands = map[string]ctlCommand{
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
 	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue and the load check.", ""},
 	"limits":       {"HOST [--profile NAME]\n  cx limits JOB [options]", "Read the Codex account's rate limits.", "profile"},
-	"ls":           {"[JOB]", "List jobs.", "job active finished brief json watch interval host project session role module changeset usage usage-top usage-turns usage-context all max-bytes"},
+	"ls":           {"[JOB]", "List jobs.", "job active finished brief json watch interval host project session all-sessions role module changeset usage usage-top usage-turns usage-context all max-bytes"},
 	"mcp":          {"JOB list|reload|login|resource|call", "Call an engine MCP operation.", ""},
 	"mirror":       {"[DIR | --project PROJECT]", "Publish a source baseline.", "project"},
 	"models":       {"HOST [--engine ENGINE] [--profile NAME] [--sandbox MODE] [--json]", "List models and reasoning efforts reported by an execution host's engines.", "engine profile sandbox json"},

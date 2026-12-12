@@ -174,6 +174,17 @@ The runner freezes the delivery and runs acceptance in a private copy. The resul
 
 Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not ssh to a cx host to start work with `nohup`, `setsid` or `&`: cx cannot see, limit, or clean up those processes. Do not poll `cx result` in a shell loop either. To wait for several jobs, run one `cx wait --job HOST:P/A --job HOST:P/B --timeout 55m`. `cx ls` marks a running job that has produced no output for 15 minutes or more with `(no output for D)`. A host that does not answer within 45 seconds is shown from its cached snapshot.
 
+### Common mistakes
+
+- **Waiting for jobs to finish.** Use `cx wait --job HOST:P/A --job HOST:P/B [--cursor NAME] --timeout 55m` without `--any`. With `--job` alone, `wait` implies `--all` and returns once every listed job has settled. `--any` returns on the first event of any kind (queue notice, question, sealed turn); handle it, then run `wait` again. Prefer `--job` over the positional `cx wait JOB` form.
+- **Several waiters.** All waits in one session share the cursor `default`. Give each waiter (for example each subagent) its own `--cursor NAME`. "another process is waiting on cursor" means another wait on that cursor is still alive; the lock is released as soon as its holder exits.
+- **Command jobs that print nothing.** A command job with no standard output for 15 minutes (`--quiet-timeout`, default 15m) is marked `stalled`. Stream output instead of redirecting it all to a file (in PowerShell, `2>&1 | % { "$_" }`), or raise `--quiet-timeout`.
+- **Missing time limits.** Give every command a time limit: an inner `timeout` in the job's command, `--timeout` on `cx run`/`cx exec`, and `--timeout` on `cx wait`. Treat a timeout as a failure to investigate.
+- **Finding jobs.** Filter by address instead of filtering the whole table: `cx ls --all HOST:PROJECT/`. By default `cx ls` shows the current session only; `--all` or `--all-sessions` shows every session.
+- **Common messages.** "turn N not sealed yet": the turn is still running; wait instead of polling `cx result`. "seal result ... deadline exceeded" or "transfer ... deadline exceeded": the node was too busy or the link too slow; retry. `cx close` reporting that teardown or close cleanup is still pending: the close was accepted and the node is finishing; run `cx close` again later. A submit error that says the submission continues in the background: the job may already be queued, so check it with `cx ls` instead of submitting again.
+- **Changing models mid-job.** For a Codex job, run `cx settings JOB --scope turn|thread --model MODEL --effort LEVEL`, then `cx say JOB TEXT`. `turn` applies to the next turn only, `thread` to every later turn. For an idle or ended job of any engine, use `cx resume JOB --model MODEL --effort LEVEL`. `--hard` only sets effort to `high`; it does not pick a stronger model.
+- **Heavy builds.** Keep few concurrent Cargo or other large builds on one Windows host: disk I/O and antivirus scans of new executables can stall test binaries. Run platform-independent checks once, on one host. Move work to another host when one is overloaded.
+
 Keep exactly one watcher per session. After dispatching, run this in the background (a background task, not a shell loop):
 
 ```sh
