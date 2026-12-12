@@ -47,9 +47,6 @@ func startNodeJob(ctx context.Context, raw string) error {
 		return e
 	}
 	defer unlock()
-	if e = os.MkdirAll(work, 0700); e != nil {
-		return e
-	}
 	receipt := filepath.Join(work, "request.json")
 	if _, _, e = jobStatusRecord(dir); e == nil {
 		b, receiptErr := readSharedFile(receipt)
@@ -58,6 +55,17 @@ func startNodeJob(ctx context.Context, raw string) error {
 		}
 		return printStatus(ctx, dir)
 	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	// No status record: any inputs here belong to a registration that never completed
+	// (for example a job closed before it started). Under the workspace lock nothing else
+	// is registering this job, so a different request replaces them.
+	if b, receiptErr := readSharedFile(receipt); receiptErr == nil && string(b) != raw {
+		if e = os.RemoveAll(work); e != nil {
+			return fmt.Errorf("discard abandoned registration: %w", e)
+		}
+	}
+	if e = os.MkdirAll(work, 0700); e != nil {
 		return e
 	}
 	if e = snapImmutable(receipt, []byte(raw)); e != nil {

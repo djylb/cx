@@ -51,6 +51,8 @@ func startCommand(cmd *exec.Cmd, _ string) (commandTree, error) {
 	if err := cmd.Start(); err != nil {
 		return commandTree{}, err
 	}
+	// Covers every thread already in the new group; later children inherit it.
+	_ = syscall.Setpriority(syscall.PRIO_PGRP, cmd.Process.Pid, jobNice)
 	return commandTree{}, nil
 }
 func (*commandTree) cleanup() error                { return nil }

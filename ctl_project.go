@@ -149,9 +149,9 @@ func resolveProjectSource(ctx context.Context, dir, name string) (string, projec
 		}
 		return name, def, source, e
 	}
-	var matched []string
+	var matched, single []string
 	var member string
-	var def projectDefinition
+	var def, singleDef projectDefinition
 	if identity, e := projectMemberPath(ctx, dir); e == nil {
 		directory, e := projectDirectory()
 		if e != nil {
@@ -177,12 +177,22 @@ func resolveProjectSource(ctx context.Context, dir, name string) (string, projec
 				member = identity
 				matched = append(matched, projectName(path))
 				def = candidate
+				if len(candidate.Repositories) == 1 {
+					single, singleDef = append(single, projectName(path)), candidate
+				}
 				break
 			}
 		}
 	}
+	if len(matched) > 1 && len(single) == 1 {
+		// A project made of this repository alone is its default; multi-repository
+		// projects that also contain it are chosen with --project.
+		return single[0], singleDef, "single-repository project for " + member, nil
+	}
 	if len(matched) > 1 {
-		return "", def, "", fmt.Errorf("repository belongs to multiple projects; use --project or set CX_PROJECT (%s). Use cx project prune to find stale definitions", strings.Join(matched, ", "))
+		return "", def, "", fmt.Errorf("repository belongs to multiple projects (%s); use --project or set CX_PROJECT. "+
+			"To make one the default here, give this repository a single-repository project (cx project init NAME --repo DIR). "+
+			"cx project prune lists definitions whose members no longer exist", strings.Join(matched, ", "))
 	}
 	if len(matched) == 1 {
 		return matched[0], def, "project definition containing " + member, nil

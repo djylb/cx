@@ -387,7 +387,7 @@ exec sh -c "$1"
 	}
 	check()
 	_, diag := cliStreams(t, 2, nil, f.cx, "run", "local", app, "ambiguous", "--cmd", "--", "true")
-	if !strings.Contains(diag, "repository belongs to multiple projects; use --project") ||
+	if !strings.Contains(diag, "repository belongs to multiple projects") || !strings.Contains(diag, "use --project") ||
 		!strings.Contains(diag, "(p, q)") || !strings.Contains(diag, "cx project prune") {
 		t.Fatal(diag)
 	}
@@ -413,5 +413,16 @@ func TestSubmissionReportsProjectSource(t *testing.T) {
 	}
 	if err := json.Unmarshal(out, &report); err != nil || report.Project != "assigned" || report.Source != "project definition containing "+canonicalPath(src) {
 		t.Fatalf("submit output: %s (%v)", out, err)
+	}
+	// A multi-repository project that also contains src does not displace its single-repository project.
+	other := filepath.Join(t.TempDir(), "other")
+	snapWriteTest(t, filepath.Join(other, "fixture"), "other")
+	cliOutput(t, 0, nil, "git", "-C", other, "init", "-q")
+	cliOutput(t, 0, nil, "git", "-C", other, "add", "--all")
+	cliOutput(t, 0, nil, "git", "-C", other, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "base")
+	cliOutput(t, 0, nil, f.cx, "project", "init", "combined", "--repo", src, "--repo", other)
+	out, diag = cliStreams(t, 0, nil, f.cx, "run", "local", src, "solo", "--sync", "--cmd", "--", "true")
+	if string(out) != "assigned/solo\n" || !strings.Contains(diag, "single-repository project for ") {
+		t.Fatalf("run with a single-repository project: %s (%s)", out, diag)
 	}
 }

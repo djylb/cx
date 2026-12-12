@@ -377,6 +377,11 @@ func controller(ctx context.Context, a []string) error {
 	if len(a) > 1 && isHelp(a[1]) {
 		return ctlUsage(op, flag.ErrHelp)
 	}
+	if op == "wait" {
+		var cancel context.CancelFunc
+		ctx, cancel = untilCallerExits(ctx)
+		defer cancel()
+	}
 	if op == "chat" {
 		if len(a) < 2 {
 			return ctlUsage(op, errors.New("chat requires an action"))

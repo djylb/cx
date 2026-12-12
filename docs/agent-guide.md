@@ -101,7 +101,7 @@ cx run local ./app check prompt.txt --project demo
 
 Each `--repo` is recorded as given. A linked Git worktree stays a member with its own branch and files, and `--include` can name it by directory name or path. When you select a project and submit from another worktree of a repository configured once in that project, the snapshot uses the submitting worktree for that member. A `--project` name without a definition is only a job namespace. Submission notes that it snapshots a single repository.
 
-In `cx run HOST DIR TAG PROMPTFILE --project NAME`, `DIR` is an existing directory. Pass a project name with `--project NAME`. If a checkout belongs to several definitions, cx lists the matching project names.
+In `cx run HOST DIR TAG PROMPTFILE --project NAME`, `DIR` is an existing directory. Pass a project name with `--project NAME`. If a checkout belongs to several definitions, a project made of that repository alone is the default; otherwise cx lists the matching project names and asks for `--project`.
 
 A directory-based project snapshot requires every configured member path. Run `cx project prune` to list missing members and projects whose members are all missing. Run `cx project prune --apply` to remove those members from their definitions. When every member is missing, cx moves the original TOML file to a timestamped directory under `projects/.pruned/`. Restore it by moving the file back to `projects/`. Prune reports projects left with only read-only context members.
 
@@ -183,7 +183,7 @@ Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not
   ```
 
   Prefer `--job` over the positional `cx wait JOB` form.
-- **Several waiters.** All waits in one session share the cursor `default`. Give each waiter (for example each subagent) its own `--cursor NAME`. "another process is waiting on cursor" means another wait on that cursor is still alive; the lock is released as soon as its holder exits.
+- **Several waiters.** All waits in one session share the cursor `default`. Give each waiter (for example each subagent) its own `--cursor NAME`. "another process is waiting on cursor" means another wait on that cursor is still alive; the lock is released as soon as its holder exits. A wait also exits on its own a few seconds after the process that started it exits, so an ended session or killed background task does not keep a cursor busy.
 - **Command jobs that print nothing.** A command job with no standard output for 15 minutes (`--quiet-timeout`, default 15m) is marked `stalled`. Stream output instead of redirecting it all to a file (in PowerShell, `2>&1 | % { "$_" }`), or raise `--quiet-timeout`.
 - **Missing time limits.** Give every command a time limit: an inner `timeout` in the job's command, `--timeout` on `cx run`/`cx exec`, and `--timeout` on `cx wait`. Treat a timeout as a failure to investigate.
 - **Finding jobs.** Filter with options instead of filtering the whole table. `--host`, `--project` and `--job` repeat, and one command covers several hosts:

@@ -108,6 +108,10 @@ func mergeSubmissionRows(ctx context.Context, host, filter string, o ctlOptions,
 			}
 			if nodeFailed {
 				row["node_unavailable"] = true
+				if s.State == "submitting" && s.Phase == "registering" {
+					// The node may have registered and started it; only its reply is missing.
+					row["phase"] = "registering (unconfirmed: node listing timed out; the job may already be running)"
+				}
 			}
 			rows = append(rows, row)
 		}
