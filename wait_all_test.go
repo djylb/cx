@@ -81,3 +81,20 @@ func TestWaitAllSettlesIdleAgentTurns(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitAllPendingSayKeepsAgentActive(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	r := waitFixture(t, root, "p/agent", status{Project: "p", Job: "agent", RunID: "agent", Engine: "opencode", Session: "fixture",
+		State: "waiting", Finished: 1, Turn: "t1", LastCompleted: "t1", TurnStatus: "completed", CompletedStatus: "completed"})
+	msg, err := newRecord("msg", inboxMessage{Text: "next"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.ID = "say-1"
+	if _, err = appendJobMailbox(t.Context(), r.dir, "inbox", nil, msg, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The sealed first turn must not settle a job whose next turn is queued.
+	cliOutput(t, 124, nil, f.cx, "wait", "--timeout", "2s", "--job", "local:p/agent")
+}

@@ -133,7 +133,12 @@ func scanWaitAll(ctx context.Context, root string, req waitPollRequest, cursor m
 			return true, false, err
 		}
 		if !s.final {
-			if row := idleAgentWaitReport(s); row != nil {
+			// A message accepted by say but not yet claimed starts the next turn.
+			pending, pendingErr := pendingInboxMessages(dir)
+			if pendingErr != nil {
+				return true, false, pendingErr
+			}
+			if row := idleAgentWaitReport(s); row != nil && len(pending) == 0 {
 				rows = append(rows, row)
 				positions[id] = cursor[id]
 				return true, false, nil
