@@ -172,7 +172,7 @@ The runner freezes the delivery and runs acceptance in a private copy. The resul
 
 ## Observe and follow up
 
-Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not ssh to a cx host to start work with `nohup`, `setsid` or `&`: cx cannot see, limit, or clean up those processes. Do not poll `cx result` in a shell loop either. To wait for several jobs, run one `cx wait --job HOST:P/A --job HOST:P/B --timeout 55m`. `cx ls` marks a running job that has produced no output for 15 minutes or more with `(no output for D)`. A host that does not answer within 45 seconds is shown from its cached snapshot.
+Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not ssh to a cx host to start work with `nohup`, `setsid` or `&`: cx cannot see, limit, or clean up those processes. Do not poll `cx result` in a shell loop either. To wait for several jobs, run one `cx wait --any --job HOST:P/A --job HOST:P/B --timeout 55m` and handle each event as it arrives. `cx ls` marks a running job that has produced no output for 15 minutes or more with `(no output for D)`. A host that does not answer within 45 seconds is shown from its cached snapshot.
 
 ### Common mistakes
 
