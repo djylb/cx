@@ -63,7 +63,7 @@ var ctlCommands = map[string]ctlCommand{
 	"project-prune": {"[--apply]", "List stale members and archive projects whose members are all missing with --apply.", ""},
 
 	"project-show": {"NAME", "Print project configuration.", ""},
-	"refresh":      {"JOB [DIR]", "Refresh a snapshot job before its next turn.", "module-override"},
+	"refresh":      {"JOB [DIR]", "Refresh a snapshot job before its next turn.", "module-override timeout"},
 	"rebase":       {"JOB TEXT", "Submit a follow-up on a fresh baseline or carry changes to another host.", "turn host profile module-override " + submissionSessionFlags},
 	"reply":        {"JOB [--request ID] (--result JSON|@FILE | --error JSON|@FILE)", "Reply to a pending engine request.", ""},
 	"requests":     {"JOB", "List pending engine requests.", ""},
@@ -416,6 +416,9 @@ func ctlFlagHelp(op, key string) string {
 	case "timeout":
 		if op == "exec" || op == "run" {
 			return "command runtime `DURATION` (defaults to no deadline)"
+		}
+		if op == "refresh" {
+			return fmt.Sprintf("wait up to `DURATION` for an idle job to install the refresh; 0 returns once it is queued (default %s)", refreshOutcomeWait)
 		}
 		if op == "result" {
 			return fmt.Sprintf("limit result collection and optional waiting to `DURATION` (defaults to CXRUN_MONITOR_TIMEOUT or %s)", defaultMonitorTimeout)

@@ -151,6 +151,8 @@ type inboxAck struct {
 	ID     string `json:"id"`
 	Result string `json:"result"`
 	Seq    uint64 `json:"seq"`
+	// Detail explains a failed outcome, such as a baseline refresh that could not install.
+	Detail string `json:"detail,omitempty"`
 }
 
 // A claim is written before a side effect so recovery can distinguish a
@@ -518,11 +520,11 @@ func (r *runner) claimInbox(record stateRecord, action string) error {
 	return nil
 }
 
-func (r *runner) ackInbox(record stateRecord, result string) error {
+func (r *runner) ackInbox(record stateRecord, result string, detail ...string) error {
 	if err := r.syncInboxThrough(record.position); err != nil {
 		return err
 	}
-	ack := inboxAck{Seq: record.Seq, ID: record.ID, Result: result}
+	ack := inboxAck{Seq: record.Seq, ID: record.ID, Result: result, Detail: strings.Join(detail, "")}
 	if err := r.stateLog.Append("inbox_ack", ack); err != nil {
 		return err
 	}

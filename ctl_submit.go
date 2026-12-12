@@ -545,6 +545,11 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		queued.claimScan = &batch.project.claims
 	}
 	if e = queueJob(ctx, hs, queued, o.sync || o.inplace || op == "agent", o.force, &unchecked); e != nil {
+		var later backgroundSubmission
+		if !errors.As(e, &later) && (errors.Is(e, context.DeadlineExceeded) || errors.Is(e, ctlExit(9))) {
+			// The detached worker never started, so the node has nothing to register.
+			return fmt.Errorf("%w; nothing was queued, so it is safe to submit %s:%s again (add --force if cx reports a previous submission)", e, host, id)
+		}
 		return e
 	}
 	if op == "agent" {

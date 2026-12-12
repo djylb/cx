@@ -207,7 +207,7 @@ func checkNodeJobOperation(ctx context.Context, op string) error {
 		}
 		return ensureNodeStateFormat(ctx, root)
 	case "start-installed-task", "continue-job", "find-reuse", "clean-job",
-		"claim-info", "integrate-job", "refresh-job", "reads-history", "result-acceptance", "result-download", "result-report-kind", "worktree-patch",
+		"claim-info", "integrate-job", "refresh-job", "refresh-outcome", "reads-history", "result-acceptance", "result-download", "result-report-kind", "worktree-patch",
 		"observe-result", "restart-job", "control-action", "outbox-all", "forward-message",
 		"adopt-job", "follow", "observe-one", "wait-ack", "show", "overview", "rows", "wait-poll":
 		root, err := stateRoot()

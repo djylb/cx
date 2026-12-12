@@ -544,6 +544,11 @@ func observeSubmission(ctx context.Context, host, id, op string, limit time.Dura
 // submissionContinues reports a controller-side failure after the detached submission worker started. The
 // worker finishes the submission on its own, so the caller must check the job instead of submitting it again.
 func submissionContinues(host, id string, err error) error {
-	return fmt.Errorf("%w; the submission continues in the background and the job may already be queued. "+
-		"Check it with cx ls %s:%s or wait with cx wait --job %s:%s; do not resubmit", err, host, id, host, id)
+	return backgroundSubmission{fmt.Errorf("%w; the submission continues in the background and the job may already be queued. "+
+		"Check it with cx ls %s:%s or wait with cx wait --job %s:%s; do not resubmit", err, host, id, host, id)}
 }
+
+// backgroundSubmission marks an error raised after the detached submission worker took over.
+type backgroundSubmission struct{ error }
+
+func (b backgroundSubmission) Unwrap() error { return b.error }

@@ -123,11 +123,11 @@ func (r *runner) refreshBeforeTurn() (bool, error) {
 				}
 			}
 		}
-		outcome := "delivered"
+		outcome, detail := "delivered", ""
 		if err != nil {
-			outcome = "failed"
+			outcome, detail = "failed", question
 		}
-		if ackErr := r.ackInbox(record, outcome); ackErr != nil {
+		if ackErr := r.ackInbox(record, outcome, detail); ackErr != nil {
 			return false, ackErr
 		}
 		if err == nil {
@@ -549,4 +549,41 @@ func commitRefresh(ctx context.Context, work string, next jobBaseline, plans []a
 		}
 	}
 	return err
+}
+
+// refreshOutcome is the node's answer to whether a queued baseline refresh was installed.
+type refreshOutcome struct {
+	Result string `json:"result"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// nodeRefreshOutcome reports the acknowledgement of refresh request REFID, or "pending".
+func nodeRefreshOutcome(id, run, ref string) error {
+	root, err := stateRoot()
+	if err != nil {
+		return err
+	}
+	dir, err := jobDir(root, id)
+	if err != nil {
+		return err
+	}
+	_, s, _, err := captureJobIdentity(dir)
+	if err != nil {
+		return err
+	}
+	if s.RunID != run {
+		return errJobReplaced
+	}
+	in, err := readInboxState(dir)
+	if err != nil {
+		return err
+	}
+	out := refreshOutcome{Result: "pending"}
+	for _, ack := range in.acks {
+		if ack.ID == ref {
+			out = refreshOutcome{Result: ack.Result, Detail: ack.Detail}
+			break
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(out)
 }

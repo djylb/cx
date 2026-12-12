@@ -171,10 +171,52 @@ func ctlRefresh(ctx context.Context, hs endpoints, h endpoint, host, id string, 
 		req.Refresh.Failure = err.Error()
 	}
 	err = errors.Join(err, writeJSON(slot, req))
-	if err == nil {
-		fmt.Printf("refresh queued for %s (%s)\n", id, string(sid)[:12])
+	if err != nil {
+		return err
 	}
-	return err
+	fmt.Printf("refresh queued for %s (%s)\n", id, string(sid)[:12])
+	wait := refreshOutcomeWait
+	if o.timeout != "" {
+		if wait, err = time.ParseDuration(o.timeout); err != nil || wait < 0 {
+			return fmt.Errorf("invalid --timeout %q", o.timeout)
+		}
+	}
+	if wait == 0 {
+		return nil
+	}
+	return awaitRefreshOutcome(ctx, h, host, id, s.RunID, req.Refresh.ID, wait)
+}
+
+// refreshOutcomeWait bounds how long cx refresh waits for an idle job to install the baseline.
+const refreshOutcomeWait = 60 * time.Second
+
+// awaitRefreshOutcome reports the node's install result. An idle job installs at once;
+// a busy one installs before its next turn, and a failure then arrives as a question event.
+func awaitRefreshOutcome(ctx context.Context, h endpoint, host, id, run, ref string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		response, err := h.call(ctx, 15*time.Second, "refresh-outcome", id, run, ref)
+		var out refreshOutcome
+		if err == nil && response.code == 0 && json.Unmarshal(response.data, &out) == nil {
+			switch out.Result {
+			case "delivered":
+				fmt.Printf("refresh installed for %s\n", id)
+				return nil
+			case "failed":
+				return fmt.Errorf("refresh failed on %s:%s: %s", host, id, strings.TrimSpace(out.Detail))
+			case "withdrawn":
+				return fmt.Errorf("refresh for %s:%s was superseded by a newer cx refresh", host, id)
+			}
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			diagnosticf("cx refresh: not installed yet; the job installs it before its next turn. A failure is reported as a question event by cx wait --job %s:%s\n", host, id)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 func readJobBaseline(work string) (jobBaseline, error) {

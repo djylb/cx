@@ -897,7 +897,7 @@ func cursorFile(parts ...string) (string, error) {
 	return p, os.MkdirAll(filepath.Dir(p), 0700)
 }
 
-var keyEvent = regexp.MustCompile("^(item/(started|completed) commandExecution|command/(start|exit|stop)|turn/(plan/updated|steer|start|completed|interrupt)|compact/completed|item/completed plan|error|stall|agent/(ask|send)|server/request|failed|restart|(opencode|claude|agy)/tool)$")
+var keyEvent = regexp.MustCompile("^(item/(started|completed) commandExecution|command/(start|exit|stop)|turn/(plan/updated|steer|start|completed|interrupt)|compact/completed|item/completed plan|error|stall|agent/(ask|send)|server/request|failed|restart|refresh/baseline|(opencode|claude|agy)/tool)$")
 
 func splitJobAddress(ctx context.Context, address string) (name, id string, e error) {
 	name, id, qualified := strings.Cut(address, ":")

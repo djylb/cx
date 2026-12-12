@@ -118,7 +118,7 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	checkFileCount("show", 0, "engine_events")
 	snapWriteTest(t, filepath.Join(source, "upstream"), "new baseline\n")
 	snapWriteTest(t, filepath.Join(library, "upstream"), "new library baseline\n")
-	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id)
+	cliOutput(t, 0, nil, f.cx, "refresh", "--timeout", "0", "local:"+id)
 	if base, readErr := readJobBaseline(work); readErr != nil || base.Snapshot != "" {
 		t.Fatalf("baseline changed during active turn: %+v, %v", base, readErr)
 	}
@@ -208,7 +208,7 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	if err = os.MkdirAll(provenanceFile, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id)
+	cliOutput(t, 0, nil, f.cx, "refresh", "--timeout", "0", "local:"+id)
 	if question, refreshErr := r.refreshBeforeTurn(); !question || refreshErr != nil {
 		t.Fatalf("conflicting refresh: question=%v, error=%v", question, refreshErr)
 	}
@@ -248,7 +248,7 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id, source)
+	cliOutput(t, 0, nil, f.cx, "refresh", "--timeout", "0", "local:"+id, source)
 	if question, refreshErr := r.refreshBeforeTurn(); !question || refreshErr != nil {
 		t.Fatalf("unresolved refresh: question=%v, error=%v", question, refreshErr)
 	}
@@ -256,6 +256,9 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	note := "Active snapshot: " + string(conflicted.Snapshot) + ". Refresh to " + string(wanted) + " failed."
 	if err != nil || !strings.Contains(string(report), note) || !strings.Contains(string(report), "validate captured index during preflight") {
 		t.Fatalf("failed refresh report = %q, %v", report, err)
+	}
+	if ack := r.inbox.acks[r.inbox.lastRefresh.Seq]; ack.Result != "failed" || !strings.Contains(ack.Detail, note) {
+		t.Fatalf("failed refresh ack = %+v; the controller reads its detail", ack)
 	}
 	after, err := readJobBaseline(work)
 	if err != nil || after.Snapshot != conflicted.Snapshot || after.FromTurn != conflicted.FromTurn {
@@ -301,7 +304,7 @@ func TestRefreshQueuesAndRebasesCheckout(t *testing.T) {
 	}
 	snapWriteTest(t, filepath.Join(prep.Source, "conflict"), "upstream version\n")
 	cliOutput(t, 0, nil, "git", "-C", prep.Source, "add", "conflict")
-	cliOutput(t, 0, nil, f.cx, "refresh", "local:"+id, source)
+	cliOutput(t, 0, nil, f.cx, "refresh", "--timeout", "0", "local:"+id, source)
 	if question, retryErr := r.refreshBeforeTurn(); question || retryErr != nil {
 		t.Fatalf("retry after resolving conflict: question=%v, error=%v", question, retryErr)
 	}

@@ -357,6 +357,11 @@ func nodeCLI(ctx context.Context, args []string) error {
 			return nodeIntegrate(ctx, args[1:])
 		case "refresh-job":
 			return nodeRefresh(ctx, args[1:])
+		case "refresh-outcome":
+			if len(args) == 4 {
+				return nodeRefreshOutcome(args[1], args[2], args[3])
+			}
+			return errors.New("invalid refresh outcome request")
 		case "rebase-worker":
 			return rebaseWorker(ctx, args[1:])
 		case "close-worker":
