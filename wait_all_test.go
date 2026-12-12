@@ -38,9 +38,9 @@ func TestWaitAllTerminalBatch(t *testing.T) {
 	if out := cliOutput(t, 0, nil, f.cx, "wait", "--all", "--project", "empty", "--timeout", "10s"); strings.TrimSpace(string(out)) != "[]" {
 		t.Fatalf("empty batch: %s", out)
 	}
-	_, diag := cliStreams(t, 2, nil, f.cx, append([]string{"wait"}, filters...)...)
-	if !strings.Contains(diag, "cx wait --any --cursor X --job") {
-		t.Fatalf("missing usage example: %s", diag)
+	// --job without --any or --all implies --all, with or without a cursor.
+	if out := cliOutput(t, 1, nil, f.cx, append([]string{"wait", "--timeout", "10s"}, filters...)...); !strings.Contains(string(out), `"job":"pending"`) {
+		t.Fatalf("implied --all with a cursor: %s", out)
 	}
 	cliOutput(t, 2, nil, f.cx, "wait", "--any", "--all")
 }

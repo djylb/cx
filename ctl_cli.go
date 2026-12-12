@@ -437,7 +437,7 @@ func controller(ctx context.Context, a []string) error {
 	if op == "wait" && o.any && o.waitAll {
 		return ctlUsage(op, errors.New("--any and --all are mutually exclusive"))
 	}
-	if op == "wait" && !o.any && !o.waitAll && len(o.jobsByHost) > 0 && len(o.pos) == 0 && o.cursor == "" &&
+	if op == "wait" && !o.any && !o.waitAll && len(o.jobsByHost) > 0 && len(o.pos) == 0 &&
 		len(o.hosts) == 0 && len(o.projects) == 0 && len(o.channels) == 0 && !o.allSessions && !o.explicitSession && !o.fromStart {
 		o.waitAll = true // --job alone asks for those jobs to settle.
 	}
