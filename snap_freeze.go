@@ -428,6 +428,15 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, member s
 	if e != nil {
 		return r, e
 	}
+	if historyWindow(history) {
+		if !member.isGit {
+			history = "" // a plain directory has no history to window
+		} else if head != "" {
+			if history, e = resolveHistoryWindow(g, history, head); e != nil {
+				return r, e
+			}
+		}
+	}
 	if history != "" && (history != "HEAD" || member.isGit) {
 		if head == "" {
 			return r, errors.New("history requires committed HEAD")
@@ -596,7 +605,7 @@ func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Ma
 				return nil, freezeErr
 			}
 			h := opts.History
-			if h != "" && h != "HEAD" && !snapWithin(p, src) {
+			if h != "" && h != "HEAD" && !historyWindow(h) && !snapWithin(p, src) {
 				h = "HEAD..HEAD"
 			}
 			if member.readonly {

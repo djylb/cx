@@ -16,7 +16,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	allowed := map[string]map[string]int{
 		// These records are private cache maintenance metadata outside all job directories.
 		"build_cache.go": {"prepareCaches": 2, "newGoBuildPartition": 1, "prepareCacheEntry": 1, "scanCaches": 1, "startScopedCommand": 1},
-		"main.go":        {"atomicWrite": 1, "atomicWriteSync": 1, "writeJSON": 1, "detachCleanJob": 1, "runNodeWithRegistration": 1},
+		"main.go":        {"atomicWrite": 1, "atomicWriteHint": 1, "atomicWriteSync": 1, "writeJSON": 1, "detachCleanJob": 1, "runNodeWithRegistration": 1},
 		// A launch-scoped command rejection marker, created once per launch ID.
 		"ctl_runner_mux.go": {"runMuxWorker": 1},
 		"ctl_apply.go":      {"installPlans": 2, "applyTurn": 1, "writeApplyLog": 1},
@@ -82,7 +82,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	// Check the transitive call graph from the lifecycle entry points. The
 	// explicit stops are OS/transport/cache functions or shared-open itself.
 	boundary := map[string]bool{"openJobFile": true, "planRefresh": true, "installPlans": true, // refresh edits only the private checkout
-		"atomicWrite": true, "writeJSON": true,
+		"atomicWrite": true, "atomicWriteHint": true, "writeJSON": true,
 		"platformFacts": true, "osVersion": true, "fingerprint": true, "fileHash": true,
 		"procStat": true, "scanProcesses": true, "signalMember": true,
 		"preinstallDoctor": true, "installNode": true, "receiveTask": true, "cacheNode": true,
@@ -151,7 +151,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 				switch f := call.Fun.(type) {
 				case *ast.Ident:
 					scanned.calls = append(scanned.calls, f.Name)
-					replace = f.Name == "atomicWrite" || f.Name == "atomicWriteSync" ||
+					replace = f.Name == "atomicWrite" || f.Name == "atomicWriteHint" || f.Name == "atomicWriteSync" ||
 						f.Name == "writeJSON" || f.Name == "replaceFile"
 				case *ast.SelectorExpr:
 					pkg, _ := f.X.(*ast.Ident)

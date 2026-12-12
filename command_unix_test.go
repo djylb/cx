@@ -8,8 +8,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func waitFixtureProcess(ctx context.Context, p process) error {
@@ -111,5 +113,32 @@ func TestReusedPIDSkipsSignal(t *testing.T) {
 	}
 	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A stalled command must not leave descendants that moved to another process group.
+func TestStalledCommandReapsOtherGroups(t *testing.T) {
+	h := commands(t)
+	advance := h.clockJob("grouped")
+	h.start("grouped", []string{"--quiet-timeout", "250ms"}, "silent-group-child")
+	childFile := filepath.Join(h.work, "sleep.json")
+	if err := awaitFixtureFile(h.ctx, childFile); err != nil {
+		t.Fatal("child did not start", err)
+	}
+	var child process
+	if err := readJSON(childFile, &child); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if sameProcess(child.Start, processStart(child.PID)) {
+			_ = syscall.Kill(child.PID, syscall.SIGKILL)
+		}
+	})
+	advance(commandPollInterval, 250*time.Millisecond)
+	if out := h.cli(3, "wait", "--job", "p/grouped"); !strings.Contains(out, "status=stalled") {
+		t.Fatal(out)
+	}
+	if sameProcess(child.Start, processStart(child.PID)) {
+		t.Fatal("child in another process group survived the stall")
 	}
 }

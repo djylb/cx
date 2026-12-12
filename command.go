@@ -231,6 +231,14 @@ func (r *runner) serveCommand() (err error) {
 		}
 		return r.note("command/exit", fmt.Sprintf("exit_code=%d", *r.s.ExitCode))
 	}
+	// A stopped command can leave descendants in other process groups (tools such as
+	// x/tools start "go list" with Setpgid). They still carry the run marker: reap them
+	// all, so a stalled or timed-out job leaves nothing running.
+	if runtime.GOOS != "windows" {
+		if reclaimErr := r.reclaim(); reclaimErr != nil {
+			return reclaimErr
+		}
+	}
 	switch {
 	case errors.Is(stopErr, context.DeadlineExceeded):
 		r.s.State, r.s.CompletedStatus = "timeout", "timeout"
@@ -238,11 +246,6 @@ func (r *runner) serveCommand() (err error) {
 		r.s.State, r.s.CompletedStatus = "stalled", "stalled"
 	case errors.Is(stopErr, errQueuedClose), errors.Is(stopErr, context.Canceled):
 		if errors.Is(stopErr, errQueuedClose) {
-			if runtime.GOOS != "windows" {
-				if reclaimErr := r.reclaim(); reclaimErr != nil {
-					return reclaimErr
-				}
-			}
 			r.closeCompleted = true
 		}
 		r.s.State, r.s.CompletedStatus = "failed", "interrupted"

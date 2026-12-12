@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -238,7 +239,7 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 				*unchecked = s.ClaimsUnchecked
 			}
 			reportUncheckedClaims(s.ClaimsUnchecked)
-			return snapImmutable(input, data)
+			return submissionInput(input, data, req.Host+":"+req.ID)
 		}
 		failed = s.State == "submit_failed"
 	}
@@ -294,7 +295,7 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 	if failed {
 		e = atomicWrite(input, data)
 	} else {
-		e = snapImmutable(input, data)
+		e = submissionInput(input, data, req.Host+":"+req.ID)
 	}
 	if e != nil {
 		return e
@@ -552,3 +553,13 @@ func submissionContinues(host, id string, err error) error {
 type backgroundSubmission struct{ error }
 
 func (b backgroundSubmission) Unwrap() error { return b.error }
+
+// submissionInput records a job's submitted input. The record is immutable: a job
+// name that was already submitted with other input cannot be reused in place.
+func submissionInput(input string, data []byte, job string) error {
+	if old, err := readSharedFile(input); err == nil && !bytes.Equal(old, data) {
+		return fmt.Errorf("%s was already submitted with different input. Continue it with cx resume or cx say, "+
+			"run cx clean %s first to reuse the name, or submit under a new tag", job, job)
+	}
+	return snapImmutable(input, data)
+}

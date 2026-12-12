@@ -142,6 +142,7 @@ func ctlClose(ctx context.Context, h endpoint, host, job string, args []string) 
 	reason := f.String("reason", "", "")
 	asJSON := f.Bool("json", false, "")
 	timeout := f.Duration("timeout", 0, "")
+	force := f.Bool("force", false, "")
 	var turn *string
 	f.Func("turn-id", "", func(v string) error { turn = &v; return nil })
 	if err := f.Parse(args); err != nil {
@@ -198,6 +199,13 @@ func ctlClose(ctx context.Context, h endpoint, host, job string, args []string) 
 	}
 	if registration.RunID == "" {
 		return errors.Join(lookupErr, errors.New("cannot queue close without a known job run ID. Pass --run-id ID if you know the target registration"))
+	}
+	if lookupErr != nil && prior.ID == "" && *run == "" && !*force {
+		// The controller's view may be stale: a job shown as registering or queued can
+		// already be running, and a queued close ends it as soon as the node answers.
+		diagnosticf("cx close: %s did not answer, so the current state of %s is unknown and it may be running. "+
+			"Check it with cx ls when the node answers, or pass --force to queue the close anyway\n", host, job)
+		return lookupErr
 	}
 	source := newCloseSource("cx close")
 	source.Reason = *reason

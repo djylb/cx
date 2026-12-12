@@ -52,10 +52,14 @@ exec sh -c "$1"
 	cliOutput(t, 0, nil, f.cx, list...)
 	snapWriteTest(t, offline, "")
 	for _, job := range []string{"offline", "cleaned", "other-close", "replaced"} {
-		_, diag := cliStreams(t, 9, nil, f.cx, "close", "remote:p/"+job, "--cmd-id", "request-"+job, "--reason", "fixture requested")
+		_, diag := cliStreams(t, 9, nil, f.cx, "close", "remote:p/"+job, "--cmd-id", "request-"+job, "--reason", "fixture requested", "--force")
 		if !strings.Contains(diag, "pending close since") {
 			t.Fatal(diag)
 		}
+	}
+	// Without --force, an unreachable node leaves the job's state unknown: refuse, queue nothing.
+	if _, diag := cliStreams(t, 9, nil, f.cx, "close", "remote:p/offline", "--cmd-id", "unforced"); !strings.Contains(diag, "may be running") || strings.Contains(diag, "close queued") {
+		t.Fatalf("close without --force: %s", diag)
 	}
 	hosts, err := loadEndpoints()
 	if err != nil {

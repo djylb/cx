@@ -49,18 +49,22 @@ func TestControllerCloseCompletesAfterObservationTimeout(t *testing.T) {
 	if err := awaitFixtureFile(ctx, ready); err != nil {
 		t.Fatal(err)
 	}
-	lockPath, err := cacheLockPath(root, cacheScanLock)
+	snapWriteTest(t, finish, "")
+	job := "local:p/late-close"
+	cliOutput(t, 0, nil, f.cx, "wait", job, "--timeout", "30s")
+	// Stand in for a runner that has published its result but not finished teardown.
+	ownerDir, err := jobDir(root, "p/late-close")
 	if err != nil {
 		t.Fatal(err)
 	}
-	scan, err := transferLock(ctx, lockPath)
+	scan, err := openJobFile(filepath.Join(ownerDir, "owner.lock"), jobFileLockExisting)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeBestEffort(scan)
-	snapWriteTest(t, finish, "")
-	job := "local:p/late-close"
-	cliOutput(t, 0, nil, f.cx, "wait", job, "--timeout", "30s")
+	if err = awaitFixtureCondition(ctx, func() (bool, error) { return tryAcquireJobOwner(ctx, ownerDir, scan) }); err != nil {
+		t.Fatal(err)
+	}
 	patch := cliOutput(t, 0, nil, f.cx, "patch", job, "--repo", "close-source", "--full")
 	if !bytes.Contains(patch, []byte("+changed\n")) {
 		t.Fatalf("sealed patch missing payload change: %s", patch)

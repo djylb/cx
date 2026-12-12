@@ -1401,7 +1401,10 @@ func (s *resultStream) Write(b []byte) (_ int, err error) {
 			return 0, errors.New("invalid result size")
 		}
 		s.total = total
-		if e = writeJSON(s.progress, total); e != nil {
+		// This runs on the transport's stdout copier, which WaitDelay bounds once
+		// the node exits; an fsync stall on a busy disk would truncate the
+		// download. The size hint is as durable as the unsynced .part it describes.
+		if e = atomicWriteHint(s.progress, []byte(strconv.FormatInt(total, 10)+"\n")); e != nil {
 			return 0, e
 		}
 		b = b[i+1:]

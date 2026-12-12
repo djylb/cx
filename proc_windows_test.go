@@ -67,19 +67,20 @@ func TestWindowsCloseContinuesAfterObserverExits(t *testing.T) {
 	const request = "close-after-result"
 	h.start("delayed", nil, "after-parent")
 	h.running("delayed")
-	cacheLock, err := cacheLockPath(h.root, cacheScanLock)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(h.work, "parent-gone"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	scan, err := transferLock(h.ctx, cacheLock)
+	h.cli(0, "wait", "--job", job)
+	// Stand in for a runner that has published its result but not finished teardown.
+	ownerDir := filepath.Join(h.root, "p", "delayed")
+	scan, err := openJobFile(filepath.Join(ownerDir, "owner.lock"), jobFileLockExisting)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeBestEffort(scan)
-	if err = os.WriteFile(filepath.Join(h.work, "parent-gone"), nil, 0600); err != nil {
+	if err = awaitFixtureCondition(h.ctx, func() (bool, error) { return tryAcquireJobOwner(h.ctx, ownerDir, scan) }); err != nil {
 		t.Fatal(err)
 	}
-	h.cli(0, "wait", "--job", job)
 	h.cli(124, "close", "--job", job, "--cmd-id", request, "--timeout", "100ms")
 	if err = scan.Close(); err != nil {
 		t.Fatal(err)

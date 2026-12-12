@@ -38,3 +38,15 @@ func TestCommandJobsRunAtLowerPriority(t *testing.T) {
 		t.Fatalf("job niceness = %q, want %d", got, jobNice)
 	}
 }
+
+func TestResubmitRanJobExplainsReuse(t *testing.T) {
+	f := newControllerFixture(t)
+	src := filepath.Join(t.TempDir(), "src")
+	snapWriteTest(t, filepath.Join(src, "a"), "a")
+	cliOutput(t, 0, nil, f.cx, "run", "local", src, "ran", "--project", "p", "--sync", "--cmd", "--", "true")
+	cliOutput(t, 0, nil, f.cx, "result", "local:p/ran", "--wait", "--timeout", "2m")
+	_, diag := cliStreams(t, 2, nil, f.cx, "run", "local", src, "ran", "--project", "p", "--cmd", "--", "false")
+	if !strings.Contains(diag, "already submitted with different input") || !strings.Contains(diag, "cx clean local:p/ran") {
+		t.Fatalf("resubmit diagnostic: %s", diag)
+	}
+}

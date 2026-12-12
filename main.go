@@ -167,6 +167,11 @@ func removeTreeBestEffort(path string) { _ = os.RemoveAll(path) }
 func atomicWrite(path string, b []byte) error {
 	return atomicWriteSync(path, b, (*os.File).Sync)
 }
+
+// atomicWriteHint replaces a private file whose loss only costs a refetch.
+func atomicWriteHint(path string, b []byte) error {
+	return atomicWriteSync(path, b, func(*os.File) error { return nil })
+}
 func atomicWriteSync(path string, b []byte, syncFile func(*os.File) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".write-*")
 	if err != nil {
@@ -923,7 +928,14 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	maintainCacheOnExit := false
 	defer func() {
 		if maintainCacheOnExit {
-			// Keep job ownership until cache maintenance has closed its handles.
+			// The terminal state is published and the job's own cache leases are released,
+			// so the post-run scan touches only the shared cache. Give up job ownership
+			// first: a host-wide scan can take tens of minutes on a busy node, and clean
+			// or resume must not wait for it.
+			if owner != nil {
+				closeBestEffort(owner)
+				owner = nil
+			}
 			limit := transferLimit
 			if workerWindow(ctx) != nil {
 				// Host cache contention must not keep a terminal pane alive.

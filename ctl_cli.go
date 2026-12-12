@@ -36,6 +36,7 @@ type ctlOptions struct {
 	child, through                                                                  string
 	engine, model, effort, sandbox, role, parent                                    string
 	batch, snapshot, history, previous, input, profile                              string
+	historySince, historyDepth                                                      string
 	quiet, timeout, idle, turnLimit, approval, stall, queue                         string
 	turn, sinceTurn, cursor, since, kind, mention, repo, script, shell, context, to string
 	waitMessage                                                                     string
@@ -77,7 +78,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"type": &o.kind, "mention": &o.mention, "repo": &o.repo,
 		"engine": &o.engine, "model": &o.model, "effort": &o.effort,
 		"sandbox": &o.sandbox, "role": &o.role, "parent": &o.parent,
-		"batch": &o.batch, "snapshot": &o.snapshot, "with-history": &o.history,
+		"batch": &o.batch, "snapshot": &o.snapshot, "with-history": &o.history, "with-history-since": &o.historySince, "with-history-depth": &o.historyDepth,
 		"profile": &o.profile, "dir": &o.dir, "continue": &o.previous, "input-json": &o.input,
 		"lookup":    &o.lookup,
 		"idle-exit": &o.idle, "turn-timeout": &o.turnLimit,
@@ -295,6 +296,18 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 	})
 	if op == "resume" && o.hard && o.effort != "" {
 		return o, errors.New("--effort and --hard are mutually exclusive")
+	}
+	if o.historySince != "" || o.historyDepth != "" {
+		if o.history != "" || o.historySince != "" && o.historyDepth != "" {
+			return o, errors.New("--with-history, --with-history-since and --with-history-depth are mutually exclusive")
+		}
+		o.history = historySincePrefix + o.historySince
+		if o.historyDepth != "" {
+			o.history = historyDepthPrefix + o.historyDepth
+		}
+		if err := validateHistoryWindow(o.history); err != nil {
+			return o, err
+		}
 	}
 	slices.Sort(o.keepPaths)
 	if o.sinceTurn != "" && o.incremental {

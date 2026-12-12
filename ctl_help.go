@@ -15,7 +15,7 @@ type ctlCommand struct {
 }
 
 const submissionSessionFlags = "session no-session"
-const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history committed input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept require " + submissionSessionFlags
+const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history with-history-since with-history-depth committed input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept require " + submissionSessionFlags
 const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json"
 const projectInitUsage = "NAME --repo DIR [DIR ...] [--context DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
 
@@ -30,7 +30,7 @@ var ctlCommands = map[string]ctlCommand{
 	"chat-read":    {"CHANNEL", "Read channel messages.", "since cursor timeout max-bytes latest"},
 	"chat-wait":    {"CHANNEL", "Wait for matching channel messages.", "since cursor timeout mention max-bytes"},
 	"clean":        {"JOB", "Remove a terminal job's private state.", ""},
-	"close":        {"JOB [--json] [--timeout DURATION] [--cmd-id ID] [--run-id ID] [--reason TEXT]", "Close a job and wait for node cleanup. Reuse the same command ID to observe the operation.", "json timeout"},
+	"close":        {"JOB [--json] [--timeout DURATION] [--cmd-id ID] [--run-id ID] [--reason TEXT] [--force]", "Close a job and wait for node cleanup. Reuse the same command ID to observe the operation.", "json timeout force"},
 	"compact":      {"JOB", "Request thread compaction. The receipt reports acceptance. Follow the result with cx tail JOB.", ""},
 	"deny":         {"JOB", "Deny a pending request.", ""},
 	"diff":         {"JOB", "Read recorded diff events.", ""},
@@ -77,7 +77,7 @@ var ctlCommands = map[string]ctlCommand{
 	"settings":     {"JOB --scope turn|thread [--model MODEL] [--effort EFFORT]", "Update agent turn or thread settings.", ""},
 	"setup":        {"HOST", "Install or update cx on an execution host.", ""},
 	"show":         {"JOB", "Show a job, turn or controller submission receipt.", "full json turn max-bytes submission"},
-	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history committed json"},
+	"snapshot":     {"DIR", "Freeze and publish a source snapshot.", "project with-history with-history-since with-history-depth committed json"},
 	"status":       {"JOB|HOST", "Print job status or list jobs on a configured host.", "json"},
 	"tail":         {"JOB", "Follow job progress, agent messages or raw output.", "raw messages cursor since from-start timeout"},
 	"test":         {"[TEST-ARGS ...]", "Run the executable configured by CX_TEST_COMMAND.", ""},
@@ -314,7 +314,9 @@ var ctlFlagDescriptions = map[string]string{
 	"through": "last turn `TURN` to include (defaults to all turns)",
 	"turn":    "select sealed turn `N` (defaults to latest)", "type": "message `TYPE` (defaults to discussion)",
 	"wait": "wait for completion", "brief": "show a compact progress table", "watch": "refresh the listing continuously", "web-search": "enable live web search",
-	"with-history": "include Git history as `HEAD|A..HEAD` (omitted by default, HEAD when given without a value)",
+	"with-history":       "include Git history as `HEAD|A..HEAD` (omitted by default, HEAD when given without a value)",
+	"with-history-since": "include each repository's history from the week containing `DATE` (YYYY-MM-DD, weeks start Monday UTC)",
+	"with-history-depth": "include each repository's last `N` first-parent commits, extended back to the start of that week (Monday UTC)",
 }
 
 func ctlFlagHelp(op, key string) string {
@@ -377,6 +379,10 @@ func ctlFlagHelp(op, key string) string {
 		}
 	case "all-sessions":
 		return "include jobs from every session"
+	case "force":
+		if op == "close" {
+			return "queue the close even when the node does not answer and the job may still be running"
+		}
 	case "job":
 		if op == "ls" {
 			return "select `HOST:PROJECT/JOB` (repeatable)"

@@ -79,6 +79,20 @@ func commandFixture(args []string) int {
 	case "sleep":
 		time.Sleep(fixtureLimit)
 		return 0
+	case "silent-group-child":
+		// Like GNU timeout: a child in its own process group, then no output.
+		child := exec.Command(os.Args[0], "fixture-command", "sleep")
+		if runtime.GOOS == "linux" {
+			child = exec.Command("/bin/sleep", "120")
+		}
+		ownGroup(child)
+		if err := child.Start(); err != nil {
+			return 2
+		}
+		if err := writeJSON("sleep.json", process{PID: child.Process.Pid, Start: processStart(child.Process.Pid)}); err != nil {
+			return 2
+		}
+		time.Sleep(fixtureLimit)
 	case "spawn-sleep":
 		child := exec.Command(os.Args[0], "fixture-command", "sleep")
 		if runtime.GOOS == "linux" {
@@ -284,7 +298,7 @@ func TestCommandQuietWatchdog(t *testing.T) {
 	}
 }
 
-func TestCleanWaitsForRunnerTeardown(t *testing.T) {
+func TestCleanDoesNotWaitForPostRunScan(t *testing.T) {
 	h := commands(t)
 	h.start("teardown", nil, "after-parent")
 	h.running("teardown")
@@ -302,20 +316,12 @@ func TestCleanWaitsForRunnerTeardown(t *testing.T) {
 	}
 	h.cli(0, "wait", "--job", "p/teardown")
 
-	// The job has published its result, but its post-run scan cannot start.
-	err = expireLockWait(t, func(ctx context.Context) error {
-		return cleanNodeJob(ctx, "p/teardown")
-	})
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "waiting for runner teardown") {
-		t.Fatalf("clean while runner is still active: %v", err)
-	}
-	if !h.status("teardown").final {
-		t.Fatal("clean changed the terminal job")
-	}
+	// The job has published its result and its post-run scan is waiting for the host
+	// scan lock. That wait no longer holds job ownership, so clean proceeds.
+	h.cli(0, "clean-job", "p/teardown")
 	if err := scan.Close(); err != nil {
 		t.Fatal(err)
 	}
-	h.cli(0, "clean-job", "p/teardown")
 }
 
 func TestCloseReapsGrandchildAfterTimeout(t *testing.T) {
