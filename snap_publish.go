@@ -123,9 +123,16 @@ func snapArchive(ctx context.Context, store, id, receipts, dst string, full bool
 		oids := groups[k]
 		var old []string
 		if !full {
-			if prior, readErr := readSharedFile(filepath.Join(receipts, k)); readErr == nil {
-				if prev, _, manifestErr := snapManifest(store, string(prior)); manifestErr == nil {
-					old = snapGroups(prev)[k]
+			// Exclude everything the destination already received, not just the last
+			// snapshot: a snapshot without history is a parentless commit, and alone it
+			// would resend the whole history that an earlier --with-history send delivered.
+			for _, prior := range publishedIDs(receipts, k) {
+				if prev, _, manifestErr := snapManifest(store, prior); manifestErr == nil {
+					for _, oid := range snapGroups(prev)[k] {
+						if !slices.Contains(old, oid) {
+							old = append(old, oid)
+						}
+					}
 				}
 			}
 		}
@@ -757,17 +764,32 @@ func snapshotReceipts(store string, hub endpoint) string {
 
 func publishedSnapshot(receipts, id string, m Manifest) bool {
 	for k := range snapGroups(m) {
-		prior, err := readSharedFile(filepath.Join(receipts, k))
-		if err != nil || string(prior) != id {
+		if !slices.Contains(publishedIDs(receipts, k), id) {
 			return false
 		}
 	}
 	return true
 }
 
+// publishedDepth is how many recent snapshots per repository a receipt keeps as
+// incremental bases. Each one adds its commits to the bundle's --not list; a send
+// whose bases the destination no longer has falls back to a full bundle.
+const publishedDepth = 16
+
+// publishedIDs lists the snapshots of repository k sent to this destination, newest first.
+func publishedIDs(receipts, k string) []string {
+	data, err := readSharedFile(filepath.Join(receipts, k))
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(data))
+}
+
 func recordPublishedGroups(receipts, id string, m Manifest) error {
 	for k := range snapGroups(m) {
-		if err := atomicWrite(filepath.Join(receipts, k), []byte(id)); err != nil {
+		ids := append([]string{id}, slices.DeleteFunc(publishedIDs(receipts, k), func(prior string) bool { return prior == id })...)
+		ids = ids[:min(len(ids), publishedDepth)]
+		if err := atomicWrite(filepath.Join(receipts, k), []byte(strings.Join(ids, "\n")+"\n")); err != nil {
 			return err
 		}
 	}

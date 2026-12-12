@@ -91,3 +91,65 @@ func TestSnapIncrementalPrerequisite(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// A snapshot without history between two history snapshots must not make the
+// next history send repeat the history the destination already holds.
+func TestSnapIncrementalAcrossHistoryModes(t *testing.T) {
+	ctx := snapTestCtx(t)
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	data := make([]byte, 128<<10)
+	_, _ = rand.New(rand.NewSource(2)).Read(data)
+	if e := os.MkdirAll(src, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(src, "big"), data, 0600); e != nil {
+		t.Fatal(e)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cliOutput(t, 0, nil, "git", append([]string{"-C", src, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid"}, args...)...)
+	}
+	git("init", "-q")
+	git("add", "--all")
+	git("commit", "-qm", "big")
+	if e := os.Remove(filepath.Join(src, "big")); e != nil {
+		t.Fatal(e)
+	}
+	snapWriteTest(t, filepath.Join(src, "note"), "one")
+	git("add", "--all")
+	git("commit", "-qm", "drop big")
+	store, _ := snapStore()
+	receipts := filepath.Join(root, "receipts")
+	if e := os.MkdirAll(receipts, 0700); e != nil {
+		t.Fatal(e)
+	}
+	send := func(history string, full bool) int64 {
+		t.Helper()
+		id, m, e := Freeze(ctx, src, FreezeOptions{History: history})
+		if e != nil {
+			t.Fatal(e)
+		}
+		p := filepath.Join(root, string(id)[:12]+".tar")
+		if e = snapArchive(ctx, store, string(id), receipts, p, full); e != nil {
+			t.Fatal(e)
+		}
+		if e = recordPublishedGroups(receipts, string(id), m); e != nil {
+			t.Fatal(e)
+		}
+		st, e := os.Stat(p)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return st.Size()
+	}
+	if size := send("HEAD", true); size < int64(len(data)/2) {
+		t.Fatalf("first history send is %d bytes; it should carry the big blob", size)
+	}
+	snapWriteTest(t, filepath.Join(src, "note"), "two")
+	send("", false)
+	snapWriteTest(t, filepath.Join(src, "note"), "three")
+	if size := send("HEAD", false); size > int64(len(data)/4) {
+		t.Fatalf("history resent after a snapshot without history: %d bytes", size)
+	}
+}
