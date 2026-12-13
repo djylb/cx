@@ -119,6 +119,7 @@ func workDir(dir string, s status) (string, error) {
 	return dir, nil
 }
 func nodeRows(ctx context.Context, root, p, session, chatProject string, overview bool, jobs ...string) error {
+	ctx = withConfigMemo(ctx)
 	current := executableIdentity() // the cx installed on this node now
 	now := statusTime(ctx)
 	rows := make([]fields, 0) // Encode an empty list as [].
@@ -134,7 +135,7 @@ func nodeRows(ctx context.Context, root, p, session, chatProject string, overvie
 		if e = decodeRows(b, &r); e != nil {
 			return false, e
 		}
-		c, e := readAgentStatusConfig(dir, s)
+		c, e := readAgentStatusConfig(ctx, dir, s)
 		if e != nil {
 			return false, e
 		}

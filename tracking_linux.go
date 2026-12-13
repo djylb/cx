@@ -92,3 +92,6 @@ func signalMember(p process, force bool, run string) error {
 	}
 	return unix.Kill(p.PID, unixSignal(force))
 }
+
+// fillCPU is a no-op: the process scan already reads CPU time.
+func fillCPU([]process) error { return nil }

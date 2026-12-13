@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -111,4 +115,68 @@ func signalMember(p process, force bool, run string) error {
 		return os.ErrProcessDone
 	}
 	return unix.Kill(p.PID, unixSignal(force))
+}
+
+// fillCPU reads CPU time with ps, since kinfo_proc does not carry it.
+func fillCPU(ps []process) error {
+	if len(ps) == 0 {
+		return nil
+	}
+	pids := make([]string, len(ps))
+	for i, p := range ps {
+		pids[i] = strconv.Itoa(p.PID)
+	}
+	out, err := exec.Command("/bin/ps", "-o", "pid=,time=", "-p", strings.Join(pids, ",")).Output()
+	if err != nil && len(out) == 0 {
+		// ps exits 1 when some listed processes are gone; that is not an error here.
+		if _, exited := err.(*exec.ExitError); !exited {
+			return err
+		}
+	}
+	times := map[int]time.Duration{}
+	for line := range strings.Lines(string(out)) {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		pid, pidErr := strconv.Atoi(f[0])
+		d, timeErr := parsePSTime(f[1])
+		if pidErr != nil || timeErr != nil {
+			return fmt.Errorf("ps line %q", strings.TrimSpace(line))
+		}
+		times[pid] = d
+	}
+	for i := range ps {
+		ps[i].cpu = times[ps[i].PID]
+	}
+	return nil
+}
+
+// parsePSTime reads ps cputime: [[DD-]HH:]MM:SS[.ss].
+func parsePSTime(s string) (time.Duration, error) {
+	var days int
+	if d, rest, ok := strings.Cut(s, "-"); ok {
+		n, err := strconv.Atoi(d)
+		if err != nil {
+			return 0, err
+		}
+		days, s = n, rest
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, fmt.Errorf("cpu time %q", s)
+	}
+	sec, err := strconv.ParseFloat(parts[len(parts)-1], 64)
+	if err != nil {
+		return 0, err
+	}
+	total := time.Duration(sec * float64(time.Second))
+	for i, unit := range []time.Duration{time.Minute, time.Hour}[:len(parts)-1] {
+		n, err := strconv.Atoi(parts[len(parts)-2-i])
+		if err != nil {
+			return 0, err
+		}
+		total += time.Duration(n) * unit
+	}
+	return total + time.Duration(days)*24*time.Hour, nil
 }

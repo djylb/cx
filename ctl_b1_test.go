@@ -678,3 +678,18 @@ func TestTailCommandJobShowsOutput(t *testing.T) {
 		t.Fatalf("tail = %q", got)
 	}
 }
+
+func TestFinishedJobRemovesScratchDirectory(t *testing.T) {
+	f := newControllerFixture(t)
+	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "scratch", "--wait", "--", "/bin/sh", "-c", `echo data > "$TMPDIR/left"`)
+	dir, err := jobDir(os.Getenv("CXRUN_STATE"), "p/scratch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	// The runner removes it after publishing the final state, just before it exits.
+	if err = awaitRemovedFixtureFile(ctx, filepath.Join(dir, jobTempDir)); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -31,5 +35,16 @@ func TestRegisteredSubmissionReachesNode(t *testing.T) {
 		if handled != tc.handled || (err != nil) != tc.handled {
 			t.Fatalf("run %q: handled=%v err=%v", tc.run, handled, err)
 		}
+	}
+}
+
+func TestClaimCheckTimeoutSaysNothingWasSubmitted(t *testing.T) {
+	err := notSubmitted(fmt.Errorf("scan node: %w", context.DeadlineExceeded))
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "nothing was submitted") {
+		t.Fatalf("claim check timeout: %v", err)
+	}
+	other := errors.New("module conflict")
+	if notSubmitted(other) != other {
+		t.Fatal("other claim errors changed")
 	}
 }

@@ -75,6 +75,31 @@ func jobConfigRecord(dir string) (stateRecord, error) {
 	return record, err
 }
 
+type configMemoKey struct{}
+
+// withConfigMemo lets a read-only scan read each job's config once. Values
+// are shared between readers, so only callers that do not modify the config
+// may use it.
+func withConfigMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, configMemoKey{}, map[string]config{})
+}
+
+func readJobConfigIn(ctx context.Context, dir string, c *config) error {
+	memo, ok := ctx.Value(configMemoKey{}).(map[string]config)
+	if !ok {
+		return readJobConfig(dir, c)
+	}
+	if v, found := memo[dir]; found {
+		*c = v
+		return nil
+	}
+	if err := readJobConfig(dir, c); err != nil {
+		return err
+	}
+	memo[dir] = *c
+	return nil
+}
+
 func readJobConfig(dir string, c *config) error {
 	record, err := jobConfigRecord(dir)
 	if err != nil {
@@ -84,12 +109,12 @@ func readJobConfig(dir string, c *config) error {
 	return json.Unmarshal(record.Value, c)
 }
 
-func readAgentStatusConfig(dir string, s status) (config, error) {
+func readAgentStatusConfig(ctx context.Context, dir string, s status) (config, error) {
 	var c config
 	if s.Engine == "" || s.Engine == "cmd" {
 		return c, nil
 	}
-	if err := readJobConfig(dir, &c); err != nil {
+	if err := readJobConfigIn(ctx, dir, &c); err != nil {
 		return c, err
 	}
 	if c.RunID != s.RunID {

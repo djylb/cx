@@ -626,7 +626,7 @@ func readRestartInputs(ctx context.Context, dir, work string, s status, requireT
 			return saved, nil, errors.New("job has no saved thread to resume")
 		}
 	}
-	if err := readJobConfig(dir, &saved); err != nil {
+	if err := readJobConfigIn(ctx, dir, &saved); err != nil {
 		return saved, nil, err
 	}
 

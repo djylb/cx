@@ -523,7 +523,7 @@ func control(ctx context.Context, op, dir string, args []string) error {
 		if err != nil {
 			return err
 		}
-		c, err := readAgentStatusConfig(dir, s)
+		c, err := readAgentStatusConfig(ctx, dir, s)
 		if err != nil {
 			return err
 		}

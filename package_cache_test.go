@@ -94,6 +94,11 @@ func TestPackageCachesAcrossJobs(t *testing.T) {
 	}
 	for _, id := range []string{"first/cache-test", "second/cache-test"} {
 		tmp := filepath.Join(h.root, filepath.FromSlash(id), "tmp")
+		// The finished runner removed its scratch directory; recreate it with
+		// a read-only tree for close and clean to remove.
+		if err := ensureCacheDir(tmp); err != nil {
+			t.Fatal(err)
+		}
 		makeReadOnlyCacheFixture(t, tmp)
 		op := "close"
 		if id == "second/cache-test" {

@@ -88,10 +88,10 @@ func TestControllerCloseCompletesAfterObservationTimeout(t *testing.T) {
 	if retry.ID != receipt.ID {
 		t.Fatalf("anonymous close generated a new operation %q, want %q", retry.ID, receipt.ID)
 	}
-	for _, path := range []string{checkout, tmp} {
-		if _, err = os.Stat(path); err != nil {
-			t.Fatalf("close modified %s before owner release: %v", path, err)
-		}
+	// The finished runner removed its own scratch directory; the checkout
+	// stays until the owner lease is released.
+	if _, err = os.Stat(checkout); err != nil {
+		t.Fatalf("close modified %s before owner release: %v", checkout, err)
 	}
 	if err = scan.Close(); err != nil {
 		t.Fatal(err)

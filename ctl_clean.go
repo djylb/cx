@@ -290,14 +290,17 @@ func cleanControllerJob(ctx context.Context, h endpoint, host, id string) error 
 	if e != nil && !os.IsNotExist(e) {
 		return e
 	}
-	if s.State != "submit_failed" {
-		r, invokeErr := h.invoke(ctx, 90*time.Second, false, "clean-job", id)
-		if invokeErr != nil {
+	r, invokeErr := h.invoke(ctx, 90*time.Second, false, "clean-job", id)
+	if invokeErr == nil && r.code != 0 {
+		invokeErr = r.output()
+	}
+	if invokeErr != nil {
+		if s.State != "submit_failed" {
 			return invokeErr
 		}
-		if r.code != 0 {
-			return r.output()
-		}
+		// A failed submission can leave a partial workspace on the node. Its
+		// local record goes either way; the node part needs another clean.
+		diagnosticf("cx clean: %s:%s: node workspace not cleaned (%v); run cx clean again once the node answers\n", host, id, invokeErr)
 	}
 	entries, e := os.ReadDir(dir)
 	if e != nil {

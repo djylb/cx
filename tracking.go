@@ -268,14 +268,11 @@ func executableIdentity() string {
 // cpuSample holds the CPU time of each job process, keyed by PID and start time.
 type cpuSample map[[2]uint64]time.Duration
 
-// cpuSample reads the job's process tree. It reports false where the platform
-// gives no per-process CPU time (macOS) or the process table could not be read.
+// cpuSample reads the job's process tree. It reports false when the process
+// table or the CPU times could not be read.
 func (r *runner) cpuSample() (cpuSample, bool) {
-	if runtime.GOOS == "darwin" {
-		return nil, false
-	}
 	v := r.inventory()
-	if v.scanErr != nil {
+	if v.scanErr != nil || fillCPU(v.Processes) != nil {
 		return nil, false
 	}
 	m := cpuSample{}

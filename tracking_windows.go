@@ -232,3 +232,6 @@ func signalIdentity(int, uint64, bool) error { return nil }
 func filetimeSpan(t windows.Filetime) time.Duration {
 	return time.Duration(uint64(t.HighDateTime)<<32|uint64(t.LowDateTime)) * 100
 }
+
+// fillCPU is a no-op: the process scan already reads CPU time.
+func fillCPU([]process) error { return nil }

@@ -1447,7 +1447,15 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	defer r.releaseCaches()
 	stopMaintenance := r.startCacheMaintenance()
 	defer stopMaintenance()
-	return r.c.driver().run(&r)
+	err = r.c.driver().run(&r)
+	if isTerminal(r.s.State) {
+		// A finished job's scratch files are not part of its result; resume
+		// creates a fresh directory. Owner lock is still held here.
+		if tempErr := removeJobTemp(context.WithoutCancel(ctx), r.dir); tempErr != nil && !os.IsNotExist(tempErr) {
+			appendProgress(r.dir, "temp/cleanup", tempErr.Error())
+		}
+	}
+	return err
 }
 func main() { mainContext(context.Background()) }
 

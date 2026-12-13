@@ -108,6 +108,25 @@ func encodeFrame(r stateRecord) ([]byte, error) {
 	return fmt.Appendf(line, ",\"crc\":\"%08x\"}\n", checksum), nil
 }
 
+var kindField = []byte(`"k":"`)
+
+// otherKind reports a frame whose leading kind field names a different kind.
+// Frames are written with the kind near the start; anything it cannot read
+// that way is left to decodeFrame.
+func otherKind(line []byte, kind string) bool {
+	if kind == "" {
+		return false
+	}
+	head := line[:min(len(line), 160)]
+	i := bytes.Index(head, kindField)
+	if i < 0 {
+		return false
+	}
+	rest := head[i+len(kindField):]
+	j := bytes.IndexByte(rest, '"')
+	return j >= 0 && string(rest[:j]) != kind
+}
+
 func decodeFrame(line []byte) (stateRecord, bool) {
 	var r stateRecord
 	split := bytes.LastIndex(line, crcField)
@@ -598,12 +617,18 @@ func latestFrame(path string, seg uint64, kind string) (stateRecord, stateCursor
 	// disks. Geometric windows also support frames larger than one window.
 	size := info.Size()
 	limit := size
+	// data holds bytes [start, size). Each larger window reads only the part
+	// before what is already held.
+	var data []byte
 	for window := min(int64(latestWindow), size); window > 0; {
 		start := size - window
-		data := make([]byte, window)
-		if _, err := f.ReadAt(data, start); err != nil {
+		grown := make([]byte, window)
+		held := int64(len(data))
+		if _, err := f.ReadAt(grown[:window-held], start); err != nil {
 			return stateRecord{}, stateCursor{}, err
 		}
+		copy(grown[window-held:], data)
+		data = grown
 		for end := int(limit - start); end > 0; {
 			end = bytes.LastIndexByte(data[:end], '\n') + 1
 			if end == 0 {
@@ -613,7 +638,9 @@ func latestFrame(path string, seg uint64, kind string) (stateRecord, stateCursor
 			if before == 0 && start != 0 {
 				break
 			}
-			if r, ok := decodeFrame(data[before:end]); ok && (kind == "" || r.Kind == kind) {
+			if otherKind(data[before:end], kind) {
+				// Skip without decoding: a config search otherwise decodes every status frame.
+			} else if r, ok := decodeFrame(data[before:end]); ok && (kind == "" || r.Kind == kind) {
 				return r, stateCursor{Seg: seg, Off: uint64(start) + uint64(end), Seq: r.Seq}, nil
 			}
 			limit = start + int64(before)

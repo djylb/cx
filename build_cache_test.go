@@ -376,6 +376,7 @@ func TestPrepareCachesPublishesWaitReason(t *testing.T) {
 	}
 	// The wait ends by itself, so a waiter keeps waiting instead of exiting 13.
 	cliOutput(t, 124, nil, f.cx, "wait", "local:p/cache-wait", "--timeout", "1s")
+	cliOutput(t, 124, nil, f.cx, "wait", "--any", "--from-start", "--all-sessions", "--timeout", "1s")
 }
 
 func TestCacheMaintenanceCoalescesAcrossQueueTickets(t *testing.T) {
