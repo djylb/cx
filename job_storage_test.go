@@ -36,7 +36,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_observe.go":          {"ctlWaitAny": 1},
 		"ctl_host_observation.go": {"updateHostObservation": 1},                                                      // Controller-private observations, atomically replaced under one host lock.
 		"ctl_project.go":          {"ctlProject": 1, "pruneProject": 1, "archivePrunedProject": 1},                   // Controller project definitions and recoverable archives.
-		"ctl_queue.go":            {"deployJob": 1, "submissionWorker": 3, "queueJob": 2},                            // Controller request, queued progress, and confirmed local launch failure under the schedule lock.
+		"ctl_queue.go":            {"deployJob": 1, "submissionWorker": 4, "queueJob": 2},                            // Controller request, queued progress, registration, and confirmed local launch failure under the schedule lock.
 		"ctl_rebase.go":           {"ctlRebase": 3, "recordRebaseFailure": 1, "dispatchRebase": 1, "claimRebase": 1}, // Controller-local pending rebase requests, replaced whole.
 		"ctl_result.go":           {"sealTurn": 1, "unpackTurn": 1, "publishResultMarker": 1, "forgetResult": 1, "Write": 1},
 		// Context output is published as one immutable directory per baseline.

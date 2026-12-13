@@ -474,7 +474,12 @@ func submissionWorker(ctx context.Context, host, id string) (err error) {
 	return deployJob(ctx, hs, h, q, report, func(receipt *snapshotTransfer) {
 		s.SnapshotTransfer = receipt
 		report("snapshot", s.Bytes)
-	}, func(run string) { runID = run })
+	}, func(run string) {
+		// The node owns the job from here; record that so close and other
+		// node operations need not wait for the worker to finish.
+		runID, s.RunID = run, run
+		_ = writeJSON(path, s)
+	})
 }
 func readSubmissionProgress(dir string) (submissionProgress, error) {
 	var s submissionProgress
@@ -531,6 +536,10 @@ func observeSubmission(ctx context.Context, host, id, op string, limit time.Dura
 			return true, ctlExit(8)
 		}
 		if op != "tail" && op != "wait" && op != "adopt" {
+			if s.State == "submitting" && s.RunID != "" {
+				// The node registered the job; only the submission worker is still finishing.
+				return false, nil
+			}
 			return true, errors.New("job is being submitted")
 		}
 		if time.Now().After(end) {

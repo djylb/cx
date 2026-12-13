@@ -452,10 +452,15 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						rows = refreshActiveRows(ctx, hs[name], name, rows)
 					}
 				}
+				// A busy node can answer per-job queries while its full listing times out.
+				problem := "unreachable"
+				if errors.Is(v.e, context.DeadlineExceeded) {
+					problem = "listing timed out"
+				}
 				if asOf != "" {
-					diagnosticf("%s: unreachable (last successful observation: %s; %v)\n", name, asOf, reports[name]["error"])
+					diagnosticf("%s: %s (last successful observation: %s; %v)\n", name, problem, asOf, reports[name]["error"])
 				} else {
-					diagnosticf("%s: unreachable (%v)\n", name, reports[name]["error"])
+					diagnosticf("%s: %s (%v)\n", name, problem, reports[name]["error"])
 				}
 			} else {
 				if e := decodeRows(v.r.data, &rows); e != nil {

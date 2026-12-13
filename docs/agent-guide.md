@@ -353,4 +353,4 @@ Use `cx status HOST` for a JSON listing of jobs across sessions on a configured 
 
 Judge task completion using the job state, exit code, and report together.
 
-A pinned-cache warning in `cx ls` reports that protected caches exceed the maintenance budget. The cache budget does not affect job execution. Low free disk space can queue new jobs under the separate `min_free_bytes` setting.
+A pinned-cache warning in `cx ls` reports that protected caches exceed the maintenance budget. The cache budget does not affect job execution. A job left open without activity for 3 days stops protecting its caches. A later resume starts a fresh Go build partition and rebuilds what it needs. Low free disk space can queue new jobs under the separate `min_free_bytes` setting.

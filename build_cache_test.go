@@ -1245,3 +1245,23 @@ func TestGoBuildPartitionRotationKeepsLiveCache(t *testing.T) {
 		t.Fatalf("maintenance did not keep the warm successor: %v", err)
 	}
 }
+
+func TestIdleResumableJobReleasesCachePin(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		idle time.Duration
+		want string
+	}{{time.Hour, "resumable"}, {idleCachePinAge + time.Hour, "terminal"}} {
+		dir := filepath.Join(root, "p", "idle")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		s := status{Project: "p", Job: "idle", RunID: "run", State: "waiting", LastEvent: time.Now().Add(-tc.idle)}
+		if err := writeFixtureStatus(dir, s); err != nil {
+			t.Fatal(err)
+		}
+		if got := cachePinState(root, "p/idle", "run"); got != tc.want {
+			t.Fatalf("idle %s: %s, want %s", tc.idle, got, tc.want)
+		}
+	}
+}

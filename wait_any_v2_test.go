@@ -1097,6 +1097,12 @@ exec /bin/sh -c "$*"
 		args := []string{"wait", "--any", "--session", "manager", "--cursor", cursor, "--timeout", timeout}
 		out, diag := cliStreams(t, code, nil, f.cx, append(args, options...)...)
 		diag = withoutRetryNotices(diag)
+		if code == 124 {
+			if !strings.Contains(diag, "timed out with no new event") {
+				t.Fatalf("%v: missing timeout notice: %s", options, diag)
+			}
+			diag = ""
+		}
 		if diag != "" || (code == 124 && len(out) != 0) {
 			t.Fatalf("%v: stdout=%s stderr=%s", options, out, diag)
 		}

@@ -770,8 +770,16 @@ func cachePinState(root, job, run string) string {
 	if s.final {
 		return "terminal"
 	}
+	if !s.LastEvent.IsZero() && time.Since(s.LastEvent) > idleCachePinAge {
+		// An idle job left open would otherwise hold its caches forever. A
+		// later resume pins a fresh partition and rebuilds what it needs.
+		return "terminal"
+	}
 	return "resumable"
 }
+
+// idleCachePinAge is how long a resumable job without activity keeps its caches.
+const idleCachePinAge = 72 * time.Hour
 
 func maintainReleasedCaches(ctx context.Context, root string, limit time.Duration) {
 	// A payload may leave caches larger than they were at admission. Run
