@@ -151,6 +151,11 @@ func TestSnapWorkspace(t *testing.T) {
 	}
 	snapWriteTest(t, filepath.Join(p.Source, "state"), "job edit\n")
 	snapWriteTest(t, filepath.Join(p.Source, "artifacts", "capture"), "result")
+	// Interpreter caches written by tests are not job changes, including in
+	// a repository the job did not otherwise touch.
+	snapWriteTest(t, filepath.Join(p.Source, "__pycache__", "m.cpython-312.pyc"), "bytecode")
+	snapWriteTest(t, filepath.Join(filepath.Dir(p.Source), "library", "tool", "__pycache__", "t.cpython-312.pyc"), "bytecode")
+	snapWriteTest(t, filepath.Join(filepath.Dir(p.Source), "library", "old.pyc"), "bytecode")
 	result, e := Collect(ctx, job)
 	if e != nil {
 		t.Fatal(e)

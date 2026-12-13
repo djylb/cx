@@ -378,7 +378,7 @@ func waitJobMessage(ctx context.Context, dir string, acknowledge bool, messageID
 			return waitObservation{status: s}, outcomeError(s.State, "interrupted")
 		}
 		advanced := completedResultCount(s) > initial.Finished
-		if !advanced && s.State == "queued" && s.QueueReason != "" {
+		if !advanced && queueBlocked(s) {
 			observation := waitObservation{status: s, EventID: queueEventID(s)}
 			if !acknowledge {
 				observation.NoticeKey = observer.identity.key

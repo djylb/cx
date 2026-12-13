@@ -265,6 +265,10 @@ func removeJobTemp(ctx context.Context, path string) error {
 	return removeCacheTree(ctx, job, jobTempDir, "", mount, cacheMountID, true)
 }
 
+// cacheMaintenanceReason is a short wait that ends by itself. Listings show it,
+// but waits do not report it as an admission block.
+const cacheMaintenanceReason = "waiting for cache maintenance"
+
 func (r *runner) lockCachePublication() (*os.File, error) {
 	path, err := cacheLockPath(r.root, cachePublishLock)
 	if err != nil {
@@ -277,7 +281,7 @@ func (r *runner) lockCachePublication() (*os.File, error) {
 
 	previous := r.s.State
 	r.s.State = "queued"
-	if err = r.setQueueReason("waiting for cache maintenance"); err != nil {
+	if err = r.setQueueReason(cacheMaintenanceReason); err != nil {
 		return nil, err
 	}
 	lock, err = transferLock(r.ctx, path)

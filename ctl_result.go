@@ -156,7 +156,10 @@ func sealTurn(ctx context.Context, dir string, s status, n int64) (string, error
 		return "", e
 	}
 	folder := filepath.Join(base, fmt.Sprintf("turn-%d", n))
-	lock, e := lockUntil(ctx, filepath.Join(base, ".lock"))
+	// Another seal of this job holds the lock while it collects patches, which
+	// can take longer than a short lock wait on a busy host. Wait within the
+	// caller's budget instead.
+	lock, e := lockUntilFor(ctx, filepath.Join(base, ".lock"), collectLimit)
 	if e != nil {
 		return "", e
 	}

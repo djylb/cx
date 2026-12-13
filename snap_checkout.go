@@ -623,6 +623,10 @@ func Collect(ctx context.Context, job string) (SnapshotResult, error) {
 	return out, nil
 }
 
+// snapGeneratedExcludes keeps interpreter caches that tests write as a side
+// effect out of job patches, even in repositories that do not ignore them.
+var snapGeneratedExcludes = []string{":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.py[co]"}
+
 func collectSnapshotPatch(ctx context.Context, out *SnapshotResult, r SnapshotRepo, repo, art string, i, count int) error {
 	g := snapGit{ctx: ctx, dir: repo}
 	index, indexErr := filepath.Abs(filepath.Join(out.Dir, "index"))
@@ -642,7 +646,7 @@ func collectSnapshotPatch(ctx context.Context, out *SnapshotResult, r SnapshotRe
 	if _, indexErr = g.get("read-tree", r.OID); indexErr != nil {
 		return indexErr
 	}
-	scope := []string{"--", "."}
+	scope := append([]string{"--", "."}, snapGeneratedExcludes...)
 	if snapWithin(repo, art) {
 		rel, relErr := filepath.Rel(repo, art)
 		if relErr != nil {

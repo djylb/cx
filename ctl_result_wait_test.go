@@ -608,3 +608,57 @@ esac
 		})
 	}
 }
+
+func TestSealWaitsForConcurrentSeal(t *testing.T) {
+	newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	const id = "p/busy-seal"
+	s := status{Project: "p", Job: "busy-seal", RunID: "run", Engine: "codex", Thread: "thread",
+		State: "waiting", Finished: 1, Turn: "one", LastCompleted: "one", CompletedStatus: "completed"}
+	r := waitFixture(t, root, id, s)
+	if err := r.publishTurnReport("one", []byte("report")); err != nil {
+		t.Fatal(err)
+	}
+	work, err := workDir(r.dir, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(work, "result")
+	if err = os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	held, err := lockPath(filepath.Join(base, ".lock"), os.O_CREATE)
+	if err != nil || held == nil {
+		t.Fatalf("hold seal lock: %v", err)
+	}
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	start := time.Unix(1000, 0)
+	clock := timeshim.NewFake(start)
+	done := make(chan error, 1)
+	go func() {
+		_, sealErr := sealTurn(clockContext(ctx, clock), r.dir, s, 1)
+		done <- sealErr
+	}()
+	// The other seal outlasts the old fixed lock wait.
+	for clock.Now().Before(start.Add(10 * time.Second)) {
+		select {
+		case err = <-done:
+			t.Fatalf("seal returned while another seal held the lock: %v", err)
+		default:
+		}
+		if err = clock.WaitPending(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(time.Second)
+	}
+	closeBestEffort(held)
+	// One more poll interval lets the waiter take the released lock.
+	if err = clock.WaitPending(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(20 * time.Millisecond)
+	if err = <-done; err != nil {
+		t.Fatalf("seal after concurrent seal: %v", err)
+	}
+}

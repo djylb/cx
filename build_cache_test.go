@@ -374,6 +374,8 @@ func TestPrepareCachesPublishesWaitReason(t *testing.T) {
 	if !strings.Contains(string(out), "queued (waiting for cache maintenance)") {
 		t.Fatalf("cache wait missing from listing: %s", out)
 	}
+	// The wait ends by itself, so a waiter keeps waiting instead of exiting 13.
+	cliOutput(t, 124, nil, f.cx, "wait", "local:p/cache-wait", "--timeout", "1s")
 }
 
 func TestCacheMaintenanceCoalescesAcrossQueueTickets(t *testing.T) {

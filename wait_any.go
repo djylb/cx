@@ -89,6 +89,11 @@ type waitPollResponse struct {
 
 const exitQueued = 13
 
+// queueBlocked reports a queued job whose reason waits should report.
+func queueBlocked(s status) bool {
+	return s.State == "queued" && s.QueueReason != "" && s.QueueReason != cacheMaintenanceReason
+}
+
 type waitFloor struct {
 	runID    string
 	finished int64
@@ -673,7 +678,7 @@ func waitEvent(s status, before waitCursor, anchor, cursor stateCursor, outbox u
 		report.EventID = waitEventID(s.RunID, report.Event, withdrawal.ID)
 		report.Code, report.Outcome, report.Finished = 1, "interrupted", before.Finished
 		return report, next
-	case s.State == "queued" && s.QueueReason != "" && s.QueueGeneration != before.QueueGeneration:
+	case queueBlocked(s) && s.QueueGeneration != before.QueueGeneration:
 		next.QueueGeneration = s.QueueGeneration
 		report.Event = "queue"
 		report.EventID = queueEventID(s)
