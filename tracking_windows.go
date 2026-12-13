@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -163,6 +164,10 @@ func scanProcesses(id string, v *inventory) map[int]process {
 		}
 		p := process{PID: int(e.ProcessID), PPID: int(e.ParentProcessID), Start: handleStart(h), Command: windows.UTF16ToString(e.ExeFile[:])}
 		p.jobObject = job != 0 && inJob(h, job)
+		var created, exited, kernel, user windows.Filetime
+		if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) == nil {
+			p.cpu = filetimeSpan(kernel) + filetimeSpan(user)
+		}
 		// A process from an earlier invocation with this run ID can still
 		// carry the marker after a new Job Object has taken the name.
 		// err is reassigned by Process32Next before the loop condition is checked.
@@ -222,3 +227,8 @@ func signalMember(p process, _ bool, id string) error {
 
 // Windows ends a turn's processes through its job object.
 func signalIdentity(int, uint64, bool) error { return nil }
+
+// filetimeSpan converts a FILETIME interval, counted in 100 ns units.
+func filetimeSpan(t windows.Filetime) time.Duration {
+	return time.Duration(uint64(t.HighDateTime)<<32|uint64(t.LowDateTime)) * 100
+}

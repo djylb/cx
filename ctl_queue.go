@@ -273,7 +273,7 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 			e = scan.refreshConflicts(ctx, hs, target, work)
 		}
 		if e != nil {
-			return e
+			return notSubmitted(e)
 		}
 		admission, e = lockClaimAdmission(ctx, target.project())
 		if e != nil {
@@ -282,12 +282,12 @@ func queueJob(ctx context.Context, hs endpoints, q queuedJob, sync, force bool, 
 		defer releaseAdmission()
 		// A released writer can reacquire after the initial scan.
 		if e = scan.refreshAfterRestart(ctx, hs, target.project(), admission); e != nil {
-			return e
+			return notSubmitted(e)
 		}
 	}
 	unverified, e := scan.checkModuleClaims(ctx, hs, target, q.ClaimSource, work)
 	if e != nil {
-		return e
+		return notSubmitted(e)
 	}
 	if unchecked != nil {
 		*unchecked = unverified
@@ -549,6 +549,15 @@ func observeSubmission(ctx context.Context, host, id, op string, limit time.Dura
 			return true, e
 		}
 	}
+}
+
+// notSubmitted marks a timeout of the module claim check, which runs before
+// anything reaches the node, so the same command can simply be retried.
+func notSubmitted(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("module claim check: %w; nothing was submitted, retry the same command", err)
+	}
+	return err
 }
 
 // submissionContinues reports a controller-side failure after the detached submission worker started. The

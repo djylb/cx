@@ -583,7 +583,11 @@ func controller(ctx context.Context, a []string) error {
 	case "adopt":
 		return ctlAdopt(ctx, h, id, o.session)
 	case "clean":
-		return cleanControllerJob(ctx, h, name, id)
+		if err := cleanControllerJob(ctx, h, name, id); err != nil {
+			return err
+		}
+		diagnosticf("cx: cleaned %s:%s\n", name, id)
+		return nil
 	case "integrate":
 		return ctlIntegrate(ctx, h, id, o)
 	case "refresh":

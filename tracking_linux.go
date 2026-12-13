@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,6 +26,10 @@ func procStat(pid int) (p process) {
 		return
 	}
 	p.Start, _ = strconv.ParseUint(f[19], 10, 64)
+	// Fields 14 and 15 are user and system time in USER_HZ ticks, 100 on Linux.
+	utime, _ := strconv.ParseUint(f[11], 10, 64)
+	stime, _ := strconv.ParseUint(f[12], 10, 64)
+	p.cpu = time.Duration(utime+stime) * 10 * time.Millisecond
 	p.PPID, _ = strconv.Atoi(f[1])
 	p.PID = pid
 	return

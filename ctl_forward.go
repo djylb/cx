@@ -165,7 +165,11 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		return r.output()
 	}
 	if op == "close" {
-		return ctlClose(ctx, h, name, id, argv)
+		if err := ctlClose(ctx, h, name, id, argv); err != nil {
+			return err
+		}
+		diagnosticf("cx: closed %s:%s\n", name, id)
+		return nil
 	}
 	if op == "interrupt" {
 		source, err := json.Marshal(newCloseSource("cx interrupt"))

@@ -193,10 +193,23 @@ func (r *runner) serveCommand() (err error) {
 	clock := timeshim.Or(r.clock)
 	lastOutput := clock.Now()
 	var size int64
+	// A command whose output is buffered (for example piped through tail)
+	// still counts as active while its processes use CPU.
+	var cpu cpuSample
+	var cpuAt time.Time
 	poll := func() error {
 		if end := out.length(); end != size {
 			size = end
 			lastOutput = clock.Now()
+		}
+		if r.c.Quiet > 0 && timeshim.Since(clock, cpuAt) >= r.c.Quiet/2 {
+			if cur, ok := r.cpuSample(); ok {
+				if cpu != nil && cpuActive(cpu, cur) && clock.Now().After(lastOutput) {
+					lastOutput = clock.Now()
+				}
+				cpu = cur
+			}
+			cpuAt = clock.Now()
 		}
 		if _, ok, e := r.takeMarker("close"); e != nil {
 			return e

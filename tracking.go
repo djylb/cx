@@ -23,6 +23,7 @@ type process struct {
 	Unreadable bool   `json:"metadata_unreadable,omitempty"`
 	Marked     bool   `json:"run_marked"`
 	jobObject  bool
+	cpu        time.Duration // user plus system CPU time; zero where the platform does not report it
 }
 type inventory struct {
 	scanErr    error
@@ -262,4 +263,41 @@ func executableIdentity() string {
 		return ""
 	}
 	return fmt.Sprintf("%s:%d:%d", exe, info.Size(), info.ModTime().UnixNano())
+}
+
+// cpuSample holds the CPU time of each job process, keyed by PID and start time.
+type cpuSample map[[2]uint64]time.Duration
+
+// cpuSample reads the job's process tree. It reports false where the platform
+// gives no per-process CPU time (macOS) or the process table could not be read.
+func (r *runner) cpuSample() (cpuSample, bool) {
+	if runtime.GOOS == "darwin" {
+		return nil, false
+	}
+	v := r.inventory()
+	if v.scanErr != nil {
+		return nil, false
+	}
+	m := cpuSample{}
+	for _, p := range v.Processes {
+		m[[2]uint64{uint64(p.PID), p.Start}] = p.cpu
+	}
+	return m, true
+}
+
+// cpuActive reports work between two samples: a new process, or at least a
+// second of CPU time in processes present in both. A hung command spends far
+// less than that between samples taken minutes apart.
+func cpuActive(prev, cur cpuSample) bool {
+	var grew time.Duration
+	for k, c := range cur {
+		p, ok := prev[k]
+		if !ok {
+			return true
+		}
+		if c > p {
+			grew += c - p
+		}
+	}
+	return grew >= time.Second
 }
