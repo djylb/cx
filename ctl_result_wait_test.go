@@ -663,3 +663,66 @@ func TestSealWaitsForConcurrentSeal(t *testing.T) {
 		t.Fatalf("seal after concurrent seal: %v", err)
 	}
 }
+
+func TestResultWaitRegistrationMiss(t *testing.T) {
+	for _, tc := range []struct {
+		name, run string
+		code      int
+	}{
+		{"recovered", "run", 0}, {"replaced", "next", 2}, {"missing", "", 11}, {"no-receipt", "", 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newControllerFixture(t)
+			const id = "p/check"
+			t.Setenv("CX_DEFAULT_HOST", "local")
+			t.Setenv("RECHECK_RUN", tc.run)
+			setupPrefetchSSH(t, f, `
+case "$request" in
+ *'"status","--job","p/check"'*)
+   if [ ! -e "$HOME/checked" ] || [ -z "$RECHECK_RUN" ]; then
+     touch "$HOME/checked"
+     echo '{"job":"check","status":"not_registered"}'
+     exit 11
+   fi
+   printf '{"job":"check","engine":"cmd","run_id":"%s","status":"done","completed_turns":1,"last_completed_turn_id":"1","turn_id":"1"}\n' "$RECHECK_RUN" ;;
+ *'"result-download","p/check","run","1","0","summary"'*)
+   echo '{"job":"p/check","engine":"cmd","run_id":"run","turn_id":"1","turn":1,"exit_code":0,"report":"ok","diffstat":""}' ;;
+ *) exit 3 ;;
+esac
+`)
+			if err := rememberRoute(id, "remote"); err != nil {
+				t.Fatal(err)
+			}
+			wantCalls := 2
+			if tc.name != "no-receipt" {
+				dir, err := submissionDir("remote", id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				snapWriteTest(t, filepath.Join(dir, "submission.json"), `{"job":"check","project":"p","host":"remote","status":"submitted","run_id":"run"}`)
+			} else {
+				wantCalls = 1
+			}
+			out, diag := cliStreams(t, tc.code, nil, f.cx, "result", id, "--summary", "--wait")
+			requests, err := os.ReadFile(filepath.Join(f.home, "requests"))
+			if err != nil || bytes.Count(requests, []byte(`"status","--job"`)) != wantCalls {
+				t.Fatalf("requests: %s (%v)", requests, err)
+			}
+			switch tc.code {
+			case 0:
+				var got commandSummary
+				if err = json.Unmarshal(out, &got); err != nil || got.RunID != "run" || got.Report != "ok" {
+					t.Fatalf("summary: %s %s", out, diag)
+				}
+			case 2:
+				if len(out) != 0 || !strings.Contains(diag, errJobReplaced.Error()) {
+					t.Fatalf("replacement: %s %s", out, diag)
+				}
+			case 11:
+				if !json.Valid(out) || !bytes.Contains(out, []byte("not_registered")) || !strings.Contains(diag, "cx result 'remote:p/check' --summary --wait") {
+					t.Fatalf("missing: %s %s", out, diag)
+				}
+			}
+		})
+	}
+}

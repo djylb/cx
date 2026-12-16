@@ -57,13 +57,15 @@ func TestCommandResultSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(subdir)
+	// An explicit submission host wins over the project default on later reads.
+	t.Setenv("CX_DEFAULT_HOST", "linux")
 	const job = "p/summary"
 	src := filepath.Join(f.home, "input")
 	snapWriteTest(t, filepath.Join(src, "original"), "base\n")
-	cliOutput(t, 0, nil, f.cx, "run", "local", src, "summary", "--sync", "--cmd", "--", "sh", "-c",
+	cliOutput(t, 0, nil, f.cx, "run", "local", src, "summary", "--project", "p", "--cmd", "--", "sh", "-c",
 		`echo changed > original && mkdir artifacts && echo asset > artifacts/test &&
 		dd if=/dev/zero of=large.pyd bs=1024 count=128 2>/dev/null && echo report; exit 7`)
-	out := cliOutput(t, 0, nil, f.cx, "result", job, "--summary", "--wait", "--turn", "1", "--timeout", "2m")
+	out := cliOutput(t, 0, nil, f.cx, "result", job, "--summary", "--wait", "--timeout", "2m")
 	var summary commandSummary
 	if err := json.Unmarshal(out, &summary); err != nil {
 		t.Fatal(err)

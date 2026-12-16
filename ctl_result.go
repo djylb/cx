@@ -819,7 +819,22 @@ const (
 	latestSealedResult
 )
 
-func selectResultTurn(ctx context.Context, h endpoint, id, turn, runID string, selection resultSelection) (status, observedResult, error) {
+// A successful submission receipt can pin one recheck to its original run.
+// Never search another host or accept a replacement job after a miss.
+func submittedResultRun(host, id string) string {
+	dir, err := submissionDir(host, id)
+	if err != nil {
+		return ""
+	}
+	receipt, err := readSubmissionProgress(dir)
+	if err != nil || receipt.State != "submitted" || receipt.Host != host || waitJobID(receipt.Project, receipt.Job) != id {
+		return ""
+	}
+	return receipt.RunID
+}
+
+func selectResultTurn(ctx context.Context, h endpoint, id string, o ctlOptions, selection resultSelection) (status, observedResult, error) {
+	turn, runID := o.turn, o.runID
 	var target observedResult
 	if turn != "" {
 		n, err := strconv.ParseInt(turn, 10, 64)
@@ -831,6 +846,20 @@ func selectResultTurn(ctx context.Context, h endpoint, id, turn, runID string, s
 	r, err := h.callIdle(ctx, "look up result status", "status", "--job", id)
 	if err != nil {
 		return status{}, target, err
+	}
+	if r.code == 11 && selection == waitForResult {
+		if runID == "" {
+			runID = submittedResultRun(h.name, id)
+		}
+		if runID != "" {
+			r, err = h.callIdle(ctx, "recheck result registration", "status", "--job", id)
+			if err != nil {
+				return status{}, target, err
+			}
+		}
+		if r.code == 11 {
+			diagnosticf("cx: %s:%s not registered; check the host and retry: %s\n", h.name, id, resultRetryCommand(h.name, id, turn, runID, o))
+		}
 	}
 	if r.code != 0 {
 		return status{}, target, r.output()
@@ -972,7 +1001,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		_, pending = loadPendingCloses(h, host)
 	}
 	if op == "result" && o.reads && o.all {
-		s, target, selectErr := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
+		s, target, selectErr := selectResultTurn(ctx, h, id, o, selection)
 		if run, ok := pendingCloseRun(s, selectErr, ""); ok {
 			if p := oldestPendingClose(pending, id, run); p.ID != "" {
 				diagnosticf("cx: %s\n", pendingCloseText(p.Source.At))
@@ -1007,7 +1036,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 			return e
 		}
 	}
-	s, target, e := selectResultTurn(ctx, h, id, o.turn, o.runID, selection)
+	s, target, e := selectResultTurn(ctx, h, id, o, selection)
 	if run, ok := pendingCloseRun(s, e, o.runID); ok {
 		o.resultPendingCloseSince = oldestPendingClose(pending, id, run).Source.At
 	}
@@ -1131,23 +1160,32 @@ func collectCommandSummary(ctx context.Context, h endpoint, host, id string, tar
 	return collectedCommandExit(&summary.ResultDetails)
 }
 
-func resultCollectionRetry(host, id string, target observedResult, o ctlOptions, cause error) error {
-	args := []string{"cx", "result", shellQuote(host + ":" + id), "--turn", strconv.FormatInt(target.Number, 10)}
-	if target.RunID != "" {
-		args = append(args, "--run-id", shellQuote(target.RunID))
+func resultRetryCommand(host, id, turn, runID string, o ctlOptions) string {
+	args := []string{"cx", "result", shellQuote(host + ":" + id)}
+	if turn != "" {
+		args = append(args, "--turn", turn)
+		if runID != "" {
+			args = append(args, "--run-id", shellQuote(runID))
+		}
 	}
 	for _, flag := range []struct {
 		name string
 		set  bool
 	}{
 		{"--log", o.log}, {"--json", o.json}, {"--exit-code", o.exitCode},
-		{"--path", o.path}, {"--reads", o.reads}, {"--full", o.full}, {"--summary", o.summary},
+		{"--path", o.path}, {"--reads", o.reads}, {"--full", o.full}, {"--summary", o.summary}, {"--wait", o.wait}, {"--all", o.all},
 	} {
 		if flag.set {
 			args = append(args, flag.name)
 		}
 	}
-	message := fmt.Errorf("collect turn %d for %s: %v\nretry collection: %s", target.Number, id, cause, strings.Join(args, " "))
+	return strings.Join(args, " ")
+}
+
+func resultCollectionRetry(host, id string, target observedResult, o ctlOptions, cause error) error {
+	o.wait = false // This turn has already sealed.
+	retry := resultRetryCommand(host, id, strconv.FormatInt(target.Number, 10), target.RunID, o)
+	message := fmt.Errorf("collect turn %d for %s: %v\nretry collection: %s", target.Number, id, cause, retry)
 	diagnosticf("cx: %s\n", message)
 	return resultTransferInterrupted{fmt.Errorf("%w: %w", ctlExit(9), message)}
 }
