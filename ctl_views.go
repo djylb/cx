@@ -118,14 +118,16 @@ func workDir(dir string, s status) (string, error) {
 	}
 	return dir, nil
 }
-func nodeRows(ctx context.Context, root, p, session, chatProject string, overview bool, jobs ...string) error {
+func nodeRows(ctx context.Context, root, p, session, chatProject, op string, jobs ...string) error {
+	overview := op == "overview"
+	var hidden int
 	ctx = withConfigMemo(ctx)
 	current := executableIdentity() // the cx installed on this node now
 	now := statusTime(ctx)
 	rows := make([]fields, 0) // Encode an empty list as [].
 	var rate any
 	var latest string
-	e := scanSelectedJobs(ctx, root, p, session, jobs, func(s status) (bool, error) {
+	e := scanSelectedJobs(ctx, root, p, session, jobs, &hidden, func(s status) (bool, error) {
 		dir := filepath.Join(root, s.Project, s.Job)
 		b, e := json.Marshal(briefStatus(ctx, dir, s, now))
 		if e != nil {
@@ -240,6 +242,9 @@ func nodeRows(ctx context.Context, root, p, session, chatProject string, overvie
 					row["cache_warning"] = warning
 				}
 			}
+		}
+		if op == "session-rows" {
+			return json.NewEncoder(os.Stdout).Encode(lsSnapshot{Session: session, Hidden: hidden, Jobs: rows})
 		}
 		return json.NewEncoder(os.Stdout).Encode(rows)
 	}

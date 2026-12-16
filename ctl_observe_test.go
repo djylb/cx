@@ -1132,3 +1132,71 @@ func TestRefreshActiveRowsReadsOnlyActiveJobs(t *testing.T) {
 		t.Fatalf("refreshed rows: %v", got)
 	}
 }
+
+func TestBriefSessionListing(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	add := func(job, session string) {
+		t.Helper()
+		s := status{Project: "p", Job: job, Session: session, RunID: job, State: "done", LastEvent: time.Now()}
+		if err := writeFixtureStatus(filepath.Join(root, "p", job), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("outside", "different")
+	cliOutput(t, 0, nil, f.cx, "ls", "--brief", "--all-sessions")
+	add("inside", "fixture")
+	// Reading unrelated request metadata would break the scoped listing.
+	if err := os.WriteFile(filepath.Join(root, "p", "outside", "request.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	live, diag := cliStreams(t, 0, nil, f.cx, "ls", "--brief")
+	if !bytes.Contains(live, []byte("p/inside")) || bytes.Contains(live, []byte("outside")) || !strings.Contains(diag, "1 jobs from other sessions") || strings.Contains(diag, "last successful observation") {
+		t.Fatalf("live: %s %s", live, diag)
+	}
+	hs, err := loadEndpoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hs["local"]
+	if reg := cachedCloseRegistration(h, "local", "p/inside"); reg.RunID != "inside" {
+		t.Fatalf("scoped registration: %+v", reg)
+	}
+	full, err := loadLSSnapshot(h, "local")
+	if err != nil || len(full.Jobs) != 1 || full.Jobs[0]["job"] != "outside" {
+		t.Fatalf("full listing lost: %+v %v", full, err)
+	}
+	if err = os.Rename(root, root+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(root, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		flags        []string
+		want, absent string
+	}{
+		{nil, "inside", "outside"}, {[]string{"--all-sessions"}, "outside", "inside"}, {[]string{"--session", "different"}, "outside", "inside"},
+	} {
+		out := cliOutput(t, 1, nil, f.cx, append([]string{"ls", "--brief", "--json"}, tc.flags...)...)
+		var row fields
+		if err = json.Unmarshal(out, &row); err != nil || row["job"] != tc.want || row["stale"] != true || bytes.Contains(out, []byte(tc.absent)) {
+			t.Fatalf("offline %v: %s %v", tc.flags, out, err)
+		}
+	}
+}
+
+func TestBriefSessionOlderNode(t *testing.T) {
+	f := newControllerFixture(t)
+	setupPrefetchSSH(t, f, `
+case "$request" in
+  *'"session-rows","fixture"'*) echo 'cxrun: invalid job id ""' >&2; exit 1 ;;
+  *'"rows","",""'*) echo '[{"project":"p","job":"live","session":"fixture","status":"running"},{"project":"q","job":"hidden","session":"other","status":"done"}]' ;;
+  *) exit 3 ;;
+esac
+`)
+	out, diag := cliStreams(t, 0, nil, f.cx, "ls", "--host", "remote", "--brief")
+	if !bytes.Contains(out, []byte("p/live")) || bytes.Contains(out, []byte("hidden")) || !strings.Contains(diag, "1 jobs from other sessions") || strings.Contains(diag, "invalid job id") {
+		t.Fatalf("legacy listing: %s %s", out, diag)
+	}
+}

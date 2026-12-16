@@ -69,7 +69,7 @@ func discoverRoute(ctx context.Context, id string) (string, error) {
 	}
 	var found []string
 	for _, name := range slices.Sorted(maps.Keys(hs)) {
-		if snapshot, loadErr := loadLSSnapshot(hs[name], name); loadErr == nil && match(snapshot.Jobs) {
+		if row, _ := loadHostObservation(hs[name], name).listingForJob(id); row != nil {
 			found = append(found, name)
 		}
 	}

@@ -18,13 +18,14 @@ import (
 )
 
 type hostReply struct {
-	pending     map[string]pendingClose
-	pendingPath string
-	e           error
-	name        string
-	sampledAt   time.Time
-	r           reply
-	nodeFacts   bool
+	listingSession string
+	pending        map[string]pendingClose
+	pendingPath    string
+	e              error
+	name           string
+	sampledAt      time.Time
+	r              reply
+	nodeFacts      bool
 }
 
 // hostListingDeadline bounds one host's listing call; on expiry ls shows the cached snapshot.
@@ -169,22 +170,63 @@ func mergeSubmissionRows(ctx context.Context, host, filter string, o ctlOptions,
 }
 
 type lsSnapshot struct {
-	AsOf time.Time `json:"as_of"`
-	Jobs []fields  `json:"jobs"`
+	Session string    `json:"session,omitempty"`
+	Hidden  int       `json:"hidden,omitempty"`
+	AsOf    time.Time `json:"as_of,omitzero"`
+	Jobs    []fields  `json:"jobs"`
 }
 
 var errInvalidLSSnapshot = errors.New("invalid listing snapshot")
 
 func (s lsSnapshot) valid() bool {
-	return !s.AsOf.IsZero() && s.Jobs != nil && !slices.ContainsFunc(s.Jobs, func(row fields) bool { return row == nil })
+	if s.AsOf.IsZero() || s.Jobs == nil || s.Hidden < 0 || s.Session == "" && s.Hidden != 0 {
+		return false
+	}
+	return !slices.ContainsFunc(s.Jobs, func(row fields) bool {
+		return row == nil || s.Session != "" && row["session"] != s.Session
+	})
+}
+
+// A scoped listing is authoritative only for jobs it covers. Do not
+// resurrect an older registration that disappeared from that session.
+func (o hostObservation) listingForJob(id string) (fields, time.Time) {
+	find := func(s *lsSnapshot) fields {
+		if s != nil && s.valid() {
+			for _, row := range s.Jobs {
+				if listingJobID(row) == id {
+					return row
+				}
+			}
+		}
+		return nil
+	}
+	full := find(o.Listing)
+	var stamp time.Time
+	if o.Listing != nil {
+		stamp = o.Listing.AsOf
+	}
+	if scoped := o.SessionListing; scoped != nil && scoped.AsOf.After(stamp) && scoped.valid() {
+		if row := find(scoped); row != nil || full["session"] == scoped.Session {
+			return row, scoped.AsOf
+		}
+	}
+	return full, stamp
 }
 
 func loadLSSnapshot(h endpoint, host string) (lsSnapshot, error) {
-	snapshot := loadHostObservation(h, host).Listing
+	return loadSessionListing(h, host, "")
+}
+
+func loadSessionListing(h endpoint, host, session string) (lsSnapshot, error) {
+	observation := loadHostObservation(h, host)
+	snapshot := observation.Listing
+	if scoped := observation.SessionListing; session != "" && scoped != nil && scoped.Session == session && scoped.valid() && (snapshot == nil || !snapshot.valid() || scoped.AsOf.After(snapshot.AsOf)) {
+		return *scoped, nil
+	}
 	if snapshot == nil {
 		return lsSnapshot{}, os.ErrNotExist
 	}
-	if !snapshot.valid() {
+	if snapshot.Session != "" || !snapshot.valid() {
 		return lsSnapshot{}, errInvalidLSSnapshot
 	}
 	return *snapshot, nil
@@ -195,6 +237,20 @@ func saveLSSnapshot(ctx context.Context, h endpoint, host string, snapshot lsSna
 		return errInvalidLSSnapshot
 	}
 	return updateHostObservation(ctx, h, host, func(observation *hostObservation) {
+		// Bound storage to the most recent session in addition to the complete
+		// listing. Only a full observation can retire unrelated registrations.
+		if snapshot.Session != "" {
+			if full := observation.Listing; full != nil && full.valid() && !snapshot.AsOf.After(full.AsOf) {
+				return
+			}
+			if old := observation.SessionListing; old == nil || !old.valid() || snapshot.AsOf.After(old.AsOf) {
+				observation.SessionListing = &snapshot
+			}
+			return
+		}
+		if old := observation.SessionListing; old != nil && !old.AsOf.After(snapshot.AsOf) {
+			observation.SessionListing = nil
+		}
 		if current := observation.Listing; current == nil || !current.valid() || snapshot.AsOf.After(current.AsOf) {
 			observation.Listing = &snapshot
 			maps.DeleteFunc(observation.Registrations, func(_ string, registration observedRegistration) bool {
@@ -345,17 +401,22 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				if op != "doctor" {
 					args = []string{op, o.project, o.session}
 					if op == "ls" {
-						// Fetch a complete snapshot so it can serve any offline filter.
+						// The full snapshot serves every offline filter.
 						args = []string{"rows", "", ""}
 					}
 					if op == "overview" {
 						args = append(args, chatProject)
 					}
 				}
-				var pendingPath string
+				var listingSession, pendingPath string
 				var pending map[string]pendingClose
 				if op == "ls" {
 					pendingPath, pending = loadPendingCloses(h, name)
+					// Pending close replay needs a complete set of registrations.
+					if o.brief && o.session != "" && o.project == "" && filter == "" && len(o.jobsByHost) == 0 && len(pending) == 0 {
+						listingSession = o.session
+						args = []string{"session-rows", listingSession}
+					}
 				}
 				asOf := observationTime(ctx)
 				callCtx, cancel := ctx, context.CancelFunc(func() {})
@@ -363,7 +424,19 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					// A slow host falls back to its cached snapshot instead of holding up every other host.
 					callCtx, cancel = context.WithTimeout(ctx, hostListingDeadline)
 				}
-				r, e := h.call(callCtx, 30*time.Second, args...)
+				var r reply
+				if listingSession != "" {
+					r, e = h.invokeWithOptions(callCtx, 30*time.Second, invocationOptions{replay: true}, args...)
+					// An older node parses an unknown operation as a direct job command.
+					if e == nil && r.code == 1 && strings.Contains(r.diagnostic, `invalid job id ""`) {
+						listingSession = ""
+						r, e = h.call(callCtx, 30*time.Second, "rows", "", "")
+					} else if r.diagnostic != "" && r.code != 0 {
+						diagnosticf("%s", r.diagnostic)
+					}
+				} else {
+					r, e = h.call(callCtx, 30*time.Second, args...)
+				}
 				cancel()
 				nodeFacts := op == "doctor" && e == nil && r.code == 0
 				if op == "doctor" && e == nil && r.code == missingNodeBinary && h.SSH != "" {
@@ -374,7 +447,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						r.code = 0
 					}
 				}
-				ch <- hostReply{name: name, r: r, e: e, sampledAt: asOf, nodeFacts: nodeFacts, pendingPath: pendingPath, pending: pending}
+				ch <- hostReply{name: name, r: r, e: e, sampledAt: asOf, listingSession: listingSession, nodeFacts: nodeFacts, pendingPath: pendingPath, pending: pending}
 			}()
 		}
 		results := map[string]hostReply{}
@@ -397,7 +470,11 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 			nodeFailed := v.e != nil || v.r.code != 0
 			if nodeFailed {
 				failed = true
-				reports[name] = fields{"error": fmt.Sprintf("node error %v (code %d)", v.e, v.r.code), "jobs": []fields{}}
+				problem := fmt.Sprintf("node exit %d", v.r.code)
+				if v.e != nil {
+					problem = v.e.Error()
+				}
+				reports[name] = fields{"error": problem, "jobs": []fields{}}
 				if op != "ls" {
 					if op == "doctor" {
 						addRecentTransport(name, reports[name])
@@ -441,9 +518,9 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 			var rows []fields
 			var asOf string
 			var cacheErr error
+			var snapshot lsSnapshot
 			if nodeFailed {
-				var snapshot lsSnapshot
-				snapshot, cacheErr = loadLSSnapshot(hs[name], name)
+				snapshot, cacheErr = loadSessionListing(hs[name], name, v.listingSession)
 				if cacheErr == nil {
 					rows = snapshot.Jobs
 					asOf = snapshot.AsOf.Format(time.RFC3339Nano)
@@ -463,16 +540,28 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					diagnosticf("%s: %s (%v)\n", name, problem, reports[name]["error"])
 				}
 			} else {
-				if e := decodeRows(v.r.data, &rows); e != nil {
-					return e
+				if v.listingSession != "" {
+					if e := decodeRows(v.r.data, &snapshot); e != nil {
+						return e
+					}
+					snapshot.AsOf = v.sampledAt
+					if snapshot.Session != v.listingSession || !snapshot.valid() {
+						return errInvalidLSSnapshot
+					}
+					rows = snapshot.Jobs
+				} else {
+					if e := decodeRows(v.r.data, &rows); e != nil {
+						return e
+					}
+					snapshot.AsOf, snapshot.Jobs = v.sampledAt, rows
 				}
 				if err := replayPendingCloses(ctx, hs[name], v.pendingPath, v.pending, rows); err != nil {
 					diagnosticf("%s: pending close queue: %v\n", name, err)
 				}
-				cacheErr = saveLSSnapshot(ctx, hs[name], name, lsSnapshot{
-					AsOf: v.sampledAt,
-					Jobs: rows,
-				})
+				cacheErr = saveLSSnapshot(ctx, hs[name], name, snapshot)
+			}
+			if !o.explicitSession {
+				otherSessions += snapshot.Hidden
 			}
 			if cacheErr != nil && (!nodeFailed || !errors.Is(cacheErr, os.ErrNotExist)) {
 				diagnosticf("%s: ls cache: %v\n", name, cacheErr)

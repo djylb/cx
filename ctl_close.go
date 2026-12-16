@@ -329,22 +329,18 @@ func replayPendingCloses(ctx context.Context, h endpoint, path string, requests 
 
 func cachedCloseRegistration(h endpoint, host, job string) observedRegistration {
 	observed := loadHostObservation(h, host)
-	if registration := observed.Registrations[job]; registration.RunID != "" &&
-		(observed.Listing == nil || registration.AsOf.After(observed.Listing.AsOf)) {
+	row, asOf := observed.listingForJob(job)
+	if registration := observed.Registrations[job]; registration.RunID != "" && registration.AsOf.After(asOf) {
 		return registration
 	}
-	if observed.Listing != nil {
-		for _, row := range observed.Listing.Jobs {
-			if listingJobID(row) == job {
-				run, _ := row["run_id"].(string)
-				session, _ := row["session"].(string)
-				restartsValue, _ := row["restarts"].(json.Number)
-				engineRestartsValue, _ := row["engine_restarts"].(json.Number)
-				restarts, _ := restartsValue.Int64()
-				engineRestarts, _ := engineRestartsValue.Int64()
-				return observedRegistration{RunID: run, Session: session, Restarts: restarts, EngineRestarts: engineRestarts}
-			}
-		}
+	if row != nil {
+		run, _ := row["run_id"].(string)
+		session, _ := row["session"].(string)
+		restartsValue, _ := row["restarts"].(json.Number)
+		engineRestartsValue, _ := row["engine_restarts"].(json.Number)
+		restarts, _ := restartsValue.Int64()
+		engineRestarts, _ := engineRestartsValue.Int64()
+		return observedRegistration{RunID: run, Session: session, Restarts: restarts, EngineRestarts: engineRestarts}
 	}
 	if dir, err := submissionDir(host, job); err == nil {
 		if progress, err := readSubmissionProgress(dir); err == nil && progress.State == "submitted" {

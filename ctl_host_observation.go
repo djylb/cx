@@ -28,6 +28,7 @@ type hostObservation struct {
 	Facts          map[string]factsObservation     `json:"facts,omitempty"`
 	Failures       map[string]probeFailure         `json:"failures,omitempty"`
 	Models         map[string]modelsObservation    `json:"models,omitempty"`
+	SessionListing *lsSnapshot                     `json:"session_listing,omitempty"`
 	Listing        *lsSnapshot                     `json:"listing,omitempty"`
 	WaitAsOf       time.Time                       `json:"wait_as_of,omitzero"`
 }

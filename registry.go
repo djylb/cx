@@ -326,12 +326,12 @@ func walkJobDirs(ctx context.Context, root string, projects []string, visit func
 }
 
 func scanJobs(ctx context.Context, root, project, session string, visit func(status) (bool, error)) error {
-	return scanSelectedJobs(ctx, root, project, session, nil, visit)
+	return scanSelectedJobs(ctx, root, project, session, nil, nil, visit)
 }
 
 // scanSelectedJobs visits only the named job IDs when jobs is non-empty, so a
 // caller can refresh a few jobs without reading every job directory.
-func scanSelectedJobs(ctx context.Context, root, project, session string, jobs []string, visit func(status) (bool, error)) error {
+func scanSelectedJobs(ctx context.Context, root, project, session string, jobs []string, hidden *int, visit func(status) (bool, error)) error {
 	var projects []string
 	if project != "" {
 		projects = []string{project}
@@ -354,8 +354,14 @@ func scanSelectedJobs(ctx context.Context, root, project, session string, jobs [
 		if errors.Is(err, os.ErrNotExist) {
 			return false, false, nil
 		}
-		if err != nil || (project != "" && p != project) || (session != "" && session != s.Session) {
+		if err != nil || (project != "" && p != project) {
 			return true, false, err
+		}
+		if session != "" && session != s.Session {
+			if hidden != nil {
+				*hidden++
+			}
+			return true, false, nil
 		}
 		if _, err = projectJobStatus(ctx, path, &s, id); errors.Is(err, os.ErrNotExist) {
 			return false, false, nil
