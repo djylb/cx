@@ -12,6 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func readTurnPipe(file *os.File, p []byte) (int, error) {
+	return file.Read(p)
+}
+
 // The command is the sole stdin reader. On Darwin select reports named FIFO
 // hangup as readable EOF, which poll and kqueue can miss.
 func readStdin(ctx context.Context, p []byte) (int, error) {

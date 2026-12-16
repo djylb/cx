@@ -485,30 +485,44 @@ func TestClaudeExitGraceMeasuresReadsNotBackpressure(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	})
-	t.Run("inherited-writer", func(t *testing.T) {
-		reader, inherited, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer closeBestEffort(reader)
-		defer closeBestEffort(inherited)
-		ctx, cancel := fixtureContext(t)
-		defer cancel()
-		clock := timeshim.NewFake(time.Now())
-		pipe := &turnOutput{file: reader, grace: time.Second, clock: clock}
-		pipe.childExited()
-		done := make(chan error, 1)
-		go func() { done <- decodeTurnOutput(pipe, func(turnFrame[claudeEvent]) bool { return true }) }()
-		advanceFixture(t, ctx, clock)
-		select {
-		case err := <-done:
-			if !errors.Is(err, io.EOF) {
-				t.Fatalf("idle inherited stdout did not end cleanly: %v", err)
+	for _, name := range []string{"inherited-writer", "exit-during-read"} {
+		t.Run(name, func(t *testing.T) {
+			reader, inherited, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
 			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	})
+			defer closeBestEffort(reader)
+			defer closeBestEffort(inherited)
+			ctx, cancel := fixtureContext(t)
+			defer cancel()
+			clock := timeshim.NewFake(time.Now())
+			pipe := &turnOutput{file: reader, grace: time.Second, clock: clock}
+			if name == "inherited-writer" {
+				pipe.childExited()
+			}
+			done := make(chan error, 1)
+			go func() { done <- decodeTurnOutput(pipe, func(turnFrame[claudeEvent]) bool { return true }) }()
+			if name == "exit-during-read" {
+				if err = awaitFixtureCondition(ctx, func() (bool, error) {
+					pipe.mu.Lock()
+					defer pipe.mu.Unlock()
+					return pipe.reading, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				pipe.childExited()
+			}
+			advanceFixture(t, ctx, clock)
+			select {
+			case err := <-done:
+				if !errors.Is(err, io.EOF) {
+					t.Fatalf("idle inherited stdout did not end cleanly: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
 }
 
 func TestTerminalScansOnlyOutboxSuffixAfterRestart(t *testing.T) {

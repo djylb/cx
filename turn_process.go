@@ -114,7 +114,7 @@ func (p *turnOutput) Read(buf []byte) (int, error) {
 		p.arm()
 	}
 	p.mu.Unlock()
-	n, err := p.file.Read(buf)
+	n, err := readTurnPipe(p.file, buf)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.reading = false
