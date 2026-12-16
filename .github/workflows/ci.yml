@@ -32,7 +32,9 @@ jobs:
           printf '%s\n' "$result"
           if [ "$rc" -eq 3 ]; then
             # Reorder only to reduce size; pointer-byte reports keep the semantic field order.
-            ! printf '%s\n' "$result" | grep -Ev ': [A-Za-z0-9_]+ has [0-9]+ leading bytes of pointer data but optimal value is [0-9]+$'
+            if printf '%s\n' "$result" | grep -Ev ': [A-Za-z0-9_]+ has [0-9]+ leading bytes of pointer data but optimal value is [0-9]+$'; then
+              exit 1
+            fi
           else
             [ "$rc" -eq 0 ]
           fi
@@ -47,14 +49,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The full macOS race suite can exceed 15 minutes across many CLI subprocesses.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 20 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -race -count=1 -timeout 15m ./...
+      - run: go test -race -count=1 -timeout ${{ matrix.os == 'macos-latest' && '25m' || '15m' }} ./...
         shell: bash
   build:
     runs-on: ubuntu-latest

@@ -171,6 +171,19 @@ func writeCredentialFixture(t *testing.T, path, data string, mode fs.FileMode) {
 	}
 }
 
+// The final status is visible before the runner removes its scratch tree.
+// Wait for that removal so the scan still fails on every unexpected I/O error.
+func awaitCredentialFixtureCleanup(t *testing.T, root string, jobs ...string) {
+	t.Helper()
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	for _, job := range jobs {
+		if err := awaitRemovedFixtureFile(ctx, filepath.Join(root, job, jobTempDir)); err != nil {
+			t.Fatalf("waiting for %s scratch cleanup: %v", job, err)
+		}
+	}
+}
+
 func assertJobHasNoCredential(t *testing.T, root string, credentials ...string) {
 	t.Helper()
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -371,6 +384,7 @@ func TestCredentialProfilesCommandCLI(t *testing.T) {
 		if out != tc.echo {
 			t.Fatalf("unexpected output for %s", tc.tag)
 		}
+		awaitCredentialFixtureCleanup(t, root, filepath.Join("p", tc.tag))
 		assertJobHasNoCredential(t, filepath.Join(root, "p", tc.tag), profileValue, hostValue, "wrong-value", "host-side")
 		assertJobHasNoCredential(t, filepath.Join(root, ".work", "p", tc.tag), profileValue, hostValue, "wrong-value", "host-side")
 	}
@@ -504,6 +518,7 @@ exec "$CX_FIXTURE_CODEX" "$@"
 	credentialCLI(t, f, 0, "fork", id, "--job", "child", "--through", "first")
 	h.await("p/child", func(s status) bool { return s.Thread == "child" && s.Profile == "first" })
 	h.await("p/child", func(s status) bool { return s.State == "done" })
+	awaitCredentialFixtureCleanup(t, root, id, "p/child")
 	assertJobHasNoCredential(t, filepath.Join(root, "p"), value)
 	assertJobHasNoCredential(t, filepath.Join(root, ".work", "p"), value)
 }
@@ -542,6 +557,7 @@ printf '{"type":"result","session_id":"fixture-session","result":"%s"}\n' "$AUTH
 	h.await("p/claude", func(s status) bool {
 		return s.State == "done" && s.Profile == "claude-test" && s.Thread == "fixture-session"
 	})
+	awaitCredentialFixtureCleanup(t, root, "p/claude")
 	assertJobHasNoCredential(t, filepath.Join(root, "p", "claude"), value)
 	assertJobHasNoCredential(t, filepath.Join(root, ".work", "p", "claude"), value)
 }
