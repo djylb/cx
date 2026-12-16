@@ -175,8 +175,9 @@ func (m *sshMaster) retire(ctx context.Context) error {
 const (
 	// Leave headroom below OpenSSH's default MaxSessions of ten. Long-lived
 	// observers and streams cannot take the first two slots.
-	sshSessionSlots = 8
-	sshQuerySlots   = 2
+	sshSessionSlots        = 8
+	sshQuerySlots          = 2
+	sshSessionPollInterval = 50 * time.Millisecond
 )
 
 type sshSessionAdmissionError struct{ error }
@@ -196,7 +197,7 @@ func (m *sshMaster) acquireSession(ctx context.Context, long bool) (*os.File, er
 		if slot != nil || e != nil {
 			return slot, e
 		}
-		if e = timeshim.Sleep(ctx, timeshim.Or(contextClock(ctx)), 50*time.Millisecond); e != nil {
+		if e = timeshim.Sleep(ctx, timeshim.Or(contextClock(ctx)), sshSessionPollInterval); e != nil {
 			return nil, e
 		}
 	}

@@ -617,6 +617,10 @@ func (h endpoint) nodeExit(err error) (int, bool) {
 
 func idleCallError(ctx context.Context, step, diag string, err error) error {
 	if cause := ctx.Err(); cause != nil {
+		// The operation can exhaust its budget before an SSH client starts.
+		if admission, ok := errors.AsType[sshSessionAdmissionError](err); ok && errors.Is(admission, context.DeadlineExceeded) {
+			return fmt.Errorf("%s: %w (SSH client not started). For multiple jobs, use one cx wait --any and collect ready turns in small batches", step, admission)
+		}
 		return fmt.Errorf("%s: %w", step, cause)
 	}
 	if errors.Is(err, errWireSilence) {

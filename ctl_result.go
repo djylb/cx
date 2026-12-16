@@ -235,8 +235,7 @@ func sealTurn(ctx context.Context, dir string, s status, n int64) (string, error
 	if readyResult(s) && s.Finished == n {
 		// Fix the turn's state at seal time so later details do not depend on
 		// when the result is first collected.
-		state := s.State
-		meta.ResultDetails = &ResultDetails{commandPrivilege: s.commandPrivilege, Status: &state, ExitCode: s.ExitCode, Engine: s.Engine}
+		meta.ResultDetails = s.resultDetails()
 		if s.Engine == "cmd" && commandFailed(meta.ResultDetails) {
 			meta.FailureContext, e = commandFailureContext(ctx, dir, true)
 			if e != nil {
@@ -403,7 +402,7 @@ func resultArchive(ctx context.Context, folder, dir string, s status, details bo
 	return path, nil
 }
 func nodeResult(ctx context.Context, a []string) error {
-	details, e := resultDetailsArg(a)
+	mode, e := resultTransferMode(a)
 	if e != nil {
 		return e
 	}
@@ -430,6 +429,9 @@ func nodeResult(ctx context.Context, a []string) error {
 	if s.RunID != a[1] {
 		return errors.New("job generation changed")
 	}
+	if mode == "summary" && s.Engine != "cmd" {
+		return errors.New("--summary requires a command job")
+	}
 	folder, e := sealTurn(ctx, dir, s, n)
 	if e != nil {
 		if unavailable, ok := errors.AsType[resultUnavailable](e); ok {
@@ -437,7 +439,10 @@ func nodeResult(ctx context.Context, a []string) error {
 		}
 		return fmt.Errorf("seal result turn: %w", e)
 	}
-	archive, e := resultArchive(ctx, folder, dir, s, details)
+	if mode == "summary" {
+		return writeCommandSummary(ctx, folder, a[0], s, n)
+	}
+	archive, e := resultArchive(ctx, folder, dir, s, mode == "details")
 	if e != nil {
 		return fmt.Errorf("pack result archive: %w", e)
 	}
@@ -445,6 +450,52 @@ func nodeResult(ctx context.Context, a []string) error {
 		return fmt.Errorf("download result archive: %w", e)
 	}
 	return nil
+}
+
+type commandSummary struct {
+	observedResult
+	ResultDetails
+	Job      string `json:"job"`
+	Report   string `json:"report"`
+	Diffstat string `json:"diffstat"`
+}
+
+// A command has one turn. Read its sealed report and compute the cumulative
+// diffstat on the node, leaving both downloadable archive variants untouched.
+func writeCommandSummary(ctx context.Context, folder, id string, s status, n int64) error {
+	target := observedResult{RunID: s.RunID, Number: n, TurnID: s.LastCompleted}
+	var m turnResult
+	if err := readJSON(filepath.Join(folder, "result.json"), &m); err != nil {
+		return err
+	}
+	if err := m.validate(target); err != nil {
+		return err
+	}
+	target.TurnID = m.TurnID
+	// Older manifests did not record the exit status at seal time.
+	if m.ResultDetails == nil && n == s.Finished && readyResult(s) {
+		m.ResultDetails = s.resultDetails()
+	}
+	if m.ResultDetails == nil || m.Engine != "cmd" {
+		return resultUnavailable("sealed command metadata unavailable")
+	}
+	report, err := readSharedFile(filepath.Join(folder, "last.md"))
+	if err != nil {
+		return err
+	}
+	rows := make([]selectedPatch, 0, len(m.Repositories))
+	for _, row := range m.Repositories {
+		rows = append(rows, selectedPatch{turnPatch: row, dir: folder, since: n})
+	}
+	var stat bytes.Buffer
+	if err := writePatches(ctx, &stat, rows, ctlOptions{}); err != nil {
+		return fmt.Errorf("command diffstat: %w", err)
+	}
+	return json.NewEncoder(os.Stdout).Encode(commandSummary{
+		observedResult: target,
+		ResultDetails:  ResultDetails{Status: m.Status, ExitCode: m.ExitCode, Engine: m.Engine, commandPrivilege: m.commandPrivilege},
+		Job:            id, Report: string(report), Diffstat: stat.String(),
+	})
 }
 
 func sendResultArchive(ctx context.Context, archive string, offset int64) error {
@@ -542,6 +593,10 @@ func validateResultTurn(dir string, target observedResult) error {
 	if e := readJSON(filepath.Join(dir, "result.json"), &m); e != nil {
 		return e
 	}
+	return m.validate(target)
+}
+
+func (m *turnResult) validate(target observedResult) error {
 	if m.Turn != target.Number || target.TurnID != "" && m.TurnID != target.TurnID {
 		return errors.New("result manifest does not match the requested turn")
 	}
@@ -872,7 +927,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	}
 	details := o.json || o.log
 	if op == "result" {
-		if o.turn != "" && !o.refresh {
+		if o.turn != "" && !o.refresh && !o.summary {
 			cached, generation, e := cachedResultDir(host, id, o.turn, o.runID, details, o.path)
 			if e != nil {
 				return e
@@ -943,7 +998,7 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 			return ctlSealedPatches(ctx, h, host, id, generation, cached, op, o)
 		}
 	}
-	publish := op == "result" || op == "agent" || op == "patch"
+	publish := (op == "result" && !o.summary) || op == "agent" || op == "patch"
 	var marker string
 	var seen resultReference
 	if publish {
@@ -986,6 +1041,12 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 		return e
 	}
 	o.resultCloseSource = s.CloseSource
+	if o.summary {
+		if s.Engine != "cmd" {
+			return errors.New("--summary requires a command job")
+		}
+		return collectCommandSummary(ctx, h, host, id, target, o)
+	}
 	n := target.Number
 	turn := strconv.FormatInt(n, 10)
 	dest, e := resultDest(host, id, s.RunID, turn)
@@ -1039,6 +1100,37 @@ func ctlResult(ctx context.Context, host, id, op string, o ctlOptions) (err erro
 	return displayTurn(dest, id, op, o)
 }
 
+func collectCommandSummary(ctx context.Context, h endpoint, host, id string, target observedResult, o ctlOptions) error {
+	if o.timeout == "" {
+		var cancel context.CancelFunc
+		ctx, cancel = timeshim.WithTimeout(ctx, timeshim.Or(contextClock(ctx)), collectLimit)
+		defer cancel()
+	}
+	turn := strconv.FormatInt(target.Number, 10)
+	r, err := h.callIdle(ctx, "collect command summary", "result-download", id, target.RunID, turn, "0", "summary")
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ctlExit(9)) || errors.Is(err, ctlExit(124)) {
+			return resultCollectionRetry(host, id, target, o, err)
+		}
+		return err
+	}
+	if r.code != 0 {
+		return r.output()
+	}
+	var summary commandSummary
+	if err = json.Unmarshal(r.data, &summary); err != nil {
+		return fmt.Errorf("decode command summary: %w", err)
+	}
+	if summary.Job != id || summary.Engine != "cmd" || summary.RunID != target.RunID ||
+		summary.Number != target.Number || target.TurnID != "" && summary.TurnID != target.TurnID {
+		return errors.New("command summary does not match the requested job and turn")
+	}
+	if err = r.output(); err != nil || !o.exitCode {
+		return err
+	}
+	return collectedCommandExit(&summary.ResultDetails)
+}
+
 func resultCollectionRetry(host, id string, target observedResult, o ctlOptions, cause error) error {
 	args := []string{"cx", "result", shellQuote(host + ":" + id), "--turn", strconv.FormatInt(target.Number, 10)}
 	if target.RunID != "" {
@@ -1049,7 +1141,7 @@ func resultCollectionRetry(host, id string, target observedResult, o ctlOptions,
 		set  bool
 	}{
 		{"--log", o.log}, {"--json", o.json}, {"--exit-code", o.exitCode},
-		{"--path", o.path}, {"--reads", o.reads}, {"--full", o.full},
+		{"--path", o.path}, {"--reads", o.reads}, {"--full", o.full}, {"--summary", o.summary},
 	} {
 		if flag.set {
 			args = append(args, flag.name)

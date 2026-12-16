@@ -12,8 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/djylb/timeshim"
 )
 
 func TestSSHSessionHolder(t *testing.T) {
@@ -168,6 +171,58 @@ func reserveSSHTestSlots(t *testing.T, ctx context.Context, master sshMaster, n 
 		slots = append(slots, slot)
 	}
 	return slots
+}
+
+func TestResultSSHSessionDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, mode string
+		want               error
+	}{
+		{"observation", `{"run_id":"run","status":"running"}`, "--full", context.DeadlineExceeded},
+		{"download", `{"run_id":"run","status":"waiting","completed_turns":1,"last_completed_turn_id":"first"}`, "--full", ctlExit(9)},
+		{"summary", `{"run_id":"run","engine":"cmd","status":"done","completed_turns":1,"last_completed_turn_id":"1"}`, "--summary", ctlExit(9)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newControllerFixture(t)
+			setupPrefetchSSH(t, f, "printf '%s\\n' "+shellQuote(tc.status)+"\n")
+			ctx, cancel := fixtureContext(t)
+			defer cancel()
+			master := fixtureMaster(t, ctx, "fixture")
+			reserveSSHTestSlots(t, ctx, master, sshSessionSlots-sshQuerySlots, true)
+
+			start := time.Now()
+			clock := timeshim.NewFake(start)
+			args := []string{"result", "remote:p/busy", "--turn", "1", tc.mode, "--timeout", "1m"}
+			if errors.Is(tc.want, context.DeadlineExceeded) {
+				args = append(args, "--wait")
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- controller(clockContext(ctx, clock), args)
+			}()
+			// Wait for the reserved short query to finish and the long call to queue.
+			if err := clock.WaitDeadline(ctx, start.Add(sshSessionPollInterval)); err != nil {
+				t.Fatal(err)
+			}
+			clock.Advance(time.Minute)
+			select {
+			case err := <-done:
+				if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), "waiting for SSH session") ||
+					!strings.Contains(err.Error(), "cx wait --any") {
+					t.Fatalf("result waiting for an SSH slot: %v", err)
+				}
+				if errors.Is(tc.want, ctlExit(9)) && !strings.Contains(err.Error(), "cx result 'remote:p/busy' --turn 1 --run-id 'run' "+tc.mode) {
+					t.Fatalf("missing pinned retry: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			requests, err := os.ReadFile(filepath.Join(f.home, "requests"))
+			if err != nil || bytes.Count(requests, []byte("\n")) != 1 || !bytes.Contains(requests, []byte(`"status"`)) {
+				t.Fatalf("expected only the status request, got %q (%v)", requests, err)
+			}
+		})
+	}
 }
 
 func TestSSHSessionReleasedAfterFailure(t *testing.T) {

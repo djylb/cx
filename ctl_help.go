@@ -67,7 +67,7 @@ var ctlCommands = map[string]ctlCommand{
 	"rebase":       {"JOB TEXT", "Submit a follow-up on a fresh baseline or carry changes to another host.", "turn host profile module-override " + submissionSessionFlags},
 	"reply":        {"JOB [--request ID] (--result JSON|@FILE | --error JSON|@FILE)", "Reply to a pending engine request.", ""},
 	"requests":     {"JOB", "List pending engine requests.", ""},
-	"result":       {"JOB", "Collect a sealed turn and show its report, path, metadata, or log.", "turn run-id full json log exit-code reads all path wait timeout refresh max-bytes"},
+	"result":       {"JOB", "Collect a sealed turn or show a command summary.", "turn run-id full json log exit-code reads all path wait timeout refresh max-bytes summary"},
 	"resume":       {"JOB [--profile NAME] [--model MODEL] [--effort LEVEL|--hard]", "Restart a recoverable agent job with its recorded settings or model and effort overrides.", "profile model effort hard module-override"},
 	"review":       {"JOB --target JSON|@FILE", "Start an engine review.", ""},
 	"rpc":          {"JOB METHOD", "Invoke an engine RPC method.", ""},
@@ -241,7 +241,7 @@ func printCtlHelp(w io.Writer, op string) {
 		}
 		if op == "result" {
 			_, _ = fmt.Fprintln(w, "  9 also covers an interrupted collection with a retry command\n  12 background download in progress\n  124 observation timeout\n  130 observation canceled")
-			_, _ = fmt.Fprintln(w, "  Log and JSON collection exits 0 on success. With --exit-code, a recorded command exit code is returned after output.")
+			_, _ = fmt.Fprintln(w, "  Log, JSON and summary collection exit 0 on success. With --exit-code, a recorded command exit code is returned after output.")
 		}
 		if op == "apply" {
 			_, _ = fmt.Fprintln(w, "  10 changes applied but Git status failed")
@@ -273,6 +273,7 @@ var ctlFlagDescriptions = map[string]string{
 	"no-accept":       "skip acceptance commands",
 	"submission":      "show the originating controller's JSON submission record, including snapshot transfers",
 	"reads":           "show best-effort paths read during the selected turn",
+	"summary":         "show the command report, exit code and diffstat as JSON without downloading the archive",
 	"cache":           "show the last managed-cache scan, measured sizes and pin sources",
 	"cache-reclaim":   "preview reclaiming a registered Cargo cache with a directory identity mismatch",
 	"cache-token":     "reclaim the previewed Cargo cache with `TOKEN` (expires after 10 minutes)",
@@ -287,7 +288,7 @@ var ctlFlagDescriptions = map[string]string{
 	"continue": "continue an existing `JOB`", "cwd": "remote working `DIR` (node default when unset)",
 	"dir": "source `DIR` (defaults to the current directory)", "effort": "reasoning `LEVEL` (engine default, or high with --hard)",
 	"engine": "agent `ENGINE`: " + strings.Join(engineNames(), " or ") + " (default " + defaultEngine + ")", "env": "set `NAME=VALUE` (repeatable)",
-	"exit-code": "return the recorded command exit code after writing --log or --json",
+	"exit-code": "return the recorded command exit code after writing --log, --json or --summary",
 	"messages":  "follow complete agent messages from the event log",
 	"context":   "context `LAYERS` sent to the agent: comma list of shared, project, host, or none (defaults to all)",
 	"latest":    "print only the newest message from each author or job, oldest first (a status board)",
@@ -432,7 +433,7 @@ func ctlFlagHelp(op, key string) string {
 		return fmt.Sprintf("observation `DURATION` (defaults to CXRUN_MONITOR_TIMEOUT or %s)", defaultMonitorTimeout)
 	case "wait":
 		if op == "result" {
-			return "wait for the selected turn to seal and collect it. By default, select the active turn or the latest sealed turn when idle"
+			return "wait for the selected turn to seal and collect it. Defaults to the active turn or latest sealed turn when idle. For multiple jobs, use one cx wait --any and collect ready turns"
 		}
 	case "turn":
 		if op == "result" {

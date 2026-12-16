@@ -47,6 +47,67 @@ func TestCommandResultDetails(t *testing.T) {
 	cliOutput(t, 2, nil, f.cx, "result", job, "--full", "--log")
 }
 
+func TestCommandResultSummary(t *testing.T) {
+	f := newControllerFixture(t)
+	// A caller running under a repository subdirectory must see all paths.
+	caller := t.TempDir()
+	cliOutput(t, 0, nil, "git", "init", "--quiet", caller)
+	subdir := filepath.Join(caller, "subdir")
+	if err := os.Mkdir(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(subdir)
+	const job = "p/summary"
+	src := filepath.Join(f.home, "input")
+	snapWriteTest(t, filepath.Join(src, "original"), "base\n")
+	cliOutput(t, 0, nil, f.cx, "run", "local", src, "summary", "--sync", "--cmd", "--", "sh", "-c",
+		`echo changed > original && mkdir artifacts && echo asset > artifacts/test &&
+		dd if=/dev/zero of=large.pyd bs=1024 count=128 2>/dev/null && echo report; exit 7`)
+	out := cliOutput(t, 0, nil, f.cx, "result", job, "--summary", "--wait", "--turn", "1", "--timeout", "2m")
+	var summary commandSummary
+	if err := json.Unmarshal(out, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Job != job || summary.Engine != "cmd" || summary.Number != 1 || summary.RunID == "" ||
+		summary.ExitCode == nil || *summary.ExitCode != 7 || summary.Status == nil || *summary.Status != "failed" ||
+		!strings.Contains(summary.Report, "report") || !strings.Contains(summary.Diffstat, "original") ||
+		!strings.Contains(summary.Diffstat, "large.pyd") || len(out) > 4096 {
+		t.Fatalf("unexpected command summary: %.4096s", out)
+	}
+	dir := filepath.Join(os.Getenv("CXRUN_STATE"), filepath.FromSlash(job))
+	var s status
+	if err := loadJobStatusInto(dir, &s); err != nil {
+		t.Fatal(err)
+	}
+	work, err := workDir(dir, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest, err := resultDest("local", job, s.RunID, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, details := range []bool{false, true} {
+		archive := resultVariant(filepath.Join(work, "result", "turn-1"), details) + ".tar.gz"
+		for _, path := range []string{archive, resultVariant(dest, details)} {
+			if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+				t.Fatalf("summary should leave %s absent, got %v", path, statErr)
+			}
+		}
+	}
+	cliOutput(t, 2, nil, f.cx, "result", job, "--summary", "--log")
+	got := cliOutput(t, 0, nil, f.cx, "result", job, "--turn", "1", "--run-id", s.RunID, "--full")
+	if !bytes.Contains(got, []byte("artifacts/test (6 bytes)")) {
+		t.Fatalf("missing artifact: %s", got)
+	}
+	if patch := cliOutput(t, 0, nil, f.cx, "patch", job, "--repo", "input", "--full"); !bytes.Contains(patch, []byte("+changed\n")) {
+		t.Fatal("missing patch after command summary")
+	}
+	if again := cliOutput(t, 7, nil, f.cx, "result", job, "--summary", "--turn", "1", "--run-id", s.RunID, "--exit-code"); !bytes.Equal(again, out) {
+		t.Fatal("summary changed after full collection")
+	}
+}
+
 func TestResultPropagatesCommandExitAfterOutput(t *testing.T) {
 	f := newControllerFixture(t)
 	const addr, line = "local:p/exit-result", "command output\n"
@@ -128,6 +189,7 @@ func TestCodexResultDetailsFromSealedTurn(t *testing.T) {
 	if err := writeFixtureStatus(dir, s, "second report\n"); err != nil {
 		t.Fatal(err)
 	}
+	cliOutput(t, 2, nil, f.cx, "result", job, "--summary")
 	cliOutput(t, 0, nil, f.cx, "result", job, "--wait")
 	first := "1\ttime\tturn/started\tfirst\n2\ttime\tturn/completed\tfirst completed\n"
 	second := "3\ttime\tturn/start\treply → second\r\n4\ttime\tturn/completed\tsecond completed\r\n"

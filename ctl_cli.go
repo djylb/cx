@@ -48,7 +48,7 @@ type ctlOptions struct {
 	inplace, interactive, web, hard, network, noNetwork                             bool
 	command, reuse, sync, force, noTools, messages, latest, now                     bool
 	incremental, allowConflicts, brief, usage, active, finished, noAccept, reads    bool
-	exitCode                                                                        bool
+	exitCode, summary                                                               bool
 	waitAll, allSessions                                                            bool
 }
 
@@ -57,7 +57,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 	cmd := ctlCommands[op]
 	bools := map[string]*bool{
 		"usage": &o.usage, "active": &o.active, "finished": &o.finished,
-		"exit-code": &o.exitCode,
+		"exit-code": &o.exitCode, "summary": &o.summary,
 		"no-accept": &o.noAccept, "reads": &o.reads,
 		"incremental": &o.incremental, "allow-conflicts": &o.allowConflicts,
 		"submission": &o.submission, "all": &o.all, "clean-base": &o.cleanBase, "committed": &o.committed,
@@ -345,17 +345,17 @@ func parseCtl(op string, args []string) (ctlOptions, error) {
 		if o.all && (!o.reads || o.turn != "") {
 			return o, errors.New("--all requires --reads without --turn")
 		}
-		if o.exitCode && !o.log && !o.json {
-			return o, errors.New("--exit-code requires --log or --json")
+		if o.exitCode && !o.log && !o.json && !o.summary {
+			return o, errors.New("--exit-code requires --log, --json or --summary")
 		}
 		var outputModes int
-		for _, enabled := range []bool{o.full, o.json, o.log, o.path, o.reads} {
+		for _, enabled := range []bool{o.full, o.json, o.log, o.path, o.reads, o.summary} {
 			if enabled {
 				outputModes++
 			}
 		}
 		if outputModes > 1 {
-			return o, errors.New("--full, --json, --log, --path and --reads are mutually exclusive")
+			return o, errors.New("--full, --json, --log, --path, --reads and --summary are mutually exclusive")
 		}
 	}
 	if o.max < 0 {

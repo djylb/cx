@@ -151,6 +151,11 @@ type ResultDetails struct {
 	FailureContext string  `json:"failure_context,omitempty"`
 }
 
+func (s status) resultDetails() *ResultDetails {
+	state := s.State
+	return &ResultDetails{commandPrivilege: s.commandPrivilege, Status: &state, ExitCode: s.ExitCode, Engine: s.Engine}
+}
+
 // The detailed archive includes the same sealed turn plus a log. Its separate
 // name keeps previously advertised byte offsets valid for both variants.
 func resultVariant(path string, details bool) string {
@@ -160,14 +165,14 @@ func resultVariant(path string, details bool) string {
 	return path
 }
 
-func resultDetailsArg(a []string) (bool, error) {
+func resultTransferMode(a []string) (string, error) {
 	switch {
 	case len(a) == 4:
-		return false, nil
-	case len(a) == 5 && a[4] == "details":
-		return true, nil
+		return "", nil
+	case len(a) == 5 && (a[4] == "details" || a[4] == "summary" && a[3] == "0"):
+		return a[4], nil
 	default:
-		return false, errors.New("invalid result transfer arguments")
+		return "", errors.New("invalid result transfer arguments")
 	}
 }
 

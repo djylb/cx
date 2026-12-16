@@ -311,7 +311,8 @@ esac
 `)
 	err := expireResultOperation(t, entered, 9, "remote:p/result-deadline", "--wait", "--turn", "1", "--full")
 	retry := "cx result 'remote:p/result-deadline' --turn 1 --run-id 'run' --full"
-	if !strings.Contains(err.Error(), "prepare result archive") || !strings.Contains(err.Error(), retry) {
+	if !strings.Contains(err.Error(), "prepare result archive") || !strings.Contains(err.Error(), retry) ||
+		strings.Contains(err.Error(), "waiting for SSH session") {
 		t.Fatalf("timeout did not identify the pinned retry: %v", err)
 	}
 	out, diag := cliStreams(t, 2, nil, f.cx, "result", "remote:p/result-deadline", "--run-id", "replaced-run", "--turn", "1")

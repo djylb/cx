@@ -331,7 +331,15 @@ func writePatches(ctx context.Context, out io.Writer, rows []selectedPatch, o ct
 				return e
 			}
 		} else {
-			cmd := exec.CommandContext(ctx, "git", "apply", "--stat", p)
+			// Inside a Git subdirectory, git apply silently skips paths
+			// outside that prefix. Read the stat from the patch directory.
+			dir, err := filepath.Abs(row.dir)
+			if err != nil {
+				return err
+			}
+			cmd := exec.CommandContext(ctx, "git", "apply", "--stat", "--", row.Patch)
+			cmd.Dir = dir
+			cmd.Env = append(cmd.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
 			cmd.Stdout = out
 			cmd.Stderr = os.Stderr
 			if e := cmd.Run(); e != nil {

@@ -183,6 +183,9 @@ Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not
   ```
 
   Prefer `--job` over the positional `cx wait JOB` form.
+- **Collecting a batch.** Each remote `cx result JOB --wait` can hold an SSH session while its turn runs. Downloads and snapshot transfers share those slots. A single `cx wait --any` polls once per host. When a completion arrives, collect that turn with `cx result HOST:P/J --turn N --full` and reuse the same wait cursor. If many turns are ready, collect a few at a time.
+
+  `waiting for SSH session` followed by `SSH client not started` means the controller's deadline expired before that request left the machine. Reduce concurrent waits and transfers. For exit 9, use the printed retry command with the same `--run-id` and `--turn`. For exit 124 during observation, resume watching with `cx wait --any`. Check `cx ls --brief` for already completed turns when starting a new cursor.
 - **Several waiters.** All waits in one session share the cursor `default`. Give each waiter (for example each subagent) its own `--cursor NAME`. "another process is waiting on cursor" means another wait on that cursor is still alive; the lock is released as soon as its holder exits. A wait also exits on its own a few seconds after the process that started it exits, so an ended session or killed background task does not keep a cursor busy.
 - **Command jobs that print nothing.** A command job with neither output nor work for 15 minutes (`--quiet-timeout`, default 15m) is marked `stalled`. CPU use or new processes in the job's process tree count as work, so a slow step piped through `tail` keeps running. A command that waits without using CPU, such as a long network transfer, still needs output or a higher `--quiet-timeout`.
 - **Waiting for jobs or processes.** Wait for jobs with `cx wait`, not a shell loop. Never poll with `until ! pgrep -f PATTERN`: the pattern also matches the loop's own shell, so the loop never ends and leaves an orphan. Wait for a local process you started with the shell's `wait PID`.
@@ -299,6 +302,25 @@ If the node is unreachable, `cx close JOB` queues the request on the controller 
 
 ## Troubleshoot
 
+### Linux socket tests hitting EMFILE
+
+If a test opening many sockets reports `EMFILE` (errno 24, too many open files), check the open-file limits inside the command job. A login shell can have different limits. This example raises the soft limit only for the test and its children when it is below 8192. Choose a value that fits the test and stays within the hard limit.
+
+```sh
+cx run HOST DIR socket-check --cmd -- bash -c '
+  soft=$(ulimit -Sn)
+  echo "nofile soft=$soft hard=$(ulimit -Hn)"
+  if [ "$soft" != unlimited ] && [ "$soft" -lt 8192 ]; then
+    ulimit -Sn 8192 || exit 1
+  fi
+  exec cargo test
+'
+```
+
+If the hard limit is lower, reduce test concurrency or choose another host. This command leaves the host configuration unchanged.
+
+### Common symptoms
+
 | Symptom | Cause and action |
 | --- | --- |
 | Submission or `wait` exits 13, or the job shows `queued` | Read `queue_reason`. If disk space is below the node's minimum, free space on that host (`cx hosts HOST` shows free bytes). For a slot, FIFO or load delay, an urgent job can use `--now` or `cx admit JOB`. |
@@ -333,6 +355,8 @@ Use `cx status HOST` for a JSON listing of jobs across sessions on a configured 
 ## Collect, review, and clean up
 
 1. Use `cx result JOB` to collect and preview a sealed turn. Add `--full` for the full report, `--path` for its absolute local path on one line, `--json` for metadata and artifact paths, or `--log` for the full log. Use `--turn N` to select a turn. By default, cx selects the active turn or the latest sealed turn if the job is idle. Add `--wait` to wait for the selected turn to seal. The overall deadline covers status lookup, waiting, and collection. It defaults to `CXRUN_MONITOR_TIMEOUT` or 24 hours. Collection also has a per-turn limit of `CX_COLLECT_LIMIT` seconds (30 minutes by default). An explicit `--timeout` sets the overall deadline and overrides the collection limit. Result node calls time out after 120 seconds without progress by default. Set `CX_TRANSFER_IDLE` in seconds to change this window. Exit 124 indicates an observation deadline, including during status lookup without `--wait`. An interrupted archive transfer or collection deadline exits 9 and gives a retry command pinned to the original run and turn. Remaining collection errors and unavailable results exit 44 with a reason. If the job ended before sealing the requested agent turn, use `cx patch JOB --refresh --full` before closing to export the retained snapshot worktree. `--path` can reuse a cached report and downloads the standard archive on a cache miss.
+
+   For a command check with large build outputs, use `cx result JOB --wait --summary` directly. It returns JSON with the command report (up to the last 64 KiB of output), exit code and diffstat without transferring patches or artifacts. Add `--exit-code` to propagate the command exit code. Keep the job available for `cx result JOB --run-id ID --turn N --full` using the returned identifiers. A separate `cx wait JOB` can prefetch the archive.
 
    For command jobs, the result reports the process exit code. For failures, it can also show a short log excerpt near the last reported nonzero exit or the first error line. JSON exposes these as `exit_code` and `failure_context`. Use `--log` to read the entire captured output.
 2. Inspect all changed repositories with `cx patch JOB`, or use `cx patch JOB --full --repo PATH` for a single repository. Use `cx apply JOB` to apply changes across all repositories or add `--repo PATH` to select one. Commit through the project's Git workflow.
