@@ -640,25 +640,25 @@ func TestSealWaitsForConcurrentSeal(t *testing.T) {
 	go func() {
 		_, sealErr := sealTurn(clockContext(ctx, clock), r.dir, s, 1)
 		done <- sealErr
+		cancel() // Also wake the clock waiter if sealing returns early.
 	}()
-	// The other seal outlasts the old fixed lock wait.
-	for clock.Now().Before(start.Add(10 * time.Second)) {
-		select {
-		case err = <-done:
-			t.Fatalf("seal returned while another seal held the lock: %v", err)
-		default:
-		}
-		if err = clock.WaitPending(ctx, 1); err != nil {
-			t.Fatal(err)
-		}
-		clock.Advance(time.Second)
+	// The collection deadline is also pending. Wait for the lock poll itself
+	// before advancing time, then for a new poll while the lock is still held.
+	const poll = 20 * time.Millisecond
+	if err = clock.WaitDeadline(ctx, start.Add(poll)); err == nil {
+		clock.Advance(10 * time.Second) // Outlast the old fixed lock wait.
+		err = clock.WaitDeadline(ctx, clock.Now().Add(poll))
 	}
 	closeBestEffort(held)
-	// One more poll interval lets the waiter take the released lock.
-	if err = clock.WaitPending(ctx, 1); err != nil {
-		t.Fatal(err)
+	if err != nil {
+		select {
+		case sealErr := <-done:
+			t.Fatalf("seal returned while another seal held the lock: %v", sealErr)
+		default:
+			t.Fatal(err)
+		}
 	}
-	clock.Advance(20 * time.Millisecond)
+	clock.Advance(poll)
 	if err = <-done; err != nil {
 		t.Fatalf("seal after concurrent seal: %v", err)
 	}
