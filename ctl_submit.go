@@ -961,20 +961,19 @@ func verifySourceBase(ctx context.Context, src string, req *jobSubmission, o ctl
 		if o.snapshot == "" && head != *r.Head {
 			return fmt.Errorf("HEAD moved: %s", r.Path)
 		}
-		dirty, e := r.sourceStatus(g)
-		if e != nil {
-			return e
-		}
-		if dirty != "" {
-			if o.cleanBase {
+		// Only the clean-base policy also checks the current checkout.
+		// A reused or committed snapshot may never have contained its drafts.
+		if o.cleanBase {
+			dirty, err := r.sourceStatus(g)
+			if err != nil {
+				return err
+			}
+			if dirty != "" {
 				first, _, _ := strings.Cut(dirty, "\x00")
 				return fmt.Errorf("dirty source: %s: Git status %q", r.Path, first)
 			}
-			diagnosticf("cx: uncommitted changes in %s; using frozen worktree\n", r.Path)
-			reportUntrackedIncluded(r.Path, dirty)
-			continue
 		}
-		path, e := r.frozenChange(g)
+		path, added, e := r.frozenChange(g)
 		if e != nil {
 			return e
 		}
@@ -982,28 +981,17 @@ func verifySourceBase(ctx context.Context, src string, req *jobSubmission, o ctl
 			if o.cleanBase {
 				return fmt.Errorf("dirty source: %s: frozen snapshot differs from its Git base at %q", r.Path, path)
 			}
-			diagnosticf("cx: frozen snapshot of %s differs from its Git base at %q\n", r.Path, path)
+			if len(added) == 0 {
+				diagnosticf("cx: frozen snapshot of %s differs from its Git base at %q\n", r.Path, path)
+				continue
+			}
+			shown := added[:min(len(added), 5)]
+			more := ""
+			if len(added) > len(shown) {
+				more = fmt.Sprintf(" and %d more", len(added)-len(shown))
+			}
+			diagnosticf("cx: %s: frozen snapshot includes %d added file(s) relative to its Git base: %q%s\n", r.Path, len(added), shown, more)
 		}
 	}
 	return nil
-}
-
-// reportUntrackedIncluded names untracked files the frozen worktree carries, so
-// a draft that was not meant for the job is noticed at submit time.
-func reportUntrackedIncluded(repo, porcelain string) {
-	var untracked []string
-	for entry := range strings.SplitSeq(porcelain, "\x00") {
-		if name, ok := strings.CutPrefix(entry, "?? "); ok {
-			untracked = append(untracked, name)
-		}
-	}
-	if len(untracked) == 0 {
-		return
-	}
-	shown := untracked[:min(len(untracked), 5)]
-	more := ""
-	if len(untracked) > len(shown) {
-		more = fmt.Sprintf(" and %d more", len(untracked)-len(shown))
-	}
-	diagnosticf("cx: %s: %d untracked file(s) included: %s%s (ignore or move files the job should not see)\n", repo, len(untracked), strings.Join(shown, ", "), more)
 }

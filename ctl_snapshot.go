@@ -71,7 +71,7 @@ func describeSnapshotRepository(source snapGit, store string, r SnapshotRepo) (s
 		row.SourceDirty = &dirty
 	}
 	if r.Base != "" {
-		change, err := r.frozenChange(source)
+		change, _, err := r.frozenChange(source)
 		if err != nil {
 			return row, err
 		}

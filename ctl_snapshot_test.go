@@ -200,3 +200,42 @@ func TestSnapshotJSONSelectedWorktrees(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmitReportsOnlyFrozenAdditions(t *testing.T) {
+	f := newControllerFixture(t)
+	t.Setenv("CX_SNAPSHOT_STORE", filepath.Join(f.home, "snapshots"))
+	t.Setenv("GOWORK", "off")
+	src := filepath.Join(f.home, "source")
+	snapWriteTest(t, filepath.Join(src, "tracked"), "base\n")
+	cliOutput(t, 0, nil, "git", "-C", src, "init", "-q")
+	cliOutput(t, 0, nil, "git", "-C", src, "add", ".")
+	cliOutput(t, 0, nil, "git", "-C", src, "-c", "user.name=fixture", "-c", "user.email=test@invalid", "commit", "-qm", "base")
+	cliOutput(t, 0, nil, f.cx, "project", "init", "frozen", "--repo", src)
+	snapWriteTest(t, filepath.Join(src, "draft"), "draft\n")
+	freeze := func(flags ...string) string {
+		t.Helper()
+		return strings.TrimSpace(string(cliOutput(t, 0, nil, f.cx, append([]string{"snapshot", src, "--project", "frozen"}, flags...)...)))
+	}
+	committed, dirty := freeze("--committed"), freeze()
+	if err := os.Remove(filepath.Join(src, "draft")); err != nil {
+		t.Fatal(err)
+	}
+	snapWriteTest(t, filepath.Join(src, "later"), "later\n")
+	for _, tc := range []struct {
+		tag       string
+		flags     []string
+		check     string
+		wantDraft bool
+	}{
+		{"reuse", []string{"--snapshot", committed}, "test ! -e draft", false},
+		{"direct", []string{"--committed"}, "test ! -e draft", false},
+		{"dirty", []string{"--snapshot", dirty}, "test -f draft", true},
+	} {
+		args := append([]string{"run", "local", src, tc.tag, "--project", "frozen", "--cmd", "--timeout", "10s"}, tc.flags...)
+		_, diag := cliStreams(t, 0, nil, f.cx, append(args, "--", "sh", "-c", "test ! -e later && "+tc.check)...)
+		if strings.Contains(diag, "later") || strings.Contains(diag, "using frozen worktree") || strings.Contains(diag, "draft") != tc.wantDraft {
+			t.Fatalf("%s: %s", tc.tag, diag)
+		}
+		cliOutput(t, 0, nil, f.cx, "wait", "local:frozen/"+tc.tag, "--timeout", "20s")
+	}
+}

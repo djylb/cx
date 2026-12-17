@@ -671,6 +671,16 @@ esac
 	}
 }
 
+func TestTailMissingRegistration(t *testing.T) {
+	f := newControllerFixture(t)
+	for _, mode := range []string{"--from-start", "--raw", "--messages"} {
+		_, diag := cliStreams(t, 11, nil, f.cx, "tail", "local:p/missing", mode, "--timeout", "5s")
+		if !strings.Contains(diag, "local:p/missing not registered") || strings.Contains(diag, "file does not exist") {
+			t.Fatalf("%s: %s", mode, diag)
+		}
+	}
+}
+
 func TestTailCommandJobShowsOutput(t *testing.T) {
 	f := newControllerFixture(t)
 	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "echo", "--wait", "--", "/bin/echo", "command output")

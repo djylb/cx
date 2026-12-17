@@ -75,7 +75,7 @@ func (pos *tailPosition) readState(observer *jobStateObserver) error {
 		return err
 	}
 	if observer.s.State == "" {
-		return os.ErrNotExist
+		return errNotRegistered
 	}
 	if pos.DirectoryID == "" {
 		pos.DirectoryID = observer.identity.key
@@ -290,6 +290,9 @@ func follow(ctx context.Context, h endpoint, name, id string, o ctlOptions) erro
 		}
 		var ex *exec.ExitError
 		if errors.As(processErr, &ex) && ex.ExitCode() != 255 {
+			if ex.ExitCode() == 11 {
+				diagnosticf("cx: %s:%s not registered; check the host or wait for registration before retrying cx tail HOST:PROJECT/TAG\n", name, id)
+			}
 			diagnosticf("%s", cleanDiag(diag.Bytes()))
 			return ctlExit(ex.ExitCode())
 		}

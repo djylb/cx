@@ -43,7 +43,7 @@ func TestFrozenChangeAfterSourceMoves(t *testing.T) {
 	commit()
 	check := func(r SnapshotRepo, want string) {
 		t.Helper()
-		if got, err := r.frozenChange(g); err != nil || got != want {
+		if got, _, err := r.frozenChange(g); err != nil || got != want {
 			t.Fatalf("frozen change = %q, %v; want %q", got, err, want)
 		}
 	}

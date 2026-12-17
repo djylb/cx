@@ -64,27 +64,41 @@ func frozenTreeChanges(g snapGit, oldOID, newOID string, pathspecs []string) ([]
 	return changes, nil
 }
 
-// Return the first frozen path that differs under the source repository's Git
-// rules. Frozen blobs preserve worktree bytes, including CRLF and encodings.
+// Return a differing path and all additions relative to the frozen Git base.
+// Frozen blobs preserve worktree bytes, including CRLF and encodings.
 // A temporary base index supplies the original attributes even after HEAD moves.
-func (r SnapshotRepo) frozenChange(source snapGit) (string, error) {
+func (r SnapshotRepo) frozenChange(source snapGit) (string, []string, error) {
 	if r.Base == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	store, err := snapStore()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	mirror := snapGit{ctx: source.ctx, dir: r.bare(store)}
 	changes, err := frozenTreeChanges(mirror, r.Base, r.OID, r.excludeIncludes(nil))
 	if err != nil || len(changes) == 0 {
-		return "", err
+		return "", nil, err
 	}
+	var added []string
+	for _, change := range changes {
+		if change.oldMode == "000000" {
+			added = append(added, change.path)
+		}
+	}
+	if len(added) > 0 {
+		return added[0], added, nil
+	}
+	first, err := r.normalizedChange(source, mirror, changes)
+	return first, nil, err
+}
+
+func (r SnapshotRepo) normalizedChange(source, mirror snapGit, changes []frozenTreeChange) (string, error) {
 	var paths bytes.Buffer
 	for _, change := range changes {
 		// Git can normalize a regular worktree file, including a symlink
-		// placeholder. Additions, deletions and changed links are conclusive.
-		if change.oldMode == "000000" || change.newMode != "100644" && change.newMode != "100755" {
+		// placeholder. Deletions and changed links are conclusive.
+		if change.newMode != "100644" && change.newMode != "100755" {
 			return change.path, nil
 		}
 		paths.WriteString(change.path)
