@@ -703,3 +703,14 @@ func TestFinishedJobRemovesScratchDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestActiveRowsSkipFinishedJobs(t *testing.T) {
+	f := newControllerFixture(t)
+	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "finished", "--wait", "--", "/bin/echo", "done")
+	if all := cliOutput(t, 0, nil, f.cx, "node", "rows", "", ""); !bytes.Contains(all, []byte(`"finished"`)) {
+		t.Fatalf("full rows miss the finished job: %s", all)
+	}
+	if active := cliOutput(t, 0, nil, f.cx, "node", "active-rows"); string(bytes.TrimSpace(active)) != "[]" {
+		t.Fatalf("active rows = %s", active)
+	}
+}

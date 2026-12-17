@@ -128,6 +128,10 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 	var rate any
 	var latest string
 	e := scanSelectedJobs(ctx, root, p, session, jobs, &hidden, func(s status) (bool, error) {
+		if op == "active-rows" && s.final {
+			// Only running, queued and waiting jobs: a small answer over slow links.
+			return false, nil
+		}
 		dir := filepath.Join(root, s.Project, s.Job)
 		b, e := json.Marshal(briefStatus(ctx, dir, s, now))
 		if e != nil {
