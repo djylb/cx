@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"syscall"
 )
@@ -42,3 +43,6 @@ func signalIdentity(pid int, start uint64, force bool) error {
 	}
 	return syscall.Kill(pid, unixSignal(force))
 }
+
+// quitSignal asks a process to dump its state; Go programs print all goroutine stacks.
+var quitSignal os.Signal = syscall.SIGQUIT

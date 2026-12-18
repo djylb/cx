@@ -41,6 +41,17 @@ func commandFixture(args []string) int {
 		return 37
 	case "silent":
 		time.Sleep(fixtureLimit)
+	case "artifacts":
+		if !filepath.IsAbs(os.Getenv("CX_ARTIFACTS")) {
+			return 2
+		}
+		if err := os.MkdirAll(os.Getenv("CX_ARTIFACTS"), 0700); err != nil {
+			return 2
+		}
+		if err := os.WriteFile(filepath.Join(os.Getenv("CX_ARTIFACTS"), "race.json"), []byte("{}"), 0600); err != nil {
+			return 2
+		}
+		return 0
 	case "after-parent":
 		ctx, cancel := context.WithTimeout(context.Background(), fixtureLimit)
 		defer cancel()
@@ -288,6 +299,15 @@ func TestCommandAfterSubmitterExits(t *testing.T) {
 		t.Fatal(out, err)
 	}
 }
+func TestCommandArtifactsDir(t *testing.T) {
+	h := commands(t)
+	h.start("art", nil, "artifacts")
+	h.cli(0, "wait", "--job", "p/art")
+	if _, err := os.Stat(filepath.Join(h.work, "artifacts", "race.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCommandQuietWatchdog(t *testing.T) {
 	h := commands(t)
 	advance := h.clockJob("quiet")

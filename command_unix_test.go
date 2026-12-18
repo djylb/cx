@@ -142,3 +142,22 @@ func TestStalledCommandReapsOtherGroups(t *testing.T) {
 		t.Fatal("child in another process group survived the stall")
 	}
 }
+
+// A stalled command gets SIGQUIT first, so a Go program prints its goroutine
+// stacks into the job log, and the verdict states the silence and the limit.
+func TestStalledCommandDumpsStacks(t *testing.T) {
+	h := commands(t)
+	advance := h.clockJob("dump")
+	h.start("dump", []string{"--quiet-timeout", "250ms"}, "silent")
+	advance(commandPollInterval, 250*time.Millisecond)
+	if out := h.cli(3, "wait", "--job", "p/dump"); !strings.Contains(out, "status=stalled") {
+		t.Fatal(out)
+	}
+	log, err := os.ReadFile(filepath.Join(h.root, "p", "dump", "output.log"))
+	if err != nil || !strings.Contains(string(log), "goroutine ") {
+		t.Fatalf("no goroutine dump in output: %v\n%s", err, log)
+	}
+	if s := h.status("dump"); !strings.Contains(s.Error, "--quiet-timeout 250ms") {
+		t.Fatalf("stall error %q", s.Error)
+	}
+}

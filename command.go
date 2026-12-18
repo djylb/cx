@@ -153,7 +153,13 @@ func (r *runner) serveCommand() (err error) {
 		cmd = commandArgv(r.c.Argv, r.c.Shell)
 	}
 	cmd.Dir = r.c.Dir
+	// Files written here come back with the result, like a model job's artifacts/.
+	artifacts, err := filepath.Abs(filepath.Join(r.c.Dir, "artifacts"))
+	if err != nil {
+		return err
+	}
 	r.c.mark(cmd, r.dir)
+	cmd.Env = append(cmd.Env, "CX_ARTIFACTS="+artifacts)
 	if search {
 		name := cmd.Args[0]
 		cmd.Path = resolveJobExecutable(name, cmd.Environ())
@@ -196,7 +202,7 @@ func (r *runner) serveCommand() (err error) {
 	// A command whose output is buffered (for example piped through tail)
 	// still counts as active while its processes use CPU.
 	var cpu cpuSample
-	var cpuAt time.Time
+	var cpuAt, quitAt time.Time
 	poll := func() error {
 		if end := out.length(); end != size {
 			size = end
@@ -216,7 +222,23 @@ func (r *runner) serveCommand() (err error) {
 		} else if ok {
 			return errQueuedClose
 		}
+		// Once the dump was requested the verdict stands: the dump itself is output.
+		if !quitAt.IsZero() {
+			if timeshim.Since(clock, quitAt) < stallDumpGrace {
+				return nil
+			}
+			return errStalled
+		}
 		if r.c.Quiet > 0 && timeshim.Since(clock, lastOutput) >= r.c.Quiet {
+			r.s.Error = fmt.Sprintf("stalled: no output or CPU work for %s (--quiet-timeout %s)", timeshim.Since(clock, lastOutput).Round(time.Second), r.c.Quiet)
+			if runtime.GOOS != "windows" {
+				// Ask the processes to report where they are before they are
+				// stopped: Go programs print every goroutine's stack on SIGQUIT.
+				quitAt = clock.Now()
+				_ = r.note("command/stall", r.s.Error+"; sending SIGQUIT")
+				r.signalJobProcesses(quitSignal)
+				return nil
+			}
 			return errStalled
 		}
 		return nil
@@ -232,6 +254,10 @@ func (r *runner) serveCommand() (err error) {
 	}
 	if errors.Is(outputErr, errManagedReap) {
 		defer func() { err = errors.Join(err, outputErr) }()
+	}
+	if stopErr == nil && !quitAt.IsZero() {
+		// The command exited on SIGQUIT after the stall verdict.
+		stopErr = errStalled
 	}
 	if stopErr == nil {
 		if r.s.ExitCode == nil {
@@ -269,6 +295,22 @@ func (r *runner) serveCommand() (err error) {
 }
 
 var errReapDeadline = errors.New("process reap deadline")
+
+// stallDumpGrace lets processes write their SIGQUIT dumps before a stalled
+// command is stopped.
+const stallDumpGrace = 10 * time.Second
+
+// signalJobProcesses sends sig to every process of this run except the runner.
+func (r *runner) signalJobProcesses(sig os.Signal) {
+	for _, p := range r.inventory().Processes {
+		if p.PID == os.Getpid() {
+			continue
+		}
+		if proc, err := os.FindProcess(p.PID); err == nil && sameProcess(p.Start, processStart(p.PID)) {
+			_ = proc.Signal(sig)
+		}
+	}
+}
 
 func waitProcess(cmd *exec.Cmd, limit time.Duration, clock timeshim.Clock) error {
 	done := make(chan error, 1)

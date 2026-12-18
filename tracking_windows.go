@@ -235,3 +235,6 @@ func filetimeSpan(t windows.Filetime) time.Duration {
 
 // fillCPU is a no-op: the process scan already reads CPU time.
 func fillCPU([]process) error { return nil }
+
+// quitSignal is unused on Windows, which has no SIGQUIT; stalled commands stop directly.
+var quitSignal = os.Interrupt

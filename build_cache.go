@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/djylb/timeshim"
@@ -1804,4 +1805,40 @@ func emptyCacheTree(ctx context.Context, dir *os.Root, expected string, mount ui
 		return removeCacheTree(ctx, dir, cacheIdentityFile, "", mount, mountID, writable)
 	}
 	return nil
+}
+
+// userGoCacheCleaned rate-limits cleanUserGoCache across the jobs of one node process.
+var userGoCacheCleaned struct {
+	sync.Mutex
+	at time.Time
+}
+
+// cleanUserGoCache empties the host user's own Go build cache when cx's
+// managed caches could not bring the disk above min_free_bytes. Builds outside
+// cx (development, release gates) fill that cache without bound; it only
+// costs a rebuild. It returns the cleaned directory, or "" when nothing ran.
+func cleanUserGoCache(ctx context.Context, root string) (string, error) {
+	userGoCacheCleaned.Lock()
+	defer userGoCacheCleaned.Unlock()
+	if !userGoCacheCleaned.at.IsZero() && time.Since(userGoCacheCleaned.at) < 10*time.Minute {
+		return "", nil
+	}
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		return "", nil
+	}
+	out, err := exec.CommandContext(ctx, gobin, "env", "GOCACHE").Output()
+	cache := strings.TrimSpace(string(out))
+	if err != nil || cache == "" || cache == "off" {
+		return "", err
+	}
+	// cx's own partitions are rotated by cache maintenance, never cleaned here.
+	if rel, relErr := filepath.Rel(root, cache); relErr == nil && filepath.IsLocal(rel) {
+		return "", nil
+	}
+	userGoCacheCleaned.at = time.Now()
+	if out, err = exec.CommandContext(ctx, gobin, "clean", "-cache").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return cache, nil
 }

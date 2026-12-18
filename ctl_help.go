@@ -422,7 +422,7 @@ func ctlFlagHelp(op, key string) string {
 	case "now":
 		return "start without waiting for admission slots, earlier queued jobs, or the load check (the disk minimum still applies)"
 	case "quiet-timeout":
-		return fmt.Sprintf("command output inactivity `DURATION` (defaults to %s)", defaultQuiet)
+		return fmt.Sprintf("command output inactivity `DURATION` (defaults to %s; 0 turns it off)", defaultQuiet)
 	case "timeout":
 		if op == "exec" || op == "run" {
 			return "command runtime `DURATION` (defaults to no deadline)"
