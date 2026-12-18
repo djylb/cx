@@ -519,6 +519,9 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, member s
 			if _, e = stage.get("update-ref", ref, oid); e != nil {
 				return r, e
 			}
+			if e = touchSnapshotRef(bare, oid); e != nil {
+				return r, e
+			}
 			fetch = append(fetch, ref+":"+ref)
 		}
 	}

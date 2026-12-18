@@ -425,6 +425,10 @@ func controller(ctx context.Context, a []string) error {
 	if op == "project" {
 		return ctlProject(ctx, a[1:])
 	}
+	if op == "snapshot" && len(a) > 1 && a[1] == "prune" {
+		// A source directory named prune needs ./prune.
+		return ctlSnapshotPrune(ctx, a[2:])
+	}
 	if op == "context" {
 		return ctlContext(ctx, a[1:])
 	}

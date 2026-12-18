@@ -332,6 +332,11 @@ func snapImportGroup(ctx context.Context, store, tmp string, r SnapshotRepo, oid
 	if _, e = g.input([]byte(refs.String()), "update-ref", "--stdin"); e != nil {
 		return e
 	}
+	for _, oid := range oids {
+		if e = touchSnapshotRef(bare, oid); e != nil {
+			return e
+		}
+	}
 	return syncRepo(bare)
 }
 

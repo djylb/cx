@@ -60,7 +60,8 @@ var ctlCommands = map[string]ctlCommand{
 	"project-init": {projectInitUsage, "Initialize a project.", ""},
 	"project-ls":   {"", "List configured projects.", ""},
 
-	"project-prune": {"[--apply]", "List stale members and archive projects whose members are all missing with --apply.", ""},
+	"snapshot-prune": {"[--apply] [--keep-recent DURATION] [--json]", "List, or remove with --apply, local snapshots that no job record still uses.", ""},
+	"project-prune":  {"[--apply]", "List stale members and archive projects whose members are all missing with --apply.", ""},
 
 	"project-show": {"NAME", "Print project configuration.", ""},
 	"refresh":      {"JOB [DIR]", "Refresh a snapshot job before its next turn.", "module-override timeout"},
@@ -154,6 +155,8 @@ func printCtlHelp(w io.Writer, op string) {
 	case "chat", "project":
 		_, _ = fmt.Fprintln(w, "\nActions:")
 		printCtlCommands(w, op+"-")
+	case "snapshot-prune":
+		_, _ = fmt.Fprintln(w, "\nA snapshot stays while any controller record (submission, refresh, downloaded result) or local job names it, so cx clean on a job releases its snapshots. Snapshots made within --keep-recent (default 24h) always stay. Without --apply nothing changes.")
 	case "project-prune":
 		_, _ = fmt.Fprintln(w, "\nUse --apply to remove missing members and move fully stale definitions to projects/.pruned/.")
 	case "project-init":
@@ -252,7 +255,7 @@ func printCtlHelp(w io.Writer, op string) {
 		_, _ = fmt.Fprintln(w, "  The executable's exit code is propagated.")
 	case "node":
 		_, _ = fmt.Fprintln(w, "  Node commands return their own status codes, including 1 for node errors. Use cx node states for job terminal codes.")
-	case "version", "project", "project-ls", "project-init", "project-show", "project-prune", "chat":
+	case "version", "project", "project-ls", "project-init", "project-show", "project-prune", "snapshot-prune", "chat":
 	default:
 		_, _ = fmt.Fprintln(w, "  Execution-node exit codes are propagated when applicable.")
 	}

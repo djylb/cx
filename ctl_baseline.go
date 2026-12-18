@@ -391,6 +391,9 @@ func mergeRebaseRepo(ctx context.Context, store, index, result string, row turnP
 	if _, err = g.get("update-ref", "refs/snapshots/"+now.OID, now.OID); err != nil {
 		return err
 	}
+	if err = touchSnapshotRef(g.dir, now.OID); err != nil {
+		return err
+	}
 	return syncSnapshotRepo(g.dir)
 }
 
