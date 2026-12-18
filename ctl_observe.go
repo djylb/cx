@@ -19,7 +19,6 @@ import (
 
 type hostReply struct {
 	listingSession string
-	activeOnly     bool // rows hold only active jobs; not a full snapshot
 	pending        map[string]pendingClose
 	pendingPath    string
 	e              error
@@ -27,6 +26,7 @@ type hostReply struct {
 	sampledAt      time.Time
 	r              reply
 	nodeFacts      bool
+	activeOnly     bool // rows hold only active jobs; not a full snapshot
 }
 
 // hostListingDeadline bounds one host's listing call; on expiry ls shows the cached snapshot.
