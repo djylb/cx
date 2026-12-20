@@ -47,6 +47,11 @@ type agentMail struct {
 	Blocking       bool            `json:"blocking,omitempty"`
 }
 
+// contextWarningMail is advice attached to a turn that also reports its own
+// completion. It stays readable in the outbox and the turn result but does not
+// end a wait.
+const contextWarningMail = "context_warning"
+
 func appendMail(ctx context.Context, dir string, identity jobIdentity, operation string, m *agentMail) error {
 	_, err := appendJobMailbox(ctx, dir, "outbox", &identity, stateRecord{Kind: m.Type, ID: operation},
 		func(record *stateRecord, previous stateRecord, s status) error {

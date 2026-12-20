@@ -229,7 +229,7 @@ func replayTurnEvents(ctx context.Context, dir string, s status, identity jobIde
 			diagnosticf("cx: read turn %d observations: %v\n", completed.Number, err)
 		}
 		if warning := details.ContextWarning; warning != nil {
-			if eventErr := publishTurnEvent(ctx, dir, identity, completed.Number, &agentMail{Type: "context_warning", To: "parent",
+			if eventErr := publishTurnEvent(ctx, dir, identity, completed.Number, &agentMail{Type: contextWarningMail, To: "parent",
 				Text: warning.text(), ContextWarning: warning}); eventErr != nil {
 				return eventErr
 			}

@@ -647,7 +647,7 @@ func readRestartInputs(ctx context.Context, dir, work string, s status, requireT
 	info, err := os.Stat(source)
 	switch {
 	case os.IsNotExist(err) && prep != nil:
-		return saved, nil, errors.New("job checkout was reclaimed; submit a new job")
+		return saved, nil, errors.New("job checkout was reclaimed (closing a job releases it); submit a new job")
 	case err != nil:
 		return saved, nil, err
 	case !info.IsDir():

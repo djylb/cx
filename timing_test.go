@@ -253,7 +253,7 @@ func startFixtureWaitAny(t *testing.T, ctx context.Context, root, project, sessi
 	done := make(chan fixtureWaitAnswer, 1)
 	go func() {
 		// Use an unbuffered tick until the first scan reaches its select.
-		report, err := selectWaitAny(ctx, root, projects, session, baseline, ticks, func(*waitReport) error { return nil })
+		report, err := selectWaitAny(ctx, root, waitPollRequest{Projects: projects, Session: session}, baseline, ticks, func(*waitReport) error { return nil })
 		done <- fixtureWaitAnswer{report, err}
 	}()
 	select {

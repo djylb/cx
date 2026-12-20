@@ -159,7 +159,7 @@ func TestWaitAnyWithdrawalBetweenCallsAndTurnsBeforeTerminal(t *testing.T) {
 	seen := make(map[string]bool)
 	expect := func(event, outcome string, code int, finished int64) {
 		t.Helper()
-		row, err := pollWaitAny(ctx, root, nil, "", baseline)
+		row, err := pollWaitAny(ctx, root, waitPollRequest{}, baseline)
 		if err != nil || row == nil || row.Event != event || row.Outcome != outcome || row.Code != code || row.Finished != finished ||
 			row.EventID == "" || seen[row.EventID] {
 			t.Fatalf("wanted %s/%s (%d, %d), got %+v (%v)", event, outcome, code, finished, row, err)
@@ -231,7 +231,7 @@ func TestWaitAnyReportsTerminalFailureWithDamagedOutbox(t *testing.T) {
 		t.Fatalf("expected failure diagnostic, got %v", terminalErr)
 	}
 	baseline := make(map[string]waitCursor)
-	row, err := pollWaitAny(ctx, root, nil, "", baseline)
+	row, err := pollWaitAny(ctx, root, waitPollRequest{}, baseline)
 	if err != nil || row == nil || row.Event != "terminal" || row.State != "failed" || row.Code != 1 ||
 		row.OutboxSeq != 0 || baseline["j"].OutboxSeq != 0 || baseline["j"].OutboxCursor != "" {
 		t.Fatalf("terminal result or mail acknowledgement incorrect: %+v (%v), %+v", row, err, baseline)

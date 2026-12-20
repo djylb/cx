@@ -86,7 +86,7 @@ var ctlCommands = map[string]ctlCommand{
 	"undo":         {"JOB --before TURN", "Revert an agent thread to before a turn.", ""},
 	"usage":        {"JOB", "Read the engine account's usage.", ""},
 	"version":      {"", "Print the cx version.", ""},
-	"wait":         {"JOB [--timeout DURATION] [--message ID]\n  cx wait (--any | --all) [options]", "Wait for a job event or every selected job to finish.", "any all timeout host project job session all-sessions cursor from-start chat message"},
+	"wait":         {"JOB [--timeout DURATION] [--message ID]\n  cx wait (--any | --all) [options]", "Wait for a job event or every selected job to finish.", "any all timeout host project job session all-sessions cursor from-start skip-notices chat message"},
 }
 
 func cliFlags(name string) *flag.FlagSet {
@@ -155,6 +155,12 @@ func printCtlHelp(w io.Writer, op string) {
 	case "chat", "project":
 		_, _ = fmt.Fprintln(w, "\nActions:")
 		printCtlCommands(w, op+"-")
+	case "close":
+		_, _ = fmt.Fprintln(w, "\nClosing ends the job and releases its private snapshot checkout, including work in progress. Sealed turns stay collectable, but cx resume no longer works. To change the model or effort, or to move an agent job to the installed cx, keep the job: once it is idle (cx interrupt JOB stops a running turn), run cx resume JOB --model MODEL or --effort LEVEL.")
+	case "resume":
+		_, _ = fmt.Fprintln(w, "\nWith --model or --effort, an idle job restarts in place on the installed cx and keeps its thread and checkout; a running turn must finish or be stopped with cx interrupt first. A closed snapshot job has no checkout left to resume.")
+	case "settings":
+		_, _ = fmt.Fprintln(w, "\nCodex jobs only. --scope thread applies from the next turn on and is kept across resumes; the running turn finishes with its old settings. --scope turn changes the running turn and needs the Codex feature step_model_switching, which is off by default. To switch right away, run cx interrupt JOB, then cx settings JOB --scope thread, then cx say JOB TEXT.")
 	case "snapshot-prune":
 		_, _ = fmt.Fprintln(w, "\nA snapshot stays while any controller record (submission, refresh, downloaded result) or local job names it, so cx clean on a job releases its snapshots. Snapshots made within --keep-recent (default 24h) always stay. Without --apply nothing changes.")
 	case "project-prune":
@@ -197,7 +203,7 @@ func printCtlHelp(w io.Writer, op string) {
 		_, _ = fmt.Fprintln(w, "  --all returns a JSON array of terminal summaries, including jobs already finished.")
 		_, _ = fmt.Fprintln(w, "  It returns 0 if all succeeded, or the first nonzero --any terminal code in output order.")
 		_, _ = fmt.Fprintln(w, "  A failed command job has terminal code 1. Its process exit code is in exit_code.")
-		_, _ = fmt.Fprintln(w, "  --all waits through admission, turn completions and input requests. --chat and --from-start require --any.")
+		_, _ = fmt.Fprintln(w, "  --all waits through admission, turn completions and input requests. --chat, --from-start and --skip-notices require --any.")
 		_, _ = fmt.Fprintln(w, "  Host failures are reported and retried independently until the observation deadline.")
 		_, _ = fmt.Fprintln(w, "  Job events give turn (0 without a completed turn), next (a result command when available),")
 		_, _ = fmt.Fprintln(w, "  and rate_limited (true when a usage or rate limit ended the selected turn). On a rate limit, reset_at is Unix seconds or null.")
@@ -297,7 +303,8 @@ var ctlFlagDescriptions = map[string]string{
 	"latest":    "print only the newest message from each author or job, oldest first (a status board)",
 	"to":        "keep messages addressed to `TARGET` (parent, PROJECT/JOB or #CHANNEL)",
 	"force":     "bypass duplicate detection", "from-start": "follow from the beginning, resetting any saved cursor",
-	"full": "show full output", "hard": "use high reasoning effort",
+	"skip-notices": "do not return for plain job messages (outbox type send); questions, finished turns and failures still return",
+	"full":         "show full output", "hard": "use high reasoning effort",
 	"host":  "limit to one or more `HOST` values (repeatable, defaults to all configured hosts)",
 	"image": "attach image `FILE` (repeatable; png, jpeg, gif or webp)", "inplace": "run in the original directory on local",
 	"input-json": "use structured input from `JSON|@FILE`", "interactive": "recognize input questions",

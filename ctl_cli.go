@@ -21,35 +21,35 @@ import (
 )
 
 type ctlOptions struct {
-	resultCloseSource                                                               *closeSource
-	resultPendingCloseSince                                                         string
-	requiredCapability                                                              commandRequirement
-	revision, tree, runID                                                           string
-	lookup                                                                          string
-	cacheReclaim, cacheToken                                                        string
-	contextWarn, usageTop, usageTurns, usageContext                                 string
-	modules, accept, keepPaths                                                      []string
-	moduleOverride, changeset, acceptTimeout                                        string
-	jobsByHost                                                                      map[string][]string
-	env                                                                             []string
-	project, session, tag, cwd, dir, host                                           string
-	child, through                                                                  string
-	engine, model, effort, sandbox, role, parent                                    string
-	batch, snapshot, history, previous, input, profile                              string
-	historySince, historyDepth                                                      string
-	quiet, timeout, idle, turnLimit, approval, stall, queue                         string
-	turn, sinceTurn, cursor, since, kind, mention, repo, script, shell, context, to string
-	waitMessage                                                                     string
-	hosts, projects, channels, sets, argv, pos, images, own                         []string
-	interval                                                                        time.Duration
-	max                                                                             int
-	cleanBase, committed, all, explicitSession, noSession, cache, submission        bool
-	full, json, log, path, watch, any, wait, raw, refresh, fromStart                bool
-	inplace, interactive, web, hard, network, noNetwork                             bool
-	command, reuse, sync, force, noTools, messages, latest, now                     bool
-	incremental, allowConflicts, brief, usage, active, finished, noAccept, reads    bool
-	exitCode, summary                                                               bool
-	waitAll, allSessions                                                            bool
+	resultCloseSource                                                                         *closeSource
+	resultPendingCloseSince                                                                   string
+	requiredCapability                                                                        commandRequirement
+	revision, tree, runID                                                                     string
+	lookup                                                                                    string
+	cacheReclaim, cacheToken                                                                  string
+	contextWarn, usageTop, usageTurns, usageContext                                           string
+	modules, accept, keepPaths                                                                []string
+	moduleOverride, changeset, acceptTimeout                                                  string
+	jobsByHost                                                                                map[string][]string
+	env                                                                                       []string
+	project, session, tag, cwd, dir, host                                                     string
+	child, through                                                                            string
+	engine, model, effort, sandbox, role, parent                                              string
+	batch, snapshot, history, previous, input, profile                                        string
+	historySince, historyDepth                                                                string
+	quiet, timeout, idle, turnLimit, approval, stall, queue                                   string
+	turn, sinceTurn, cursor, since, kind, mention, repo, script, shell, context, to           string
+	waitMessage                                                                               string
+	hosts, projects, channels, sets, argv, pos, images, own                                   []string
+	interval                                                                                  time.Duration
+	max                                                                                       int
+	cleanBase, committed, all, explicitSession, noSession, cache, submission                  bool
+	full, json, log, path, watch, any, wait, raw, refresh, fromStart                          bool
+	inplace, interactive, web, hard, network, noNetwork                                       bool
+	command, reuse, sync, force, noTools, messages, latest, now                               bool
+	skipNotices, incremental, allowConflicts, brief, usage, active, finished, noAccept, reads bool
+	exitCode, summary                                                                         bool
+	waitAll, allSessions                                                                      bool
 }
 
 func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
@@ -68,7 +68,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"hard": &o.hard, "network": &o.network, "no-network": &o.noNetwork,
 		"force": &o.force, "sync": &o.sync, "no-tools": &o.noTools, "now": &o.now,
 		"brief": &o.brief, "full": &o.full, "json": &o.json, "log": &o.log, "path": &o.path, "watch": &o.watch,
-		"messages": &o.messages, "any": &o.any, "wait": &o.wait, "raw": &o.raw, "from-start": &o.fromStart, "latest": &o.latest,
+		"messages": &o.messages, "any": &o.any, "skip-notices": &o.skipNotices, "wait": &o.wait, "raw": &o.raw, "from-start": &o.fromStart, "latest": &o.latest,
 	}
 	stringsByName := map[string]*string{
 		"cache-reclaim": &o.cacheReclaim, "cache-token": &o.cacheToken,
@@ -463,12 +463,12 @@ func controller(ctx context.Context, a []string) error {
 		len(o.hosts) == 0 && len(o.projects) == 0 && len(o.channels) == 0 && !o.allSessions && !o.explicitSession && !o.fromStart {
 		o.waitAll = true // --job alone asks for those jobs to settle.
 	}
-	if op == "wait" && !o.any && !o.waitAll && (o.allSessions || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.jobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart) {
+	if op == "wait" && !o.any && !o.waitAll && (o.allSessions || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.jobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart || o.skipNotices) {
 		return ctlUsage(op, errors.New("wait filters require --any or --all; use cx wait --any --cursor X --job HOST:PROJECT/A --job HOST:PROJECT/B"))
 	}
 	if op == "wait" && (o.any || o.waitAll) {
-		if o.waitAll && (len(o.channels) > 0 || o.fromStart) {
-			return ctlUsage(op, errors.New("--chat and --from-start require --any"))
+		if o.waitAll && (len(o.channels) > 0 || o.fromStart || o.skipNotices) {
+			return ctlUsage(op, errors.New("--chat, --from-start and --skip-notices require --any"))
 		}
 		if o.allSessions && o.explicitSession {
 			return ctlUsage(op, errors.New("--session and --all-sessions are mutually exclusive"))

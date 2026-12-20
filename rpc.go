@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/djylb/timeshim"
@@ -171,6 +172,8 @@ func (r *runner) finishRPC(id string, env envelope, parseErr error) (receipt rec
 
 const detachedReview = "cxrun/reviewDetached"
 const startCompaction = "thread/compact/start"
+const threadSettingsUpdate = "thread/settings/update"
+const turnSettingsUpdate = "turn/settings/update"
 
 var errRPCUncertain = errors.New("RPC outcome uncertain")
 
@@ -342,9 +345,15 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 					r.compaction = nil
 				}
 			}
-			return nil, err
+			return nil, explainSettingsError(method, err)
 		}
 		switch method {
+		case threadSettingsUpdate:
+			if target.ThreadID == r.s.Thread {
+				if err := r.adoptThreadSettings(e.Params); err != nil {
+					return result, errors.Join(errRPCUncertain, err)
+				}
+			}
 		case "thread/revert":
 			if target.ThreadID == r.s.Thread {
 				if err := r.refreshHistory(); err != nil {
@@ -375,6 +384,39 @@ func (r *runner) executeRPC(id string, e envelope, reply **agentReply) (json.Raw
 		return nil, errors.New("unknown envelope kind")
 	}
 }
+
+// adoptThreadSettings records an accepted model or effort change in the job
+// config. Every later turn/start and resume sends the config's values, so
+// without this the next turn would put the submitted settings back.
+func (r *runner) adoptThreadSettings(params json.RawMessage) error {
+	var changed modelOptions
+	if err := json.Unmarshal(params, &changed); err != nil {
+		return err
+	}
+	if changed.empty() {
+		return nil
+	}
+	if changed.Model != "" {
+		r.c.Model = changed.Model
+	}
+	if changed.Effort != "" {
+		r.c.Effort = changed.Effort
+	}
+	return r.stateLog.Append("config", r.c)
+}
+
+// explainSettingsError adds the working alternative when Codex refuses to
+// change a running turn because its experimental feature is off.
+func explainSettingsError(method string, err error) error {
+	remote, ok := errors.AsType[*rpcError](err)
+	if !ok || method != turnSettingsUpdate || !strings.Contains(remote.Message, "step_model_switching") {
+		return err
+	}
+	explained := *remote
+	explained.Message += "; this Codex feature is off by default. Use --scope thread to change every later turn, and cx interrupt first if the running turn should not finish with the old settings"
+	return &explained
+}
+
 func (r *runner) refreshHistory() error {
 	latest, err := r.latestWorkTurn()
 	if err != nil {

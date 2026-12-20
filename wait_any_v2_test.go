@@ -571,7 +571,7 @@ func TestWaitAnyKeepsDeliveredPositionAcrossRunReplacement(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !tc.seed {
-				row, pollErr := pollWaitAny(ctx, root, projects, s.Session, baseline)
+				row, pollErr := pollWaitAny(ctx, root, waitPollRequest{Projects: projects, Session: s.Session}, baseline)
 				if pollErr != nil || row.Event != "completion" || row.Turn != tc.turn {
 					t.Fatalf("initial delivery: %+v (%v)", row, pollErr)
 				}
@@ -590,7 +590,7 @@ func TestWaitAnyKeepsDeliveredPositionAcrossRunReplacement(t *testing.T) {
 			if err = writeFixtureStatus(r.dir, s); err != nil {
 				t.Fatal(err)
 			}
-			row, err := pollWaitAny(ctx, root, projects, s.Session, baseline)
+			row, err := pollWaitAny(ctx, root, waitPollRequest{Projects: projects, Session: s.Session}, baseline)
 			if err != nil || row.Event != "completion" || row.Turn != s.Finished {
 				t.Fatalf("completion after restart: %+v (%v)", row, err)
 			}
@@ -685,7 +685,7 @@ func TestWaitAnyTerminalStaysAcknowledgedInSameDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		var row *waitReport
-		row, err = pollWaitAny(ctx, root, nil, "", baseline)
+		row, err = pollWaitAny(ctx, root, waitPollRequest{}, baseline)
 		if err != nil || row.Event != "terminal" {
 			t.Fatalf("initial terminal: %+v (%v)", row, err)
 		}
@@ -707,7 +707,7 @@ func TestWaitAnyTerminalStaysAcknowledgedInSameDirectory(t *testing.T) {
 	if err = next.saveTerminal(); err != nil {
 		t.Fatal(err)
 	}
-	row, err := pollWaitAny(ctx, root, nil, "", baseline)
+	row, err := pollWaitAny(ctx, root, waitPollRequest{}, baseline)
 	if err != nil || row.Event != "terminal" {
 		t.Fatalf("new directory terminal: %+v (%v)", row, err)
 	}
@@ -954,7 +954,7 @@ func TestWaitAnyTerminalDistinguishesMissingAndUnsealedReports(t *testing.T) {
 			}
 			ctx, cancel := fixtureContext(t)
 			defer cancel()
-			row, err := pollWaitAny(ctx, root, nil, s.Session, baseline)
+			row, err := pollWaitAny(ctx, root, waitPollRequest{Session: s.Session}, baseline)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1291,7 +1291,7 @@ func TestWaitAnyRateLimitedResetAt(t *testing.T) {
 			if err = r.begin("two"); err != nil {
 				t.Fatal(err)
 			}
-			report, err := pollWaitAny(clockContext(ctx, clock), root, nil, "", baseline)
+			report, err := pollWaitAny(clockContext(ctx, clock), root, waitPollRequest{}, baseline)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1323,7 +1323,7 @@ func TestWaitAnyDeliversCompletionsMissedWhileBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row, err := pollWaitAny(ctx, root, projects, s.Session, baseline); err != nil || row.Turn != 4 {
+	if row, err := pollWaitAny(ctx, root, waitPollRequest{Projects: projects, Session: s.Session}, baseline); err != nil || row.Turn != 4 {
 		t.Fatalf("turn 4: %+v (%v)", row, err)
 	}
 	for turn := int64(5); turn <= 7; turn++ {
@@ -1338,7 +1338,7 @@ func TestWaitAnyDeliversCompletionsMissedWhileBusy(t *testing.T) {
 		}
 	}
 	for turn := int64(5); turn <= 7; turn++ {
-		row, err := pollWaitAny(ctx, root, projects, s.Session, baseline)
+		row, err := pollWaitAny(ctx, root, waitPollRequest{Projects: projects, Session: s.Session}, baseline)
 		if err != nil || row.Event != "completion" || row.Turn != turn {
 			t.Fatalf("turn %d: %+v (%v)", turn, row, err)
 		}

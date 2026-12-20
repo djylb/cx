@@ -32,7 +32,7 @@ func nodeWaitPoll(ctx context.Context, root string, req waitPollRequest, out io.
 				batch, err = pollWaitAll(ctx, root, req, cursor)
 				rows = &batch
 			} else {
-				row, err = pollWaitAny(ctx, root, req.Projects, req.Session, cursor, req.Jobs...)
+				row, err = pollWaitAny(ctx, root, req, cursor)
 			}
 		}
 	}

@@ -695,7 +695,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						state += " privileged"
 					}
 					if row["runner_outdated"] == true {
-						state += " (runner predates installed cx: close and resume to update)"
+						state += " (runner predates installed cx: once idle, cx resume JOB --effort LEVEL restarts it in place)"
 					}
 					if row["stale"] == true {
 						state += " (unreachable, last successful observation: " + asOf + ")"

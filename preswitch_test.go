@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -265,12 +267,17 @@ func TestQueueNoticePreservesPendingWaitEvents(t *testing.T) {
 	if err := appendMail(ctx, dir, identity, "send-1", &mail); err != nil {
 		t.Fatal(err)
 	}
+	// Context advice after the message neither replaces it nor ends a wait itself.
+	advice := agentMail{Type: contextWarningMail, To: "parent", Text: "fixture"}
+	if err := appendMail(ctx, dir, identity, "advice-1", &advice); err != nil {
+		t.Fatal(err)
+	}
 	baseline := map[string]waitCursor{"j": {DirKey: identity.key, RunID: c.RunID, StateCursor: start.String()}}
 	expect := func(code int, finished int64, mailSeq uint64) {
 		t.Helper()
-		report, err := pollWaitAny(ctx, root, nil, "", baseline)
+		report, err := pollWaitAny(ctx, root, waitPollRequest{}, baseline)
 		if err != nil || report == nil || report.Code != code || (report.State == "queued") != (code == exitQueued) ||
-			report.Finished != finished || report.OutboxSeq != mailSeq {
+			report.Finished != finished || report.OutboxSeq != mailSeq || (report.OutboxType == mail.Type) != (mailSeq != 0) {
 			t.Fatalf("wait report = %+v, %v", report, err)
 		}
 	}
@@ -281,7 +288,18 @@ func TestQueueNoticePreservesPendingWaitEvents(t *testing.T) {
 	}
 	expect(1, 1, 0)
 	expect(0, 2, 0)
+	// --skip-notices leaves the plain message pending.
+	silent, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if report, err := pollWaitAny(silent, root, waitPollRequest{SkipNotices: true}, baseline); !errors.Is(err, errObserveTimeout) {
+		t.Fatalf("notice ended a wait: %+v, %v", report, err)
+	}
 	expect(0, 2, mail.Seq)
+	quiet, stop := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer stop()
+	if report, err := pollWaitAny(quiet, root, waitPollRequest{}, baseline); !errors.Is(err, errObserveTimeout) {
+		t.Fatalf("context advice ended a wait: %+v, %v", report, err)
+	}
 }
 
 func TestCachePressureRechecksDiskAndLeavesWorkspace(t *testing.T) {

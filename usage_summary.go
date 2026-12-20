@@ -189,7 +189,7 @@ func (r *runner) notifyContextWarning(warning *contextWarning) {
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.baseContext()), controlCallIdle)
 		defer cancel()
-		err = publishTurnEvent(ctx, r.dir, identity, warning.Turn, &agentMail{Type: "context_warning", To: "parent", Text: warning.text(), ContextWarning: warning})
+		err = publishTurnEvent(ctx, r.dir, identity, warning.Turn, &agentMail{Type: contextWarningMail, To: "parent", Text: warning.text(), ContextWarning: warning})
 	}
 	if err != nil {
 		_ = r.note("usage/context-warning-error", err.Error())

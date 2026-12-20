@@ -461,7 +461,7 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 			continue
 		}
 		file := filepath.Join(dir, name+".json")
-		req := waitPollRequest{Projects: o.projects, Jobs: jobs, Session: o.session, Limit: waitPollInterval, FromStart: o.fromStart, All: o.waitAll}
+		req := waitPollRequest{Projects: o.projects, Jobs: jobs, Session: o.session, Limit: waitPollInterval, FromStart: o.fromStart, All: o.waitAll, SkipNotices: o.skipNotices}
 		last := loadHostObservation(h, name).WaitAsOf
 		sources = append(sources, &waitSource{
 			poll: jobWaitPoll(h, name, file, req), file: file, label: name, jobHost: true, lastResponse: last,

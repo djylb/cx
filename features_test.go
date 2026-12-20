@@ -52,7 +52,9 @@ func TestNestedControlRequests(t *testing.T) {
 
 func TestInteractiveAndThreadControls(t *testing.T) {
 	h := newRuns(t, "question")
-	done := h.start("job", "--interactive", "--idle-exit", "2m")
+	record := t.TempDir()
+	t.Setenv("FIXTURE_MODEL_RECORD", record)
+	done := h.start("job", "--interactive", "--idle-exit", "2m", "--effort", "high")
 	h.await("job", func(s status) bool { return s.InputKind == "next_turn" })
 	if err := h.ctl("wait", "job"); !errors.Is(err, errQuestion) {
 		t.Fatal(err)
@@ -77,6 +79,15 @@ func TestInteractiveAndThreadControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.await("job", func(s status) bool { return s.LastCompleted == "second" && s.State == "waiting" })
+	// The thread setting replaces the submitted effort for later turns and resumes.
+	var started modelOptions
+	if err := readJSON(filepath.Join(record, "turn-start"), &started); err != nil || started.Effort != "low" {
+		t.Fatalf("turn after thread settings: %+v (%v)", started, err)
+	}
+	var saved config
+	if err := readJobConfig(filepath.Join(h.root, "job"), &saved); err != nil || saved.Effort != "low" {
+		t.Fatalf("saved effort %q (%v)", saved.Effort, err)
+	}
 	if err := h.ctl("undo", "job", "--before", "first"); err != nil {
 		t.Fatal(err)
 	}

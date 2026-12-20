@@ -50,6 +50,7 @@ type waitReport struct {
 	EventID         string         `json:"event_id"`
 	Next            string         `json:"next"`
 	StatusCommand   string         `json:"status_command,omitempty"`
+	OutboxType      string         `json:"outbox_type,omitempty"`
 	OutboxSeq       uint64         `json:"outbox_seq,omitempty"`
 	Generation      uint64         `json:"generation,omitempty"`
 	Restarts        int            `json:"restarts,omitempty"`
@@ -78,6 +79,8 @@ type waitPollRequest struct {
 	Limit     time.Duration
 	FromStart bool
 	All       bool
+	// SkipNotices keeps plain messages (type send) from ending the wait.
+	SkipNotices bool
 }
 
 type waitPollResponse struct {
@@ -376,7 +379,7 @@ func waitAny(ctx context.Context, root string, projects []string, session, since
 	tick := timeshim.NewTicker(timeshim.Or(contextClock(ctx)), time.Second)
 	defer tick.Stop()
 	for {
-		report, err := selectWaitAny(ctx, root, projects, session, baseline, tick.C, emit)
+		report, err := selectWaitAny(ctx, root, waitPollRequest{Projects: projects, Session: session}, baseline, tick.C, emit)
 		if err != nil {
 			return err
 		}
@@ -442,24 +445,25 @@ func loadWaitBaseline(ctx context.Context, root, session, sinceFile string, from
 	return baseline, saved, err
 }
 
-func pollWaitAny(ctx context.Context, root string, projects []string, session string, baseline map[string]waitCursor, onlyJobs ...string) (*waitReport, error) {
+func pollWaitAny(ctx context.Context, root string, req waitPollRequest, baseline map[string]waitCursor) (*waitReport, error) {
 	tick := timeshim.NewTicker(timeshim.Or(contextClock(ctx)), time.Second)
 	defer tick.Stop()
-	return selectWaitAny(ctx, root, projects, session, baseline, tick.C, nil, onlyJobs...)
+	return selectWaitAny(ctx, root, req, baseline, tick.C, nil)
 }
 
-func selectWaitAny(ctx context.Context, root string, projects []string, session string, baseline map[string]waitCursor, ticks <-chan time.Time, output func(*waitReport) error, onlyJobs ...string) (*waitReport, error) {
+func selectWaitAny(ctx context.Context, root string, req waitPollRequest, baseline map[string]waitCursor, ticks <-chan time.Time, output func(*waitReport) error) (*waitReport, error) {
 	// A floor belongs to this observation call. A job that loses the race
 	// to another result must retain its original persisted cursor.
 	type observedJob struct {
 		*jobStateObserver
-		mail    *stateTail
-		key     string
-		floor   waitFloor
-		anchor  stateCursor
-		seen    uint64
-		outbox  uint64
-		started bool
+		mail     *stateTail
+		key      string
+		floor    waitFloor
+		anchor   stateCursor
+		seen     uint64
+		mailType string
+		outbox   uint64
+		started  bool
 	}
 	jobs := make(map[string]*observedJob)
 	defer func() {
@@ -470,9 +474,9 @@ func selectWaitAny(ctx context.Context, root string, projects []string, session 
 	}()
 	for scan := uint64(1); ctx.Err() == nil; scan++ {
 		var result *waitReport
-		err := walkJobDirs(ctx, root, projects, func(dir, p, j string) (bool, bool, error) {
+		err := walkJobDirs(ctx, root, req.Projects, func(dir, p, j string) (bool, bool, error) {
 			id := waitJobID(p, j)
-			if len(onlyJobs) > 0 && !slices.Contains(onlyJobs, id) {
+			if len(req.Jobs) > 0 && !slices.Contains(req.Jobs, id) {
 				return false, false, nil
 			}
 			key, err := jobDirectoryKey(dir)
@@ -530,7 +534,7 @@ func selectWaitAny(ctx context.Context, root string, projects []string, session 
 			if job.s.State == "" {
 				return false, false, nil
 			}
-			if len(projects) > 0 && p == "" || session != "" && job.s.Session != session {
+			if len(req.Projects) > 0 && p == "" || req.Session != "" && job.s.Session != req.Session {
 				return true, false, nil
 			}
 			if projectErr := job.project(ctx); errors.Is(projectErr, os.ErrNotExist) {
@@ -587,7 +591,9 @@ func selectWaitAny(ctx context.Context, root string, projects []string, session 
 					if m.RunID != s.RunID {
 						return errJobReplaced
 					}
-					job.outbox = m.Seq
+					if m.Type != contextWarningMail && (!req.SkipNotices || m.Type != "send") {
+						job.outbox, job.mailType = m.Seq, m.Type
+					}
 					return nil
 				})
 				if err != nil {
@@ -607,8 +613,11 @@ func selectWaitAny(ctx context.Context, root string, projects []string, session 
 				if report == nil {
 					return true, false, nil
 				}
-				if report.Event == "terminal" {
+				switch report.Event {
+				case "terminal":
 					report.describeTerminal(ctx, job.identity, dir, s)
+				case "outbox":
+					report.OutboxType = job.mailType
 				}
 				if baseline != nil {
 					if report.Event == "outbox" {
