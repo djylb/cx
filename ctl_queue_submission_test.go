@@ -44,7 +44,7 @@ func TestClaimCheckTimeoutSaysNothingWasSubmitted(t *testing.T) {
 		t.Fatalf("claim check timeout: %v", err)
 	}
 	other := errors.New("module conflict")
-	if notSubmitted(other) != other {
+	if got := notSubmitted(other); got.Error() != other.Error() || !errors.Is(got, other) {
 		t.Fatal("other claim errors changed")
 	}
 }

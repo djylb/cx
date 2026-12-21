@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -129,7 +130,7 @@ func fillCPU(ps []process) error {
 	out, err := exec.Command("/bin/ps", "-o", "pid=,time=", "-p", strings.Join(pids, ",")).Output()
 	if err != nil && len(out) == 0 {
 		// ps exits 1 when some listed processes are gone; that is not an error here.
-		if _, exited := err.(*exec.ExitError); !exited {
+		if _, exited := errors.AsType[*exec.ExitError](err); !exited {
 			return err
 		}
 	}
