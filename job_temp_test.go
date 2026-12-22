@@ -24,7 +24,7 @@ func TestHostTempDirHoldsJobTemp(t *testing.T) {
 	if err := r.prepareJobTemp(); err != nil {
 		t.Fatal(err)
 	}
-	tmp, err := jobTempLink(dir)
+	tmp, err := jobTempPath(dir)
 	if err != nil || filepath.Dir(tmp) != filepath.Join(base, "cx") {
 		t.Fatalf("job temp = %q, %v", tmp, err)
 	}
@@ -44,7 +44,7 @@ func TestHostTempDirHoldsJobTemp(t *testing.T) {
 	if err = removeJobTemp(t.Context(), dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{tmp, filepath.Join(dir, jobTempDir)} {
+	for _, path := range []string{tmp, filepath.Join(dir, jobTempRecord)} {
 		if _, err = os.Lstat(path); !os.IsNotExist(err) {
 			t.Errorf("%s remains: %v", path, err)
 		}
@@ -54,9 +54,9 @@ func TestHostTempDirHoldsJobTemp(t *testing.T) {
 	}
 }
 
-func TestRemoveJobTempRefusesForeignLink(t *testing.T) {
+func TestRemoveJobTempRefusesForeignDirectory(t *testing.T) {
 	dir, foreign := t.TempDir(), t.TempDir()
-	if err := os.Symlink(foreign, filepath.Join(dir, jobTempDir)); err != nil {
+	if err := writeJSON(filepath.Join(dir, jobTempRecord), foreign); err != nil {
 		t.Fatal(err)
 	}
 	if err := removeJobTemp(t.Context(), dir); err == nil {

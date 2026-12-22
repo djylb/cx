@@ -168,7 +168,11 @@ func publishTurnEvent(ctx context.Context, dir string, identity jobIdentity, num
 func (r *runner) recoverAuxiliaryWorkspace() error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.baseContext()), moduleSetupTimeout)
 	defer cancel()
-	staged, err := filepath.Glob(filepath.Join(r.dir, jobTempDir, "cx-aux-*"))
+	tmp, err := jobTempPath(r.dir)
+	if err != nil {
+		return err
+	}
+	staged, err := filepath.Glob(filepath.Join(tmp, "cx-aux-*"))
 	if err != nil {
 		return err
 	}

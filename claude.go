@@ -306,14 +306,10 @@ func (*claudeTurns) command(r *runner, input any) (*exec.Cmd, []string, error) {
 	cmd.Env = append(cmd.Environ(), fmt.Sprintf("MCP_TOOL_TIMEOUT=%d", jobToolTimeout.Milliseconds()))
 	cmd.Dir = r.c.Dir
 	if scoped {
-		tmp, err := jobTempLink(r.dir)
-		if err != nil {
+		var err error
+		if cmd.Dir, err = jobTempPath(r.dir); err != nil {
 			return nil, nil, err
 		}
-		if tmp == "" {
-			tmp = filepath.Join(r.dir, jobTempDir)
-		}
-		cmd.Dir = tmp
 		cmd.Env = append(cmd.Env, "CLAUDE_CODE_TMPDIR="+cmd.Dir)
 	}
 	cmd.Stdin = bytes.NewReader(append(data, '\n'))

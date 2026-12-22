@@ -233,51 +233,45 @@ func cacheLockPath(root, name string) (string, error) {
 
 const (
 	jobTempDir = "tmp"
-	// Directories under the host's temp_dir. The job's tmp entry links to one of them.
+	// Names the job's directory under the host's temp_dir. A file rather than a
+	// link, because creating links on Windows needs a privilege jobs lack.
+	jobTempRecord  = "tmp.json"
 	hostTempPrefix = "cx-tmp-"
 )
 
-// jobTempLink returns the directory a job's tmp entry links to, or "" when the
-// entry is absent or is the directory itself.
-func jobTempLink(dir string) (string, error) {
-	link := filepath.Join(dir, jobTempDir)
-	info, err := os.Lstat(link)
-	if os.IsNotExist(err) {
-		return "", nil
-	}
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+// jobTempPath returns the job's temporary directory: the recorded one under the
+// host's temp_dir, or tmp in the job directory. It does not create it.
+func jobTempPath(dir string) (string, error) {
+	record := filepath.Join(dir, jobTempRecord)
+	var path string
+	if err := readJSON(record, &path); os.IsNotExist(err) {
+		return filepath.Join(dir, jobTempDir), nil
+	} else if err != nil {
 		return "", err
 	}
-	target, err := os.Readlink(link)
-	if err != nil {
-		return "", err
+	if !filepath.IsAbs(path) || !strings.HasPrefix(filepath.Base(path), hostTempPrefix) {
+		return "", fmt.Errorf("unexpected temporary directory in %s", record)
 	}
-	if !filepath.IsAbs(target) || !strings.HasPrefix(filepath.Base(target), hostTempPrefix) {
-		return "", fmt.Errorf("unexpected temporary directory link at %s", link)
-	}
-	return target, nil
+	return path, nil
 }
 
-// ensureJobTemp returns the job's temporary directory, creating it under the
-// host's temp_dir when one is configured. An existing directory stays in use.
+// ensureJobTemp creates the job's temporary directory, under the host's temp_dir
+// when one is configured. A directory the job already has stays in use.
 func ensureJobTemp(root, dir string) (string, error) {
-	tmp := filepath.Join(dir, jobTempDir)
-	target, err := jobTempLink(dir)
+	local := filepath.Join(dir, jobTempDir)
+	tmp, err := jobTempPath(dir)
 	if err != nil {
 		return "", err
 	}
-	if target != "" {
-		return target, ensureCacheDir(target)
-	}
-	if _, err = os.Lstat(tmp); !os.IsNotExist(err) {
-		return tmp, errors.Join(err, ensureCacheDir(tmp))
+	if _, err = os.Lstat(local); tmp != local || err == nil {
+		return tmp, ensureCacheDir(tmp)
 	}
 	host, err := readHostConfig(root)
 	if err != nil {
 		return "", err
 	}
 	if host.TempDir == "" {
-		return tmp, ensureCacheDir(tmp)
+		return local, ensureCacheDir(local)
 	}
 	if err = os.MkdirAll(host.TempDir, 0700); err != nil {
 		return "", err
@@ -286,14 +280,18 @@ func ensureJobTemp(root, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	target = filepath.Join(base, hostTempPrefix+rand.Text())
-	if err = os.Mkdir(target, 0700); err != nil {
+	tmp = filepath.Join(base, hostTempPrefix+rand.Text())
+	if err = os.Mkdir(tmp, 0700); err != nil {
 		return "", err
 	}
-	if err = os.Symlink(target, tmp); err != nil {
-		return "", errors.Join(fmt.Errorf("link job temporary directory: %w", err), os.Remove(target))
+	record, err := snapJSON(tmp)
+	if err == nil {
+		err = snapImmutable(filepath.Join(dir, jobTempRecord), record)
 	}
-	return target, nil
+	if err != nil {
+		return "", errors.Join(err, os.Remove(tmp))
+	}
+	return tmp, nil
 }
 
 func (r *runner) prepareJobTemp() error {
@@ -317,18 +315,18 @@ func removeJobTemp(ctx context.Context, path string) error {
 	if !cacheDirectory(info) {
 		return nil
 	}
-	target, err := jobTempLink(path)
+	tmp, err := jobTempPath(path)
 	if err != nil {
 		return err
 	}
-	if target == "" {
-		return removeTempTree(ctx, path, jobTempDir)
-	}
-	// Keep the link until its directory is gone, so a failed removal can be retried.
-	if err = removeTempTree(ctx, filepath.Dir(target), filepath.Base(target)); err != nil && !os.IsNotExist(err) {
+	if err = removeTempTree(ctx, filepath.Dir(tmp), filepath.Base(tmp)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return os.Remove(filepath.Join(path, jobTempDir))
+	// The record goes last, so a failed removal can be retried.
+	if err = os.Remove(filepath.Join(path, jobTempRecord)); os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 func removeTempTree(ctx context.Context, parent, name string) error {
