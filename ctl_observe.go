@@ -653,7 +653,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				delete(row, "role")
 				priv := row["privileged"]
 				delete(row, "privileged")
-				if o.brief && !o.json {
+				if !o.json { // The cache belongs to the host, so report it once below.
 					if warning, ok := row["cache_warning"].(string); ok {
 						hostWarning = warning
 						delete(row, "cache_warning")
@@ -678,9 +678,6 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					}
 					if quiet := quietFor(row, observationTime(ctx)); quiet != "" {
 						state += " (no output for " + quiet + ")"
-					}
-					if row["cache_warning"] != nil {
-						state += " (cache warning: pinned caches over budget; job unaffected)"
 					}
 					if raw := row["close_source"]; raw != nil {
 						var source closeSource

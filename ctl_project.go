@@ -67,6 +67,27 @@ func projectMemberPath(ctx context.Context, dir string) (string, error) {
 	return filepath.EvalSymlinks(top)
 }
 
+// insideDirectory reports whether path is top or below it, whatever its spelling.
+func insideDirectory(top os.FileInfo, path string) bool {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return false
+	}
+	for {
+		if info, statErr := os.Stat(path); statErr == nil && os.SameFile(info, top) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
+}
+
 // memberPath canonicalizes the checkout or plain directory named in a project.
 func (r projectRepository) memberPath(ctx context.Context) (string, error) {
 	if !r.Readonly {
@@ -153,6 +174,10 @@ func resolveProjectSource(ctx context.Context, dir, name string) (string, projec
 	var member string
 	var def, singleDef projectDefinition
 	if identity, e := projectMemberPath(ctx, dir); e == nil {
+		top, e := os.Stat(identity)
+		if e != nil {
+			return "", def, "", e
+		}
 		directory, e := projectDirectory()
 		if e != nil {
 			return "", def, "", e
@@ -161,17 +186,24 @@ func resolveProjectSource(ctx context.Context, dir, name string) (string, projec
 		if e != nil {
 			return "", def, "", e
 		}
+		members := make(map[string]string)
 		for _, path := range files {
 			candidate, e := decodeProject(path)
 			if e != nil {
 				return "", def, "", e
 			}
 			for _, repo := range candidate.Repositories {
-				if repo.Readonly {
+				// Git runs only for members inside this checkout: the directory can
+				// define hundreds of projects.
+				if repo.Readonly || !insideDirectory(top, repo.Path) {
 					continue
 				}
-				repoID, repoErr := repo.memberPath(ctx)
-				if repoErr != nil || repoID != identity {
+				repoID, known := members[repo.Path]
+				if !known {
+					repoID, _ = repo.memberPath(ctx)
+					members[repo.Path] = repoID
+				}
+				if repoID != identity {
 					continue
 				}
 				member = identity

@@ -174,7 +174,7 @@ func TestWaitAnyNamedCursorHistoryAndDuplicate(t *testing.T) {
 		out, diag := cliStreams(t, 2, nil, f.cx, "wait", "--any", "--cursor", "history", "--timeout", "20s", "--from-start")
 		if len(out) != 0 || !strings.Contains(diag, "another process is waiting") ||
 			!strings.Contains(diag, fmt.Sprintf("PID %d, started %s", os.Getpid(), started.Format(time.RFC3339))) ||
-			!strings.Contains(diag, "Stop it by PID or use --cursor NAME") {
+			!strings.Contains(diag, "another agent in this session; use --cursor NAME") {
 			t.Fatalf("cursor conflict: stdout %s, stderr %s", out, diag)
 		}
 		childCtx, cancel := fixtureContext(t)
@@ -189,7 +189,7 @@ func TestWaitAnyNamedCursorHistoryAndDuplicate(t *testing.T) {
 		}
 		out, diag = cliStreams(t, 2, nil, f.cx, "wait", "--any", "--cursor", "history", "--timeout", "20s", "--from-start")
 		if len(out) != 0 || !strings.Contains(diag, fmt.Sprintf("The recorded PID %d has exited, but another process still holds the lock", pid)) ||
-			!strings.Contains(diag, "lsof -- "+shellQuote(observerPath)) || strings.Contains(diag, "Stop it by PID") {
+			!strings.Contains(diag, "lsof -- "+shellQuote(observerPath)) || strings.Contains(diag, "Stop it") {
 			t.Fatalf("cursor conflict with stale PID: stdout %s, stderr %s", out, diag)
 		}
 		cliOutput(t, 0, nil, f.cx, "wait", "--any", "--cursor", "independent", "--project", "p", "--timeout", "20s", "--from-start")

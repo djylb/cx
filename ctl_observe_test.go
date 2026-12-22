@@ -1094,9 +1094,9 @@ func TestBriefListReportsCacheWarningOncePerHost(t *testing.T) {
 			t.Errorf("missing %q: %s", row, out)
 		}
 	}
-	full := cliOutput(t, 0, nil, f.cx, "ls", "--finished", "--all")
-	if !strings.Contains(string(full), "done (cache warning: pinned caches over budget; job unaffected)") {
-		t.Fatalf("full cache warning: %s", full)
+	full, diag := cliStreams(t, 0, nil, f.cx, "ls", "--finished", "--all")
+	if strings.Contains(string(full), "cache warning") || strings.Count(diag, "pinned cache exceeds") != 1 {
+		t.Fatalf("full cache warning: stdout=%s stderr=%s", full, diag)
 	}
 	jsonRows, diag := cliStreams(t, 0, nil, f.cx, "ls", "--brief", "--all", "--json")
 	if strings.Count(string(jsonRows), "\"cache_warning\"") != 3 || strings.Contains(diag, "cx host local --cache") {

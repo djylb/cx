@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -209,7 +210,7 @@ func registerWaitObserver(ctx context.Context, path, label, alternative string) 
 	if observer == nil {
 		owner, readErr := readSharedFile(record)
 		if readErr != nil {
-			diagnosticf("cx wait: another process is waiting on %s (cannot read observer record: %v). Stop it or %s.\n", label, readErr, alternative)
+			diagnosticf("cx wait: another process is waiting on %s (cannot read observer record: %v). It may belong to another agent in this session; %s.\n", label, readErr, alternative)
 		} else if pid := waitObserverPID(string(owner)); pid > 0 && observerProcessExited(pid) {
 			hint := "search for the lock file in Resource Monitor's Associated Handles"
 			if runtime.GOOS != "windows" {
@@ -217,7 +218,7 @@ func registerWaitObserver(ctx context.Context, path, label, alternative string) 
 			}
 			diagnosticf("cx wait: another process is waiting on %s. The recorded PID %d has exited, but another process still holds the lock at %q. To locate the holder, %s. You can also %s.\n", label, pid, path, hint, alternative)
 		} else {
-			diagnosticf("cx wait: another process is waiting on %s (%s). Stop it by PID or %s.\n", label, owner, alternative)
+			diagnosticf("cx wait: another process is waiting on %s (%s). It may belong to another agent in this session; %s. Stop it only if you started it.\n", label, owner, alternative)
 		}
 		return nil, ctlExit(2)
 	}
@@ -236,6 +237,57 @@ func registerWaitObserver(ctx context.Context, path, label, alternative string) 
 		}
 		closeBestEffort(observer)
 	}, nil
+}
+
+// withIdleWaitCursor runs update unless an observer holds the cursor. New
+// observers wait for the registration guard, so update never makes one fail.
+func withIdleWaitCursor(ctx context.Context, path string, update func() error) error {
+	guard, err := lockUntil(ctx, path+".register")
+	if err != nil {
+		return err
+	}
+	defer closeBestEffort(guard)
+	observer, err := lockPath(path, os.O_CREATE)
+	if err != nil || observer == nil {
+		return err
+	}
+	defer closeBestEffort(observer)
+	return update()
+}
+
+// mergeWaitCursor applies the positions that changed from before to next. A
+// position another waiter moved in the meantime is newer and stays.
+func mergeWaitCursor(ctx context.Context, path string, before, next []byte) error {
+	old, err := decodeWaitBaseline(before)
+	if err != nil {
+		return err
+	}
+	changed, err := decodeWaitBaseline(next)
+	if err != nil {
+		return err
+	}
+	for {
+		current, readErr := readWaitCursorFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		merged, decodeErr := decodeWaitBaseline(current)
+		if decodeErr != nil {
+			return decodeErr
+		}
+		for id, position := range changed {
+			if reflect.DeepEqual(merged[id], old[id]) {
+				merged[id] = position
+			}
+		}
+		data, encodeErr := json.Marshal(merged)
+		if encodeErr != nil {
+			return encodeErr
+		}
+		if _, advanced, updateErr := updateWaitCursor(ctx, path, current, data, nil); updateErr != nil || advanced {
+			return updateErr
+		}
+	}
 }
 
 func waitObserverPID(owner string) int {

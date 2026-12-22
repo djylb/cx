@@ -118,3 +118,99 @@ func TestWaitReportsFailedSubmission(t *testing.T) {
 		t.Fatalf("diagnostic: %s", diag)
 	}
 }
+
+func TestWaitAllRunsBesideAnotherWaiter(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	for _, job := range []string{"one", "two"} {
+		r := waitFixture(t, root, "p/"+job, status{Project: "p", Job: job, RunID: job, Engine: "cmd", Session: "fixture", State: "done", ExitCode: new(int64(0))})
+		if err := r.saveTerminal(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cursor, err := cursorFile("wait", "shared", "sessions", snapSum([]byte("fixture")), "cursor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(filepath.Dir(cursor), "local.json")
+	if err = atomicWrite(file, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(want int, args ...string) string {
+		t.Helper()
+		return string(cliOutput(t, want, nil, f.cx, append([]string{"wait", "--session", "fixture", "--cursor", "shared", "--timeout", "10s"}, args...)...))
+	}
+	release, err := registerWaitObserver(t.Context(), cursor+".lock", "shared", "use --cursor NAME")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := wait(0, "--all", "--job", "local:p/one")
+	release()
+	if !strings.Contains(out, `"job":"one"`) {
+		t.Fatalf("batch beside an observer: %s", out)
+	}
+	// The observer still owes this event, so its cursor must not have moved.
+	if data, readErr := os.ReadFile(file); readErr != nil || string(data) != "{}" {
+		t.Fatalf("cursor moved under an observer: %s (%v)", data, readErr)
+	}
+	// Without an observer the batch counts as reported.
+	wait(0, "--all", "--job", "local:p/one")
+	if out = wait(0, "--any"); !strings.Contains(out, `"job":"two"`) {
+		t.Fatalf("event after a batch: %s", out)
+	}
+}
+
+func TestMergeWaitCursorKeepsNewerPositions(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "cursor.json")
+	if err := atomicWrite(file, []byte(`{"p/a":{"dir_key":"a","event_id":"newer"},"p/b":{"dir_key":"b"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	before := []byte(`{"p/a":{"dir_key":"a"},"p/b":{"dir_key":"b"}}`)
+	next := []byte(`{"p/a":{"dir_key":"a","event_id":"batch"},"p/b":{"dir_key":"b","event_id":"batch"}}`)
+	if err := mergeWaitCursor(t.Context(), file, before, next); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeWaitBaseline(data)
+	if err != nil || got["p/a"].EventID != "newer" || got["p/b"].EventID != "batch" {
+		t.Fatalf("merged cursor: %s (%v)", data, err)
+	}
+}
+
+func TestWaitHoldsForSubmissionInProgress(t *testing.T) {
+	f := newControllerFixture(t)
+	root := os.Getenv("CXRUN_STATE")
+	// The same tag in another project must not be offered while p/same registers.
+	other := waitFixture(t, root, "other/same", status{Project: "other", Job: "same", RunID: "other", Engine: "cmd", Session: "fixture", State: "done", ExitCode: new(int64(0))})
+	if err := other.saveTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := submissionDir("local", "p/same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeJSON(filepath.Join(dir, "submission.json"), submissionProgress{State: "submitting", Project: "p", Job: "same", Host: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := lockPath(filepath.Join(dir, "worker.lock"), os.O_CREATE)
+	if err != nil || worker == nil {
+		t.Fatalf("worker lock: %v", err)
+	}
+	defer closeBestEffort(worker)
+	for _, mode := range []string{"--any", "--all"} {
+		if _, diag := cliStreams(t, 124, nil, f.cx, "wait", mode, "--job", "local:p/same", "--timeout", "1s"); strings.Contains(diag, "other/same") {
+			t.Fatalf("%s: %s", mode, diag)
+		}
+	}
+	// Registered jobs are still watched meanwhile.
+	out := cliOutput(t, 0, nil, f.cx, "wait", "--any", "--from-start", "--cursor", "mixed", "--job", "local:p/same", "--job", "local:other/same", "--timeout", "10s")
+	if !strings.Contains(string(out), `"project":"other"`) {
+		t.Fatalf("registered job: %s", out)
+	}
+}

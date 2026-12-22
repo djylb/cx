@@ -22,6 +22,8 @@ const (
 	waitTransportGrace    = 15 * time.Second
 	waitMinTransportGrace = 6 * time.Second
 	waitReconnectWindow   = 6 * time.Second
+	// How often a wait looks again for selected jobs that are still being submitted.
+	registrationPollInterval = 5 * time.Second
 )
 
 type waitDelivery struct {
@@ -123,7 +125,8 @@ func initializeJobWaitCursor(ctx context.Context, h endpoint, name, file string,
 
 func jobWaitPoll(h endpoint, name, file string, req waitPollRequest) func(context.Context) (waitDelivery, error) {
 	return func(ctx context.Context) (waitDelivery, error) {
-		if err := failedSubmission(name, req.Jobs); err != nil {
+		req := req
+		if err := req.awaitRegistration(ctx, name); err != nil {
 			return waitDelivery{}, err
 		}
 		before, err := readWaitCursorFile(file)
@@ -202,7 +205,7 @@ func (response waitPollResponse) addressError(host string) error {
 		for i := range addresses {
 			addresses[i] = host + ":" + addresses[i]
 		}
-		diagnosticf("cx wait: job %s:%s not registered; use --job with %s\n", host, id, strings.Join(addresses, " or "))
+		diagnosticf("cx wait: job %s:%s not registered; registered jobs with this tag: %s\n", host, id, strings.Join(addresses, " or "))
 	}
 	return ctlExit(11)
 }
@@ -295,10 +298,12 @@ func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (wait
 }
 
 func waitForAny(ctx context.Context, sources []*waitSource, out io.Writer, warn func(string, ...any)) error {
-	return waitForEvents(ctx, sources, out, warn, false)
+	return waitForEvents(ctx, sources, out, warn, "")
 }
 
-func waitForEvents(ctx context.Context, sources []*waitSource, out io.Writer, warn func(string, ...any), all bool) error {
+// waitForEvents returns the first event, or every job's result once all sources
+// complete when allObserver names the cursor's observer lock.
+func waitForEvents(ctx context.Context, sources []*waitSource, out io.Writer, warn func(string, ...any), allObserver string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() {
@@ -332,10 +337,10 @@ func waitForEvents(ctx context.Context, sources []*waitSource, out io.Writer, wa
 				return result.err
 			}
 			d := result.delivery
-			if all {
+			if allObserver != "" {
 				completed[result.source] = d
 				if len(completed) == len(sources) {
-					return deliverWaitAll(ctx, sources, completed, out)
+					return deliverWaitAll(ctx, sources, completed, allObserver, out)
 				}
 				continue
 			}
@@ -383,7 +388,10 @@ func waitForEvents(ctx context.Context, sources []*waitSource, out io.Writer, wa
 	return ctlExit(124)
 }
 
-func deliverWaitAll(ctx context.Context, sources []*waitSource, completed map[*waitSource]waitDelivery, out io.Writer) error {
+// deliverWaitAll prints the batch, then marks its jobs as reported on the cursor.
+// Nothing here consumes an event another waiter needs: while an --any observer
+// holds the cursor, the positions stay as they are and it reports the jobs too.
+func deliverWaitAll(ctx context.Context, sources []*waitSource, completed map[*waitSource]waitDelivery, observer string, out io.Writer) error {
 	rows := make([]*waitReport, 0)
 	code := 0
 	for _, source := range sources {
@@ -399,12 +407,16 @@ func deliverWaitAll(ctx context.Context, sources []*waitSource, completed map[*w
 	if err := json.NewEncoder(out).Encode(rows); err != nil {
 		return err
 	}
-	for _, source := range sources {
-		d := completed[source]
-		// The observer lock covers the batch output and every host cursor.
-		if _, _, err := updateWaitCursor(ctx, source.file, d.before, d.cursor, nil); err != nil {
-			return err
+	if err := withIdleWaitCursor(ctx, observer, func() error {
+		for _, source := range sources {
+			d := completed[source]
+			if err := mergeWaitCursor(ctx, source.file, d.before, d.cursor); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if code != 0 {
 		return ctlExit(code)
@@ -438,12 +450,14 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 	if err != nil {
 		return err
 	}
-	release, err := registerWaitObserver(ctx, path+".lock", fmt.Sprintf("cursor %q for session %q", o.cursor, o.session),
-		"use --cursor NAME for an independent cursor")
-	if err != nil {
-		return err
+	if !o.waitAll { // --all reports states instead of consuming events, so it can run beside any waiter.
+		release, observerErr := registerWaitObserver(ctx, path+".lock", fmt.Sprintf("cursor %q for session %q", o.cursor, o.session),
+			"use --cursor NAME for an independent cursor")
+		if observerErr != nil {
+			return observerErr
+		}
+		defer release()
 	}
-	defer release()
 	dir := filepath.Dir(path)
 	names := o.hosts
 	if len(names) == 0 {
@@ -513,30 +527,49 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 		if len(sources) == 0 {
 			return ctlUsage("wait", errors.New("no hosts match the job filters"))
 		}
-		return waitForEvents(ctx, sources, os.Stdout, diagnosticf, true)
+		return waitForEvents(ctx, sources, os.Stdout, diagnosticf, path+".lock")
 	}
 	return waitForAny(ctx, sources, os.Stdout, diagnosticf)
 }
 
-// failedSubmission ends a wait on a job whose background submission failed.
-// The node never registers such a job, so polling it would only time out.
-func failedSubmission(host string, jobs []string) error {
+// awaitRegistration holds a poll back while the selected jobs are still being
+// submitted, since the node knows nothing about them yet. With --any it polls the
+// registered jobs meanwhile. A failed submission never registers, so it ends the wait.
+func (req *waitPollRequest) awaitRegistration(ctx context.Context, host string) error {
+	for {
+		registered, err := registeredJobs(host, req.Jobs)
+		if err != nil || len(registered) == len(req.Jobs) {
+			return err
+		}
+		if !req.All && len(registered) > 0 {
+			req.Jobs, req.Limit = registered, min(req.Limit, registrationPollInterval)
+			return nil
+		}
+		if err = timeshim.Sleep(ctx, timeshim.Or(contextClock(ctx)), 250*time.Millisecond); err != nil {
+			return err
+		}
+	}
+}
+
+// registeredJobs drops the jobs whose submission has not reached the node yet.
+func registeredJobs(host string, jobs []string) ([]string, error) {
+	var registered []string
 	for _, id := range jobs {
 		dir, err := submissionDir(host, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s, err := readSubmissionProgress(dir)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return err
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
 		}
 		if s.State == "submit_failed" {
 			diagnosticf("cx wait: %s:%s submission failed: %s; see cx status %s:%s\n", host, id, strings.TrimSpace(s.Reason), host, id)
-			return ctlExit(1)
+			return nil, ctlExit(1)
+		}
+		if s.RunID != "" || s.State != "submitting" && s.State != "submit_pending" {
+			registered = append(registered, id)
 		}
 	}
-	return nil
+	return registered, nil
 }
