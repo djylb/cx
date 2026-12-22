@@ -21,6 +21,19 @@ func TestCleanUserGoCache(t *testing.T) {
 	if cleaned, err := cleanUserGoCache(ctx, filepath.Dir(cache)); err != nil || cleaned != "" {
 		t.Fatalf("cleaned cx-managed cache: %q %v", cleaned, err)
 	}
+	// So does one that belongs to another state root.
+	identity := filepath.Join(cache, cacheIdentityFile)
+	snapWriteTest(t, identity, "id")
+	reset()
+	if cleaned, err := cleanUserGoCache(ctx, t.TempDir()); err != nil || cleaned != "" {
+		t.Fatalf("cleaned another root's partition: %q %v", cleaned, err)
+	}
+	if _, err := os.Stat(entry); err != nil {
+		t.Fatalf("partition entry removed: %v", err)
+	}
+	if err := os.Remove(identity); err != nil {
+		t.Fatal(err)
+	}
 	reset()
 	if cleaned, err := cleanUserGoCache(ctx, t.TempDir()); err != nil || cleaned != cache {
 		t.Fatalf("cleanup: %q %v", cleaned, err)

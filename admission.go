@@ -320,7 +320,7 @@ func (r *runner) reserve(ctx context.Context, t *queueTicket, controls bool, rep
 						diagnosticf("cache maintenance: %v\n", err)
 					}
 					if policy.diskStatus(r.root).belowMinimum() {
-						if cleaned, err := cleanUserGoCache(scanCtx, r.root); err != nil && scanCtx.Err() == nil {
+						if cleaned, err := cleanHostGoCache(scanCtx, r.root); err != nil && scanCtx.Err() == nil {
 							diagnosticf("go build cache cleanup: %v\n", err)
 						} else if cleaned != "" {
 							diagnosticf("disk below min_free_bytes: ran go clean -cache on %s\n", cleaned)

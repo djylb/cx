@@ -800,6 +800,9 @@ func maintainReleasedCaches(ctx context.Context, root string, limit time.Duratio
 	}
 }
 
+// A periodic scan starts after this many times the duration of the previous one.
+const cacheScanIdleFactor time.Duration = 20
+
 type cacheScanStamp struct {
 	Started     time.Time         `json:"started"`
 	Finished    time.Time         `json:"finished"`
@@ -1028,7 +1031,14 @@ func scanCaches(ctx context.Context, root, stampPath string, limit uint64, after
 	}
 	interval := time.Second
 	if pressure || !afterRun {
-		interval = diskRecoveryInterval
+		// A scan of a large cache slows every file operation on its disk, so
+		// periodic scans take a bounded share of the time. Low disk space keeps
+		// them more frequent because queued jobs wait for the reclaimed bytes.
+		share := cacheScanIdleFactor
+		if pressure {
+			share = 1
+		}
+		interval = max(diskRecoveryInterval, share*stamp.Finished.Sub(stamp.Started))
 	}
 	elapsed := clock.Now().Sub(stamp.Finished)
 	if stamp.Limit == limit && stamp.Minimum == disk.minimum && stamp.Pressure == pressure {
@@ -1807,6 +1817,9 @@ func emptyCacheTree(ctx context.Context, dir *os.Root, expected string, mount ui
 	return nil
 }
 
+// cleanHostGoCache is replaced in tests, which must not empty a real build cache.
+var cleanHostGoCache = cleanUserGoCache
+
 // userGoCacheCleaned rate-limits cleanUserGoCache across the jobs of one node process.
 var userGoCacheCleaned struct {
 	sync.Mutex
@@ -1832,9 +1845,14 @@ func cleanUserGoCache(ctx context.Context, root string) (string, error) {
 	if err != nil || cache == "" || cache == "off" {
 		return "", err
 	}
-	// cx's own partitions are rotated by cache maintenance, never cleaned here.
+	// cx's own partitions are rotated by cache maintenance, never cleaned here:
+	// other jobs build in them. The identity file marks one under any state
+	// root, which matters when this node itself runs inside a cx job.
 	if rel, relErr := filepath.Rel(root, cache); relErr == nil && filepath.IsLocal(rel) {
 		return "", nil
+	}
+	if _, statErr := os.Lstat(filepath.Join(cache, cacheIdentityFile)); !os.IsNotExist(statErr) {
+		return "", statErr
 	}
 	userGoCacheCleaned.at = time.Now()
 	if out, err = exec.CommandContext(ctx, gobin, "clean", "-cache").CombinedOutput(); err != nil {

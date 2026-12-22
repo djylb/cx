@@ -1268,3 +1268,43 @@ func TestIdleResumableJobReleasesCachePin(t *testing.T) {
 		}
 	}
 }
+
+func TestPeriodicCacheScanWaitsInProportionToItsDuration(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "stamp.json")
+	for _, tc := range []struct {
+		name     string
+		disk     diskStatus
+		duration time.Duration
+		wait     time.Duration
+	}{
+		{"short scan", diskStatus{}, 0, diskRecoveryInterval},
+		{"long scan", diskStatus{}, time.Minute, 20 * time.Minute},
+		{"long scan, low disk", diskStatus{free: 1, minimum: 2}, time.Minute, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finished := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC)
+			for _, step := range []struct {
+				after time.Duration
+				scans int
+			}{{tc.wait - time.Second, 0}, {tc.wait, 1}} {
+				stamp := cacheScanStamp{Started: finished.Add(-tc.duration), Finished: finished, Limit: 1, Minimum: tc.disk.minimum, Pressure: tc.disk.belowMinimum()}
+				if err := writeJSON(path, stamp); err != nil {
+					t.Fatal(err)
+				}
+				clock := timeshim.NewFake(finished.Add(step.after))
+				scans := 0
+				trim := func(context.Context, string, uint64, func() diskStatus) (diskStatus, error) {
+					scans++
+					return tc.disk, nil
+				}
+				if _, err := scanCaches(clockContext(t.Context(), clock), root, path, 1, false, clock.Now(), func() diskStatus { return tc.disk }, trim); err != nil {
+					t.Fatal(err)
+				}
+				if scans != step.scans {
+					t.Errorf("%s after the last scan: %d scans, want %d", step.after, scans, step.scans)
+				}
+			}
+		})
+	}
+}
