@@ -208,9 +208,21 @@ func unpinCheckoutSnapshots(mirror snapGit, job string) error {
 	return err
 }
 
-func checkoutSnapshotRepo(g, mirror snapGit, job string, r SnapshotRepo) error {
+func checkoutSnapshotRepo(g, mirror snapGit, job string, r SnapshotRepo, resume bool) error {
 	if err := pinCheckoutSnapshot(mirror, job, r); err != nil {
 		return err
+	}
+	if resume {
+		// A cancelled Git process can leave its lock files behind.
+		locks, err := filepath.Glob(filepath.Join(g.dir, ".git", "*.lock"))
+		if err != nil {
+			return err
+		}
+		for _, path := range locks {
+			if err = os.Remove(path); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := g.get("init", "-q", "--template=", "--object-format="+r.objectFormat()); err != nil {
 		return err
@@ -236,8 +248,61 @@ func checkoutSnapshotRepo(g, mirror snapGit, job string, r SnapshotRepo) error {
 	if err := snapImmutable(filepath.Join(gitDir, "info", "attributes"), []byte(snapshotCheckoutAttributes)); err != nil {
 		return err
 	}
+	if resume {
+		return resumeSnapshotCheckout(g, r.OID)
+	}
 	_, err := g.get("checkout", "-q", "--detach", r.OID)
 	return err
+}
+
+// resumeSnapshotCheckout completes a checkout that was cancelled part way. The new index
+// has no file times, so the refresh compares the content of every file already written.
+// checkout-index then writes only those that are missing or differ.
+func resumeSnapshotCheckout(g snapGit, oid string) error {
+	if _, err := g.get("read-tree", oid); err != nil {
+		return err
+	}
+	// The exit status only reports that some files still need to be written.
+	_, _ = g.get("update-index", "-q", "--refresh")
+	if err := g.ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := g.get("checkout-index", "-q", "-a", "-f", "-u"); err != nil {
+		return err
+	}
+	_, err := g.get("update-ref", "--no-deref", "HEAD", oid)
+	return err
+}
+
+// checkoutResumeFile marks a checkout whose Git process had stopped when it was
+// cancelled. Without it an unpublished checkout is untrusted and starts over.
+const checkoutResumeFile = ".checkout-resume"
+
+// takeCheckoutResume consumes the marker, so an attempt that crashes starts over.
+func takeCheckoutResume(job string, m Manifest) (bool, error) {
+	err := os.Remove(filepath.Join(job, checkoutResumeFile))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	work := filepath.Join(job, "work")
+	for _, name := range []string{"go.work", "go.work.sum"} {
+		if err = os.Remove(filepath.Join(work, name)); err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	for _, r := range m.Repositories {
+		dst := filepath.Join(work, "tree", r.Path)
+		if _, err = os.Lstat(dst); !r.Readonly || os.IsNotExist(err) {
+			continue
+		}
+		if err = setSnapshotMemberWritable(dst, true); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Remove the regular-file branch once the node has no linked-worktree checkouts.
@@ -366,19 +431,28 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 		}
 		return prepared, m.setReadonlyMembersWritable(tree, false)
 	}
+	resume, e := takeCheckoutResume(job, m)
+	if e != nil {
+		return out, e
+	}
 	if _, err := os.Stat(work); err == nil {
 		// Recover an unpublished attempt while holding checkout ownership.
-		if removeErr := discardSnapshotCheckout(ctx, job, target, m); removeErr != nil {
-			return out, removeErr
+		if !resume {
+			if removeErr := discardSnapshotCheckout(ctx, job, target, m); removeErr != nil {
+				return out, removeErr
+			}
 		}
 	} else if !os.IsNotExist(err) {
 		return out, err
 	}
-	if e = os.Mkdir(work, 0700); e != nil {
+	if e = os.Mkdir(work, 0700); e != nil && (!resume || !os.IsExist(e)) {
 		return out, e
 	}
 	ok := false
 	defer func() {
+		if !ok && ctx.Err() != nil && writeJobBytes(filepath.Join(job, checkoutResumeFile), nil) == nil {
+			return // The caller ran out of time. Its retry continues from here.
+		}
 		if !ok {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
@@ -400,7 +474,7 @@ func Materialize(ctx context.Context, job string, m Manifest, target string) (Pr
 				return out, err
 			}
 		}
-		if err := checkoutSnapshotRepo(g, mirror, job, r); err != nil {
+		if err := checkoutSnapshotRepo(g, mirror, job, r, resume); err != nil {
 			return out, err
 		}
 		if runtime.GOOS == "windows" {

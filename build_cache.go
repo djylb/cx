@@ -231,11 +231,74 @@ func cacheLockPath(root, name string) (string, error) {
 	return filepath.Join(targets, ".leases", name), nil
 }
 
-const jobTempDir = "tmp"
+const (
+	jobTempDir = "tmp"
+	// Directories under the host's temp_dir. The job's tmp entry links to one of them.
+	hostTempPrefix = "cx-tmp-"
+)
+
+// jobTempLink returns the directory a job's tmp entry links to, or "" when the
+// entry is absent or is the directory itself.
+func jobTempLink(dir string) (string, error) {
+	link := filepath.Join(dir, jobTempDir)
+	info, err := os.Lstat(link)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return "", err
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) || !strings.HasPrefix(filepath.Base(target), hostTempPrefix) {
+		return "", fmt.Errorf("unexpected temporary directory link at %s", link)
+	}
+	return target, nil
+}
+
+// ensureJobTemp returns the job's temporary directory, creating it under the
+// host's temp_dir when one is configured. An existing directory stays in use.
+func ensureJobTemp(root, dir string) (string, error) {
+	tmp := filepath.Join(dir, jobTempDir)
+	target, err := jobTempLink(dir)
+	if err != nil {
+		return "", err
+	}
+	if target != "" {
+		return target, ensureCacheDir(target)
+	}
+	if _, err = os.Lstat(tmp); !os.IsNotExist(err) {
+		return tmp, errors.Join(err, ensureCacheDir(tmp))
+	}
+	host, err := readHostConfig(root)
+	if err != nil {
+		return "", err
+	}
+	if host.TempDir == "" {
+		return tmp, ensureCacheDir(tmp)
+	}
+	if err = os.MkdirAll(host.TempDir, 0700); err != nil {
+		return "", err
+	}
+	base, err := filepath.EvalSymlinks(host.TempDir)
+	if err != nil {
+		return "", err
+	}
+	target = filepath.Join(base, hostTempPrefix+rand.Text())
+	if err = os.Mkdir(target, 0700); err != nil {
+		return "", err
+	}
+	if err = os.Symlink(target, tmp); err != nil {
+		return "", errors.Join(fmt.Errorf("link job temporary directory: %w", err), os.Remove(target))
+	}
+	return target, nil
+}
 
 func (r *runner) prepareJobTemp() error {
-	tmp := filepath.Join(r.dir, jobTempDir)
-	if err := ensureCacheDir(tmp); err != nil {
+	tmp, err := ensureJobTemp(r.root, r.dir)
+	if err != nil {
 		return err
 	}
 	r.c.Roots = append(r.c.Roots, tmp)
@@ -254,16 +317,31 @@ func removeJobTemp(ctx context.Context, path string) error {
 	if !cacheDirectory(info) {
 		return nil
 	}
-	job, err := os.OpenRoot(path)
+	target, err := jobTempLink(path)
 	if err != nil {
 		return err
 	}
-	defer closeBestEffort(job)
-	mount, err := rootedMount(job, ".", cacheMountID)
+	if target == "" {
+		return removeTempTree(ctx, path, jobTempDir)
+	}
+	// Keep the link until its directory is gone, so a failed removal can be retried.
+	if err = removeTempTree(ctx, filepath.Dir(target), filepath.Base(target)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Remove(filepath.Join(path, jobTempDir))
+}
+
+func removeTempTree(ctx context.Context, parent, name string) error {
+	dir, err := os.OpenRoot(parent)
 	if err != nil {
 		return err
 	}
-	return removeCacheTree(ctx, job, jobTempDir, "", mount, cacheMountID, true)
+	defer closeBestEffort(dir)
+	mount, err := rootedMount(dir, ".", cacheMountID)
+	if err != nil {
+		return err
+	}
+	return removeCacheTree(ctx, dir, name, "", mount, cacheMountID, true)
 }
 
 // cacheMaintenanceReason is a short wait that ends by itself. Listings show it,

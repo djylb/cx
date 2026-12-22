@@ -46,6 +46,7 @@ type hostConfig struct {
 	EnvFile            string                 `json:"env_file,omitempty"`
 	DefaultProfile     string                 `json:"default_profile,omitempty"`
 	LoadCmd            string                 `json:"load_cmd"`
+	TempDir            string                 `json:"temp_dir,omitempty"`    // absolute directory for job temporary files; default is the job directory
 	Psmux              string                 `json:"psmux,omitempty"`       // Windows: path of psmux.exe when it is not on PATH
 	MuxSocket          string                 `json:"mux_socket,omitempty"`  // tmux/psmux -L socket (e.g. a logged-in psmux server)
 	MuxSession         string                 `json:"mux_session,omitempty"` // existing psmux session that hosts jobs as windows
@@ -77,6 +78,9 @@ func readHostConfig(root string) (*hostConfig, error) {
 	}
 	if host == nil || host.Slots == nil {
 		return nil, fmt.Errorf("%s: expected a host object with a slots object", path)
+	}
+	if host.TempDir != "" && !filepath.IsAbs(host.TempDir) {
+		return nil, fmt.Errorf("%s: temp_dir must be an absolute path", path)
 	}
 	if e := validateHostSlots(root, host.Slots); e != nil {
 		return nil, fmt.Errorf("%s: %w", path, e)

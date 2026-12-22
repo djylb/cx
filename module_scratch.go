@@ -122,7 +122,13 @@ func prepareAuxiliaryInput(ctx context.Context, job string, snapshot SnapshotID,
 	if err != nil {
 		return out, err
 	}
-	tmp := filepath.Join(job, jobTempDir)
+	tmp, err := jobTempLink(job)
+	if err != nil {
+		return out, err
+	}
+	if tmp == "" {
+		tmp = filepath.Join(job, jobTempDir)
+	}
 	if err = ensureCacheDir(tmp); err != nil {
 		return out, err
 	}

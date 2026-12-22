@@ -1059,6 +1059,77 @@ func TestMaterializeRetriesUnpublishedCheckout(t *testing.T) {
 	}
 }
 
+// cancelledOnceExists reports cancellation as soon as path exists.
+type cancelledOnceExists struct {
+	context.Context
+	path string
+	done chan struct{}
+}
+
+func (c cancelledOnceExists) Err() error {
+	if _, err := os.Lstat(c.path); err == nil {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+func (c cancelledOnceExists) Done() <-chan struct{} {
+	if c.Err() != nil {
+		return c.done
+	}
+	return c.Context.Done()
+}
+
+func TestMaterializeContinuesCancelledCheckout(t *testing.T) {
+	ctx := snapTestCtx(t)
+	src := t.TempDir()
+	for _, name := range []string{"kept.txt", "missing.txt", "partial.txt"} {
+		snapWriteTest(t, filepath.Join(src, name), name+" from the snapshot")
+	}
+	_, manifest, err := Freeze(ctx, src, FreezeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := canonicalPath(t.TempDir())
+	tree := filepath.Join(dir, "work", "tree", manifest.Repositories[0].Path)
+	stopped := cancelledOnceExists{ctx, filepath.Join(tree, ".git", "info", "attributes"), make(chan struct{})}
+	close(stopped.done)
+	if _, err = Materialize(stopped, dir, manifest, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checkout was not cancelled: %v", err)
+	}
+	// What a stopped git checkout leaves: some files, one of them cut short, and its lock.
+	kept := filepath.Join(tree, "kept.txt")
+	snapWriteTest(t, kept, "kept.txt from the snapshot")
+	snapWriteTest(t, filepath.Join(tree, "partial.txt"), "partial")
+	snapWriteTest(t, filepath.Join(tree, ".git", "index.lock"), "")
+	before, err := os.Stat(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := Materialize(ctx, dir, manifest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"kept.txt", "missing.txt", "partial.txt"} {
+		if data, readErr := os.ReadFile(filepath.Join(prepared.Source, name)); readErr != nil || string(data) != name+" from the snapshot" {
+			t.Errorf("%s = %q, %v", name, data, readErr)
+		}
+	}
+	if after, statErr := os.Stat(kept); statErr != nil || !os.SameFile(before, after) {
+		t.Errorf("complete file was written again: %v", statErr)
+	}
+	git := snapGit{ctx: ctx, dir: prepared.Source}
+	if head, headErr := git.get("rev-parse", "HEAD"); headErr != nil || head != prepared.SnapshotOID {
+		t.Errorf("HEAD = %q, %v; want %s", head, headErr, prepared.SnapshotOID)
+	}
+	if changes, statusErr := git.get("status", "--porcelain"); statusErr != nil || changes != "" {
+		t.Errorf("continued checkout is not clean: %q, %v", changes, statusErr)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dir, checkoutResumeFile)); !os.IsNotExist(statErr) {
+		t.Errorf("resume marker was kept: %v", statErr)
+	}
+}
+
 func TestIndexedRetryDoesNotReplayOlderMailboxFrames(t *testing.T) {
 	dir := fixture(t, "running")
 	first, err := newRecord("msg", inboxMessage{Text: "old"})
