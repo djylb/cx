@@ -384,8 +384,16 @@ func controller(ctx context.Context, a []string) error {
 		a = append(append([]string{}, a[1:]...), a[0])
 	}
 	op := a[0]
+	if op == "help" {
+		// cx help COMMAND is cx COMMAND --help.
+		if len(a) == 1 || isHelp(a[1]) {
+			return ctlUsage("", flag.ErrHelp)
+		}
+		a = []string{a[1], "--help"}
+		op = a[0]
+	}
 	if _, ok := ctlCommands[op]; !ok || strings.HasPrefix(op, "chat-") || strings.HasPrefix(op, "project-") {
-		return ctlUsage("", fmt.Errorf("unknown cx command %q", op))
+		return unknownCommand(op)
 	}
 	if len(a) > 1 && isHelp(a[1]) {
 		return ctlUsage(op, flag.ErrHelp)

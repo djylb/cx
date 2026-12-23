@@ -271,6 +271,7 @@ func nodeCLI(ctx context.Context, args []string) error {
 			if _, err := io.WriteString(os.Stderr, wireReady); err != nil {
 				return err
 			}
+			defer reportWireProgress(os.Stderr, wireProgressInterval)()
 		}
 	}
 	if len(args) > 0 {

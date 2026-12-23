@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -329,14 +331,77 @@ func scanJobs(ctx context.Context, root, project, session string, visit func(sta
 	return scanSelectedJobs(ctx, root, project, session, nil, nil, visit)
 }
 
+// jobScanWorkers bounds concurrent job reads. A read mostly waits for the
+// filesystem, and a node keeps thousands of finished jobs.
+const jobScanWorkers = 16
+
 // scanSelectedJobs visits only the named job IDs when jobs is non-empty, so a
 // caller can refresh a few jobs without reading every job directory.
 func scanSelectedJobs(ctx context.Context, root, project, session string, jobs []string, hidden *int, visit func(status) (bool, error)) error {
+	return mapSelectedJobs(ctx, root, project, session, jobs, hidden,
+		func(s status) (status, bool, error) { return s, true, nil }, visit)
+}
+
+// mapSelectedJobs reads jobs concurrently and visits the results in directory
+// order. load runs on several goroutines; it reports whether to visit a job.
+func mapSelectedJobs[T any](ctx context.Context, root, project, session string, jobs []string, hidden *int,
+	load func(status) (T, bool, error), visit func(T) (bool, error)) error {
+	type jobRow struct {
+		value  T
+		err    error
+		ok     bool
+		hidden bool
+	}
+	read := func(path string, id jobIdentity, s status) (row jobRow) {
+		if session != "" && session != s.Session {
+			row.hidden = true
+			return row
+		}
+		if _, row.err = projectJobStatus(ctx, path, &s, id); row.err != nil {
+			if errors.Is(row.err, os.ErrNotExist) {
+				row.err = nil
+			}
+			return row
+		}
+		row.value, row.ok, row.err = load(s)
+		return row
+	}
+	var pending []func() jobRow
+	// flush visits the pending jobs and reports whether the visitor stopped.
+	flush := func() (bool, error) {
+		rows := make([]jobRow, len(pending))
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range min(jobScanWorkers, len(pending)) {
+			wg.Go(func() {
+				for i := next.Add(1) - 1; i < int64(len(pending)); i = next.Add(1) - 1 {
+					rows[i] = pending[i]()
+				}
+			})
+		}
+		wg.Wait()
+		pending = pending[:0]
+		for _, row := range rows {
+			if row.err != nil {
+				return true, row.err
+			}
+			if row.hidden && hidden != nil {
+				*hidden++
+			}
+			if row.ok {
+				if stop, err := visit(row.value); stop || err != nil {
+					return true, err
+				}
+			}
+		}
+		return false, nil
+	}
 	var projects []string
 	if project != "" {
 		projects = []string{project}
 	}
-	return walkJobDirs(ctx, root, projects, func(path, p, name string) (bool, bool, error) {
+	var stopped bool
+	err := walkJobDirs(ctx, root, projects, func(path, p, name string) (bool, bool, error) {
 		if len(jobs) > 0 {
 			id := name
 			if p != "" {
@@ -350,27 +415,43 @@ func scanSelectedJobs(ctx context.Context, root, project, session string, jobs [
 				return true, false, nil
 			}
 		}
-		id, s, _, err := captureJobIdentity(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return false, false, nil
-		}
-		if err != nil || (project != "" && p != project) {
-			return true, false, err
-		}
-		if session != "" && session != s.Session {
-			if hidden != nil {
-				*hidden++
+		if p == "" {
+			// The walk needs to know now whether this is a job or a project.
+			id, s, _, err := captureJobIdentity(path)
+			if errors.Is(err, os.ErrNotExist) {
+				return false, false, nil
 			}
+			if err != nil || project != "" {
+				return true, false, err
+			}
+			pending = append(pending, func() jobRow { return read(path, id, s) })
+		} else {
+			pending = append(pending, func() jobRow {
+				if err := ctx.Err(); err != nil {
+					return jobRow{err: err}
+				}
+				id, s, _, err := captureJobIdentity(path)
+				if errors.Is(err, os.ErrNotExist) {
+					return jobRow{}
+				}
+				if err != nil {
+					return jobRow{err: err}
+				}
+				return read(path, id, s)
+			})
+		}
+		if len(pending) < 16*jobScanWorkers {
 			return true, false, nil
 		}
-		if _, err = projectJobStatus(ctx, path, &s, id); errors.Is(err, os.ErrNotExist) {
-			return false, false, nil
-		} else if err != nil {
-			return true, false, err
-		}
-		stop, err := visit(s)
-		return true, stop, err
+		var err error
+		stopped, err = flush()
+		return true, stopped, err
 	})
+	if err != nil || stopped {
+		return err
+	}
+	_, err = flush()
+	return err
 }
 
 func listJobs(ctx context.Context, root, project, session string, briefOnly bool) error {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/djylb/timeshim"
 )
@@ -77,26 +78,37 @@ func jobConfigRecord(dir string) (stateRecord, error) {
 
 type configMemoKey struct{}
 
+// configMemo is shared by the workers of one listing.
+type configMemo struct {
+	seen map[string]config
+	mu   sync.Mutex
+}
+
 // withConfigMemo lets a read-only scan read each job's config once. Values
 // are shared between readers, so only callers that do not modify the config
 // may use it.
 func withConfigMemo(ctx context.Context) context.Context {
-	return context.WithValue(ctx, configMemoKey{}, map[string]config{})
+	return context.WithValue(ctx, configMemoKey{}, &configMemo{seen: map[string]config{}})
 }
 
 func readJobConfigIn(ctx context.Context, dir string, c *config) error {
-	memo, ok := ctx.Value(configMemoKey{}).(map[string]config)
+	memo, ok := ctx.Value(configMemoKey{}).(*configMemo)
 	if !ok {
 		return readJobConfig(dir, c)
 	}
-	if v, found := memo[dir]; found {
+	memo.mu.Lock()
+	v, found := memo.seen[dir]
+	memo.mu.Unlock()
+	if found {
 		*c = v
 		return nil
 	}
 	if err := readJobConfig(dir, c); err != nil {
 		return err
 	}
-	memo[dir] = *c
+	memo.mu.Lock()
+	memo.seen[dir] = *c
+	memo.mu.Unlock()
 	return nil
 }
 

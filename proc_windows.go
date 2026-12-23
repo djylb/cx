@@ -118,14 +118,14 @@ var resumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProce
 
 type commandTree struct {
 	job, process windows.Handle
+	watch        *jobProcessWatch
 }
 
-func startCommand(cmd *exec.Cmd, id string) (commandTree, error) {
+func startCommand(cmd *exec.Cmd, id string) (tree commandTree, err error) {
 	// Assign before the first instruction so even immediately spawned children
 	// remain reachable after the parent exits.
 	var name *uint16
 	if id != "" {
-		var err error
 		name, err = windows.UTF16PtrFromString(jobObjectName(id))
 		if err != nil {
 			return commandTree{}, err
@@ -143,6 +143,13 @@ func startCommand(cmd *exec.Cmd, id string) (commandTree, error) {
 		_ = windows.CloseHandle(job)
 		return commandTree{}, fmt.Errorf("set job limits: %w", err)
 	}
+	// Without the watcher the job still runs, only slower on hybrid CPUs.
+	watch, _ := watchJobProcesses(job)
+	defer func() {
+		if tree.job == 0 {
+			watch.close()
+		}
+	}()
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
@@ -169,7 +176,7 @@ func startCommand(cmd *exec.Cmd, id string) (commandTree, error) {
 		_ = windows.CloseHandle(job)
 		return commandTree{}, err
 	}
-	return commandTree{job, h}, nil
+	return commandTree{job, h, watch}, nil
 }
 
 type jobAccounting struct {
@@ -211,6 +218,7 @@ func (t *commandTree) cleanup() error {
 	err := stopJob(t.job)
 	_ = windows.CloseHandle(t.job)
 	_ = windows.CloseHandle(t.process)
+	t.watch.close()
 	*t = commandTree{}
 	return err
 }

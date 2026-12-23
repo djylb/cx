@@ -127,23 +127,29 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 	rows := make([]fields, 0) // Encode an empty list as [].
 	var rate any
 	var latest string
-	e := scanSelectedJobs(ctx, root, p, session, jobs, &hidden, func(s status) (bool, error) {
+	type listedJob struct {
+		row  fields
+		rate any
+		at   string
+	}
+	// load runs on several goroutines; only the ordered visit below shares state.
+	load := func(s status) (job listedJob, ok bool, err error) {
 		if op == "active-rows" && s.final {
 			// Only running, queued and waiting jobs: a small answer over slow links.
-			return false, nil
+			return job, false, nil
 		}
 		dir := filepath.Join(root, s.Project, s.Job)
 		b, e := json.Marshal(briefStatus(ctx, dir, s, now))
 		if e != nil {
-			return false, e
+			return job, false, e
 		}
 		var r fields
 		if e = decodeRows(b, &r); e != nil {
-			return false, e
+			return job, false, e
 		}
 		c, e := readAgentStatusConfig(ctx, dir, s)
 		if e != nil {
-			return false, e
+			return job, false, e
 		}
 		if c.Model != "" {
 			r["model"] = c.Model
@@ -158,7 +164,7 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 		}
 		work, e := workDir(dir, s)
 		if e != nil {
-			return false, e
+			return job, false, e
 		}
 		var meta struct {
 			moduleWork
@@ -169,11 +175,11 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 		request, e := readSharedFile(filepath.Join(work, "request.json"))
 		if e == nil {
 			if e = json.Unmarshal(request, &meta); e != nil {
-				return false, e
+				return job, false, e
 			}
 		} else {
 			if !os.IsNotExist(e) {
-				return false, e
+				return job, false, e
 			}
 			// Forks inherit their parent's runner configuration.
 			if c.Work != nil {
@@ -192,11 +198,8 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 			r["parent"] = meta.Parent
 			r["waiting_input"] = s.State == "waiting_input"
 			r["error"] = s.FailedCommand != nil || isTerminal(s.State) && s.State != "done"
-			stamp := s.LastEvent.UTC().Format("20060102150405.000000000")
-			if stamp >= latest {
-				latest = stamp
-				rate = s.rateLimitView(now)
-			}
+			job.at = s.LastEvent.UTC().Format("20060102150405.000000000")
+			job.rate = s.rateLimitView(now)
 		} else {
 			r["privileged"] = s.Privileged || meta.Privileged
 			if s.RunnerBinary != "" && !isTerminal(s.State) && s.RunnerBinary != current {
@@ -207,7 +210,7 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 			if meta.Snapshot != "" {
 				base, baseErr := readJobBaseline(work)
 				if baseErr != nil {
-					return false, baseErr
+					return job, false, baseErr
 				}
 				if base.Snapshot == "" {
 					base.Snapshot = meta.Snapshot
@@ -225,12 +228,19 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 		if len(listing.ModuleClaims) != 0 {
 			history, err := readClaimHistory(dir, s.RunID)
 			if err != nil {
-				return false, err
+				return job, false, err
 			}
 			listing = listing.withoutReleased(history.released())
 		}
 		listing.addModuleListing(r)
-		rows = append(rows, r)
+		job.row = r
+		return job, true, nil
+	}
+	e := mapSelectedJobs(ctx, root, p, session, jobs, &hidden, load, func(job listedJob) (bool, error) {
+		rows = append(rows, job.row)
+		if overview && job.at >= latest {
+			latest, rate = job.at, job.rate
+		}
 		return false, nil
 	})
 	if e != nil {

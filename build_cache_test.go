@@ -457,15 +457,10 @@ func cacheFixturePaths() []string {
 	}
 }
 
-func launchCacheFixture(dropTracking bool) (launchErr error) {
-	child := exec.Command(os.Args[0], "fixture-command", "cache-child")
-	if dropTracking {
-		// Leave the inherited process group as the only link to the run.
-		child = exec.Command("/bin/sh", "-c", `unset CXRUN_RUN; exec 3>&- 4>&-; exec "$1" fixture-command cache-child`,
-			"fixture", os.Args[0])
-	} else {
-		detachWorker(child)
-	}
+func launchCacheFixture() (launchErr error) {
+	// Leave the inherited process group as the only link to the run.
+	child := exec.Command("/bin/sh", "-c", `unset CXRUN_RUN; exec 3>&- 4>&-; exec "$1" fixture-command cache-child`,
+		"fixture", os.Args[0])
 	if err := child.Start(); err != nil {
 		return err
 	}
@@ -512,12 +507,8 @@ func TestBackgroundCacheUseOutlivesForegroundRunner(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Windows runner reaps the process tree before terminal publication")
 	}
-	t.Run("marked-detached", func(t *testing.T) { assertBackgroundCacheUse(t, false) })
-	t.Run("unmarked-in-group", func(t *testing.T) { assertBackgroundCacheUse(t, true) })
-}
-
-func assertBackgroundCacheUse(t *testing.T, dropTracking bool) {
-	t.Helper()
+	// The runner ends leftovers that carry the run marker, see TestDetachedSleepLifecycle.
+	// One without the marker survives and must keep its caches.
 	h := commands(t)
 	t.Cleanup(func() {
 		for _, name := range []string{"cache-parent-finish", "cache-finish"} {
@@ -536,9 +527,6 @@ func assertBackgroundCacheUse(t *testing.T, dropTracking bool) {
 	var run status
 	args := []string{"start", "--project", "p", "--job", "bg-cache", "--dir", h.work, "--cmd",
 		"--", h.exe, "fixture-command", "cache-parent"}
-	if dropTracking {
-		args = append(args, "drop-tracking")
-	}
 	started := h.cli(0, args...)
 	if err := json.Unmarshal([]byte(started), &run); err != nil || run.PID == 0 || run.RunnerStart == 0 {
 		t.Fatalf("runner identity: %s, %v", started, err)
@@ -561,26 +549,13 @@ func assertBackgroundCacheUse(t *testing.T, dropTracking bool) {
 	if current := processStart(background.PID); !sameProcess(background.Start, current) {
 		t.Fatalf("background consumer %d did not survive foreground runner: start=%d, current=%d", background.PID, background.Start, current)
 	}
-	if !dropTracking {
-		var view inventory
-		if err := json.Unmarshal([]byte(h.cli(0, "ps", "--job", "p/bg-cache")), &view); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.ContainsFunc(view.Processes, func(p process) bool {
-			return p.PID == background.PID && sameProcess(background.Start, p.Start) && p.Marked
-		}) {
-			t.Fatalf("ps did not find the run marker for background consumer %d: %+v", background.PID, view)
-		}
-	}
 	// A subsequent runner using the same run ID must retain the preceding
 	// runner's process group after opening and closing its own leases.
-	if dropTracking {
-		resumed := runner{root: h.root, ctx: h.ctx, s: status{Project: "p"}, c: config{RunID: run.RunID, Dir: h.work}}
-		if err := resumed.prepareCaches(); err != nil {
-			t.Fatal(err)
-		}
-		resumed.releaseCaches()
+	resumed := runner{root: h.root, ctx: h.ctx, s: status{Project: "p"}, c: config{RunID: run.RunID, Dir: h.work}}
+	if err := resumed.prepareCaches(); err != nil {
+		t.Fatal(err)
 	}
+	resumed.releaseCaches()
 	probe := func() diskStatus { return diskStatus{} }
 	if _, err := trimCaches(h.ctx, h.root, 1, probe); err != nil {
 		t.Fatal(err)

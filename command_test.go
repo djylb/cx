@@ -118,7 +118,7 @@ func commandFixture(args []string) int {
 		}
 		return 0
 	case "cache-parent":
-		if err := launchCacheFixture(len(args) > 1); err != nil {
+		if err := launchCacheFixture(); err != nil {
 			diagnosticf("%v\n", err)
 			return 2
 		}

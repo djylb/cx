@@ -38,7 +38,7 @@ func TestDetachedCommandIgnoresHangup(t *testing.T) {
 }
 
 func TestDetachedSleepLifecycle(t *testing.T) {
-	for _, op := range []string{"close", "clean", "active-close"} {
+	for _, op := range []string{"exit", "active-close"} {
 		t.Run(op, func(t *testing.T) {
 			name := "detached"
 			h := commands(t)
@@ -65,6 +65,13 @@ func TestDetachedSleepLifecycle(t *testing.T) {
 					_ = syscall.Kill(child.PID, syscall.SIGKILL)
 				}
 			})
+			if !active {
+				// A command that exits normally leaves nothing behind either.
+				if sameProcess(child.Start, processStart(child.PID)) {
+					t.Fatal("sleep outlived its command")
+				}
+				return
+			}
 			listed := func() bool {
 				t.Helper()
 				var v inventory
@@ -84,12 +91,8 @@ func TestDetachedSleepLifecycle(t *testing.T) {
 			}); err != nil {
 				t.Fatal("detached sleep missing before close", err)
 			}
-			if active {
-				h.cli(0, "close", "--job", "p/"+name)
-				h.cli(1, "wait", "--job", "p/"+name)
-			} else {
-				h.cli(0, op, "--job", "p/"+name)
-			}
+			h.cli(0, "close", "--job", "p/"+name)
+			h.cli(1, "wait", "--job", "p/"+name)
 			if sameProcess(child.Start, processStart(child.PID)) {
 				t.Fatal("sleep survived close")
 			}

@@ -95,6 +95,26 @@ func cliFlags(name string) *flag.FlagSet {
 	return f
 }
 
+// commandHints names the cx command for words that agents try from other tools.
+var commandHints = map[string]string{
+	"cancel": "cx interrupt JOB stops the current turn or command; cx close JOB ends the job",
+	"kill":   "cx interrupt JOB stops the current turn or command; cx close JOB ends the job",
+	"stop":   "cx interrupt JOB stops the current turn or command; cx close JOB ends the job",
+	"log":    "cx tail JOB follows a running job; cx result JOB --log prints the full log of a finished one",
+	"logs":   "cx tail JOB follows a running job; cx result JOB --log prints the full log of a finished one",
+	"peek":   "cx tail JOB shows recent activity; cx ls JOB --brief shows the current phase",
+	"list":   "cx ls lists jobs",
+	"ps":     "cx ls --active lists jobs that have not ended",
+	"rm":     "cx clean JOB removes the state of an ended job",
+}
+
+func unknownCommand(op string) error {
+	if hint := commandHints[op]; hint != "" {
+		return fmt.Errorf("unknown cx command %q: %s", op, hint)
+	}
+	return ctlUsage("", fmt.Errorf("unknown cx command %q", op))
+}
+
 func isHelp(arg string) bool { return arg == "-h" || arg == "--help" }
 
 func ctlUsage(op string, err error) error {

@@ -263,6 +263,14 @@ func (r *runner) serveCommand() (err error) {
 		if r.s.ExitCode == nil {
 			return waitErr
 		}
+		// Windows ends the whole tree with the job object. Elsewhere a daemon in
+		// its own process group would survive and keep the job's caches pinned.
+		// The command's own result stands even if a leftover cannot be ended.
+		if runtime.GOOS != "windows" {
+			if reclaimErr := r.reclaim(); reclaimErr != nil {
+				_ = r.note("process/reap", reclaimErr.Error())
+			}
+		}
 		r.s.State = "done"
 		if waitErr != nil {
 			r.s.State = "failed"

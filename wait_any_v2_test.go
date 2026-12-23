@@ -1098,7 +1098,8 @@ exec /bin/sh -c "$*"
 		out, diag := cliStreams(t, code, nil, f.cx, append(args, options...)...)
 		diag = withoutRetryNotices(diag)
 		if code == 124 {
-			if !strings.Contains(diag, "timed out with no new event") {
+			// On a loaded host the deadline can also cut a poll short.
+			if !strings.Contains(diag, "timed out with no new event") && !strings.Contains(diag, "timed out after observation failures") {
 				t.Fatalf("%v: missing timeout notice: %s", options, diag)
 			}
 			diag = ""

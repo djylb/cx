@@ -714,3 +714,17 @@ func TestActiveRowsSkipFinishedJobs(t *testing.T) {
 		t.Fatalf("active rows = %s", active)
 	}
 }
+
+func TestReportWireProgress(t *testing.T) {
+	r, w := io.Pipe()
+	stop := reportWireProgress(w, time.Millisecond)
+	buf := make([]byte, 2*len(wireProgress))
+	if _, err := io.ReadFull(r, buf); err != nil || string(buf) != wireProgress+wireProgress {
+		t.Fatalf("progress = %q, %v", buf, err)
+	}
+	stop()
+	_ = r.Close()
+	if diag := cleanDiag(append(buf, "node error\n"...)); diag != "node error\n" {
+		t.Fatalf("progress leaks into diagnostics: %q", diag)
+	}
+}

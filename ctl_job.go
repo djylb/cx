@@ -203,6 +203,10 @@ func launchRunner(ctx context.Context, root, dir, work string, argv []string, en
 		return e
 	}
 	defer closeBestEffort(log)
+	started, e := log.Seek(0, io.SeekEnd)
+	if e != nil {
+		return e
+	}
 	cmd := exec.Command(exe, append([]string{"node"}, argv...)...)
 	cmd.Stdout = log
 	cmd.Stderr = log
@@ -218,7 +222,29 @@ func launchRunner(ctx context.Context, root, dir, work string, argv []string, en
 	release()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	return awaitRunner(ctx, dir, expected, token, cmd.Process.Pid, done, rejected, out)
+	e = awaitRunner(ctx, dir, expected, token, cmd.Process.Pid, done, rejected, out)
+	if errors.Is(e, errWorkerExited) {
+		if reason := launchFailure(log.Name(), started); reason != "" {
+			return fmt.Errorf("%w: %s", e, reason)
+		}
+	}
+	return e
+}
+
+var errWorkerExited = errors.New("worker exited before acquiring ownership")
+
+// launchFailure returns the end of what this launch wrote to its log.
+func launchFailure(path string, from int64) string {
+	data, err := readSharedFile(path)
+	if err != nil || int64(len(data)) <= from {
+		return ""
+	}
+	data = data[from:]
+	const limit = 2000
+	if len(data) > limit {
+		data = data[len(data)-limit:]
+	}
+	return strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
 }
 
 // A worker acknowledges ownership with its launch token or, for the command
@@ -261,7 +287,7 @@ func awaitRunner(ctx context.Context, dir, runID, token string, pid int, done <-
 			}
 		}
 		if exited {
-			return errors.Join(errors.New("worker exited before acquiring ownership"), workerErr)
+			return errors.Join(errWorkerExited, workerErr)
 		}
 		select {
 		case <-end.Done():

@@ -38,6 +38,17 @@ func TestControllerHelp(t *testing.T) {
 		})
 	}
 	cliOutput(t, 0, nil, f.cx, "-h")
+	if out := cliOutput(t, 0, nil, f.cx, "help"); !bytes.Equal(out, root) {
+		t.Errorf("cx help differs from cx --help: %s", out)
+	}
+	if out := cliOutput(t, 0, nil, f.cx, "help", "wait"); !bytes.Contains(out, []byte("Usage: cx wait")) {
+		t.Errorf("cx help wait: %s", out)
+	}
+	for op, want := range map[string]string{"cancel": "cx interrupt JOB", "logs": "cx tail JOB", "nonsense": "Usage: cx COMMAND"} {
+		if _, diag := cliStreams(t, 2, nil, f.cx, op); !strings.Contains(diag, want) {
+			t.Errorf("cx %s does not suggest %q: %s", op, want, diag)
+		}
+	}
 	cliOutput(t, 0, nil, f.cx, "say", "missing", "@"+filepath.Join(f.home, "missing"), "--help")
 	cliOutput(t, 0, nil, f.cx, "run", "local", "--help", "--", "unused")
 	for _, args := range [][]string{

@@ -2,6 +2,30 @@
 
 Start with the [installation guide](agent-install.md). Use `cx --help` and `cx COMMAND --help` for syntax, and the [reference](reference.md) for defaults, host policy, engine capabilities, and exit codes.
 
+## Quick reference
+
+These commands cover most work. The rest of this guide explains the details; read a section when you need it.
+
+| Step | Command |
+| --- | --- |
+| Submit an agent job | `cx run HOST DIR TAG PROMPTFILE` |
+| Submit a command | `cx run HOST DIR TAG --cmd -- ARGV…` (source snapshot) or `cx exec HOST -- ARGV…` (empty directory) |
+| Wait for one job | `cx wait --job HOST:PROJECT/TAG --timeout 55m` |
+| Wait for the next event of several jobs | `cx wait --any --cursor NAME --job HOST:P/A --job HOST:P/B --timeout 55m`, then run it again |
+| Read a finished turn | `cx result JOB --turn N --full` |
+| Wait for a turn and read it | `cx result JOB --wait --timeout 55m` |
+| Look at a running job | `cx tail JOB`, `cx ls JOB --brief` |
+| Continue an agent job | `cx say JOB TEXT` or `cx say JOB @FILE` |
+| Review and take the changes | `cx patch JOB`, then `cx apply JOB` |
+| Stop the current turn or command | `cx interrupt JOB` |
+| End a job and release its checkout | `cx close JOB` |
+| Remove an ended job's state | `cx clean JOB` |
+
+- `JOB` is `HOST:PROJECT/TAG`. `HOST` is a name from `cx hosts`, not an SSH alias.
+- Never loop over `cx status`, `cx result`, `cx ls` or `cx tail` with `sleep`. One `cx wait` in the background replaces the loop: it returns when something happens and exits 124 at its time limit.
+- `cx result` without `--wait` answers `turn N not sealed yet` while the turn runs. That is not a failure.
+- `cx help COMMAND` prints the options of a command.
+
 ## Choose inputs and dispatch
 
 Write a prompt with the goal, allowed changes, and validation. For work you plan to apply as a patch, ask the agent to leave changes uncommitted. Ask for a short report starting with `STATUS: DONE`, `STATUS: PARTIAL`, or `STATUS: BLOCKED`, with unresolved choices under `Pending decisions`.
@@ -172,7 +196,7 @@ The runner freezes the delivery and runs acceptance in a private copy. The resul
 
 ## Observe and follow up
 
-Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not ssh to a cx host to start work with `nohup`, `setsid` or `&`: cx cannot see, limit, or clean up those processes. Do not poll `cx result` in a shell loop either. To wait for several jobs, run one `cx wait --any --job HOST:P/A --job HOST:P/B --timeout 55m` and handle each event as it arrives. `cx ls` marks a running job that has produced no output for 15 minutes or more with `(no output for D)`. A host that does not answer within 45 seconds is shown from its cached snapshot.
+Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not ssh to a cx host to start work with `nohup`, `setsid` or `&`: cx cannot see, limit, or clean up those processes. `cx ls` marks a running job that has produced no output for 15 minutes or more with `(no output for D)`. A host that does not answer within 45 seconds is shown from its cached snapshot.
 
 ### Common mistakes
 
@@ -188,7 +212,7 @@ Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not
   `waiting for SSH session` followed by `SSH client not started` means the controller's deadline expired before that request left the machine. Reduce concurrent waits and transfers. For exit 9, use the printed retry command with the same `--run-id` and `--turn`. For exit 124 during observation, resume watching with `cx wait --any`. Check `cx ls --brief` for already completed turns when starting a new cursor.
 - **Several waiters.** `--all` waits, including `--job` alone, run side by side: they report job states and never block another waiter. `--any` waits consume events, and all of them in one session share the cursor `default`, so give each one (for example each subagent) its own `--cursor NAME`. "another process is waiting on cursor" means another `--any` wait on that cursor is still alive. It may belong to another agent in the session, so stop it only if you started it. The lock is released as soon as its holder exits. A wait also exits on its own a few seconds after the process that started it exits, so an ended session or killed background task does not keep a cursor busy.
 - **Command jobs that print nothing.** A command job with neither output nor work for 15 minutes (`--quiet-timeout`, default 15m) is marked `stalled`. CPU use or new processes in the job's process tree count as work, so a slow step piped through `tail` keeps running. A command that waits without using CPU, such as a long network transfer, still needs output or a higher `--quiet-timeout`. `--quiet-timeout 0` turns the check off. Before stopping a stalled command, cx sends SIGQUIT to its processes and waits 10 seconds, so Go programs and test binaries print every goroutine's stack into the job log; the job error states how long it was silent and the limit.
-- **Waiting for jobs or processes.** Wait for jobs with `cx wait`, not a shell loop. Never poll with `until ! pgrep -f PATTERN`: the pattern also matches the loop's own shell, so the loop never ends and leaves an orphan. Wait for a local process you started with the shell's `wait PID`.
+- **Waiting for local processes.** Never poll with `until ! pgrep -f PATTERN`: the pattern also matches the loop's own shell, so the loop never ends and leaves an orphan. Use the shell's `wait PID`.
 - **Missing time limits.** Give every command a time limit: an inner `timeout` in the job's command, `--timeout` on `cx run`/`cx exec`, and `--timeout` on `cx wait`. Treat a timeout as a failure to investigate.
 - **Finding jobs.** Filter with options instead of filtering the whole table. `--host`, `--project` and `--job` repeat, and one command covers several hosts:
 
@@ -198,13 +222,13 @@ Run everything on cx hosts through cx (`cx run`, `cx exec`, `cx submit`). Do not
   ```
 
   `cx ls --all win:p/` is not a filter: a project prefix with a trailing slash is rejected. By default `cx ls` shows the current session only; `--all` or `--all-sessions` shows every session.
-- **Common messages.** "turn N not sealed yet": the turn is still running; wait instead of polling `cx result`. "transfer ... deadline exceeded": the node was too busy or the link too slow; retry. Over a slow link, `cx ls --active` asks the node for active jobs only, which stays fast where a full listing times out; single-job commands (`cx status`, `cx wait --job`, `cx tail`) also keep working. "waiting for node response ... deadline exceeded" during `cx wait`, followed by recovery, means a busy host, not a failed job: the job keeps running and its events are kept, so run the same `cx wait` again. A submission that fails with "nothing was submitted" timed out while checking module claims, before reaching the node; retry the same command. `cx close` and `cx clean` confirm success on stderr ("cx: closed HOST:JOB", "cx: cleaned HOST:JOB"). A result request made while the job is still sealing the same turn waits for that seal instead of failing. `cx close` reporting that teardown or close cleanup is still pending: the close was accepted and the node is finishing; run `cx close` again later. When the node does not answer, `cx close` refuses rather than queue a close for a job that may already be running; check `cx ls` once the node answers, or pass `--force`. A row shown as `registering (unconfirmed ...)` may already be running. A submit error that says the submission continues in the background: the job may already be queued, so check it with `cx ls` instead of submitting again.
 - **Git history in snapshots.** Snapshots, including `--committed` ones, carry no history by default. For a review by commit ID, pass `--with-history-depth N` (or `--with-history=A..HEAD`) so that `git show` and `git log` work in the job. `--with-history` includes the history of the source checkout's `HEAD` only (or the `A..HEAD` range you give), not its other local branches. For large histories or a fast first send, use a shallow window instead: `--with-history-since YYYY-MM-DD` or `--with-history-depth N`. Each repository of a project is cut separately, and the cut is rounded back to the start of its UTC week (Monday) so repeated sends within a week stay incremental; a repository younger than the window keeps its whole history. Full `--with-history` sends the complete history once per host and repository, then only new commits. For a rebase, check out the branch to move and give a range that reaches the target, or hand the job a `git bundle` of the commits it needs.
 - **Running cx inside a job.** A job is not a controller: tell agents not to run `cx` commands in their prompts. Run `cx refresh`, `cx say` and the like from the controller. `cx refresh` waits up to 60 seconds (`--timeout`) for an idle job to install the new baseline and exits nonzero if the node fails to install it. A busy job installs it before its next turn; a failure then arrives as a question event in `cx wait`.
 - **Model names.** Pass the full model name exactly as `cx models HOST --engine ENGINE` lists it. Short forms are not resolved and fail at submission.
 - **Changing models mid-job.** For a Codex job, run `cx settings JOB --scope turn|thread --model MODEL --effort LEVEL`, then `cx say JOB TEXT`. `thread` applies to every later turn and is kept across resumes; a running turn finishes with its old settings. To switch at once, run `cx interrupt JOB` first. `turn` changes the running turn and needs the Codex feature `step_model_switching`, which is off by default. For an idle job of any engine, or an ended one whose checkout still exists, use `cx resume JOB --model MODEL --effort LEVEL`. Do not close a job to switch models: closing releases its snapshot checkout, and it cannot be resumed. `--hard` only sets effort to `high`; it does not pick a stronger model.
 - **Fixed /tmp paths.** Jobs on one host share `/tmp`. Each job gets its own temporary directory in `TMPDIR` (also `TEMP`/`TMP` on Windows), removed when the job is cleaned; `temp_dir` in the host's `host.json` moves these directories to another volume (an absolute path; the free-space check still covers only the state volume); use `$TMPDIR` or `mktemp -d` in prompts and commands, never a fixed path such as `/tmp/base`.
 - **Snapshot storage.** The controller keeps every frozen snapshot in Git mirrors under its state directory. `cx snapshot prune` previews, and `cx snapshot prune --apply` removes, snapshots that no job record on this machine still names: submissions, refreshes, downloaded results, cached listings and local jobs. `cx clean JOB` releases a job's snapshots; snapshots made within `--keep-recent` (default 24h) always stay.
+- **Background services started by a job.** When a command job ends, cx ends the processes it left behind, including daemons in their own process group such as `adb` or a Gradle daemon. Do not use a job to start a service that should keep running. A process started without the job's environment (`env -i`), or a macOS system program, is not recognised; let the command stop those itself, for example with `adb -P PORT kill-server`. Until such a process ends, the job's build caches can stay protected.
 - **Heavy builds.** Keep few concurrent Cargo or other large builds on one Windows host: disk I/O and antivirus scans of new executables can stall test binaries. Run platform-independent checks once, on one host. Move work to another host when one is overloaded.
 
 Keep exactly one watcher per session. After dispatching, run this in the background (a background task, not a shell loop):
@@ -326,13 +350,23 @@ If the hard limit is lower, reduce test concurrency or choose another host. This
 
 | Symptom | Cause and action |
 | --- | --- |
-| Submission or `wait` exits 13, or the job shows `queued` | Read `queue_reason`. If disk space is below the node's minimum, free space on that host (`cx hosts HOST` shows free bytes). For a slot, FIFO or load delay, an urgent job can use `--now` or `cx admit JOB`. |
+| `waiting for other submissions to release snapshot mirror` | Several submissions of the same repository take turns writing its snapshot. Leave the command running; it waits up to 10 minutes. |
+| `waiting for lock PATH: … deadline exceeded` | Another cx process on the same machine held that file too long. Retry the same command. |
+| `nothing was submitted` | The submission timed out before it reached the node. Retry the same command. |
+| The submission continues in the background, or a row shows `registering (unconfirmed …)` | The job may already be queued or running. Check `cx ls` instead of submitting again. |
+| `worker exited before acquiring ownership: …` | The job's runner failed to start; the text after it is the runner's own error. |
+| `waiting for node response … deadline exceeded` during `cx wait` | The host is slow or the link dropped. The job keeps running and its events are kept; run the same `cx wait` again. |
+| `transfer … deadline exceeded` | The node was too busy or the link too slow. Retry. |
+| `cx ls` times out over a slow link | Use `cx ls --active`, which asks only for active jobs. `cx status JOB`, `cx wait --job` and `cx tail` also keep working. |
+| `cx close` says teardown or cleanup is still pending | The close was accepted and the node is finishing. Run `cx close` again later. |
+| `cx close` refuses because the node does not answer | The job may already be running. Check `cx ls` once the node answers, or pass `--force`. |
+| Submission or `wait` exits 13, or the job shows `queued` | Read `queue_reason`. If disk space is below the node's minimum, free space on that host (`cx hosts HOST` shows free bytes). This includes `local`: a full disk on the controller machine queues its own jobs. For a slot, FIFO or load delay, an urgent job can use `--now` or `cx admit JOB`. |
 | `queued (waiting for cache maintenance)` | The runner has passed admission and has waited about two seconds to publish its cache leases. It continues automatically when the current cache update finishes, so `cx wait` keeps waiting and does not exit 13 for it. Jobs can start while maintenance is measuring cache sizes. |
 | Pinned cache over budget | Run `cx host HOST --cache` to read the last scan’s sizes, protected entries, and pin sources. This host warning can appear alongside successful jobs. Check the individual job’s queue reason for admission delays. |
 | `privileged` after the status | The job runs with `--sandbox danger-full-access`. |
 | `runner_outdated` | The job still runs the cx that was installed when it started. For an agent job, once idle: `cx resume JOB --effort LEVEL` with its current effort. Do not close it; that releases the checkout. |
 | No events for a long time | The stall watchdog acts after `--stall` (10 minutes) without engine progress: it queues or steers a nudge, then interrupts and continues, then restarts the engine, then stops with `stalled`. Activity the engine does not stream, such as OpenCode subagents, counts as progress. Check `cx ls JOB --brief` and `cx tail JOB` before intervening. |
-| `turn N not sealed yet` from `cx result` | The turn is still running. Wait for its completion event instead of polling. |
+| `turn N not sealed yet` from `cx result` | The turn is still running, not failed. Use `cx result JOB --wait` or `cx wait`. |
 | `unknown host` inside a job | Jobs cannot dispatch to other hosts; the manager dispatches cross-host steps. |
 | Repeated `waiting_input` with no question you can answer | List requests with `cx requests JOB` and answer with `cx say JOB --request ID TEXT`; for an ask in `cx outbox JOB`, use its `ask-N` ID. |
 | `cx result` exits 44 | Collection failed or the result is unavailable; the message is on stderr. Retry after checking `cx doctor HOST`. |

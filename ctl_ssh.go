@@ -571,6 +571,35 @@ func (h endpoint) rawSSH(ctx context.Context, program string, args []string, std
 	}
 }
 
+// An operation can compute for longer than the controller's silence limit, for
+// example a listing on a loaded node. Progress lines keep the silence clock for
+// lost connections; the operation itself stays bounded by the caller's deadline.
+// They stop after wireProgressLimit so that a stuck operation still ends for
+// callers without one.
+const (
+	wireProgressInterval = 2 * time.Second
+	wireProgressLimit    = 30 * time.Minute
+)
+
+func reportWireProgress(w io.Writer, interval time.Duration) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for range wireProgressLimit / interval {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if _, err := io.WriteString(w, wireProgress); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
 type receiveProgress struct{ last time.Time }
 
 func (w *receiveProgress) Write(p []byte) (int, error) {

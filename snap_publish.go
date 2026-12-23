@@ -366,7 +366,14 @@ func lockSnapshotRepo(ctx context.Context, bare string) (*os.File, error) {
 }
 
 func syncSnapshotRepo(ctx context.Context, bare string) error {
-	return syncSnapshotRepoWith(ctx, bare, syncJobFile, syncJobDir)
+	if err := syncSnapshotRepoWith(ctx, bare, syncJobFile, syncJobDir); err != nil {
+		return err
+	}
+	// The snapshot is already durable, so a failed merge only leaves more packs.
+	if _, err := mergeSnapshotPacks(ctx, bare); err != nil && ctx.Err() == nil {
+		diagnosticf("cx: notice: merge packs of snapshot mirror %s: %v\n", filepath.Base(bare), err)
+	}
+	return nil
 }
 
 // The modification time of snapshotSyncMark is the start of the last complete
