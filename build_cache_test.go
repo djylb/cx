@@ -342,7 +342,8 @@ func TestPrepareCachesPublishesWaitReason(t *testing.T) {
 	f := newControllerFixture(t)
 	root := filepath.Join(f.home, "state")
 	r := waitFixture(t, root, "p/cache-wait", status{Project: "p", Job: "cache-wait", RunID: "cache-wait", State: "running"})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// Also covers the CLI calls below, so it only guards against a hang.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	clock := timeshim.NewFake(time.Now())
 	r.root, r.c.Dir, r.ctx = root, t.TempDir(), clockContext(ctx, clock)

@@ -499,7 +499,7 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, member s
 	if e = os.MkdirAll(filepath.Dir(bare), 0700); e != nil {
 		return r, e
 	}
-	l, e := lockUntil(ctx, bare+".lock")
+	l, e := lockSnapshotRepo(ctx, bare)
 	if e != nil {
 		return r, e
 	}
@@ -528,7 +528,7 @@ func snapCapture(ctx context.Context, repo, store, tmp, history string, member s
 	if _, e = (snapGit{ctx: ctx, dir: bare}).get(fetch...); e != nil {
 		return r, e
 	}
-	return r, syncSnapshotRepo(bare)
+	return r, syncSnapshotRepo(ctx, bare)
 }
 func Freeze(ctx context.Context, src string, opts FreezeOptions) (SnapshotID, Manifest, error) {
 	var m Manifest

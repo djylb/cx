@@ -351,7 +351,7 @@ func TestSnapshotObjectVolumeFaultPreventsPublication(t *testing.T) {
 				if held != nil || err != nil {
 					t.Fatalf("object store sync runs outside its import lock: %v", err)
 				}
-				return syncSnapshotRepoWith(bare, func(f *os.File) error {
+				return syncSnapshotRepoWith(ctx, bare, func(f *os.File) error {
 					if failed == "object file" && filepath.Ext(f.Name()) == ".pack" {
 						return injected
 					}
@@ -377,6 +377,67 @@ func TestSnapshotObjectVolumeFaultPreventsPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSnapshotSyncCoversOnlyChanges(t *testing.T) {
+	bare := filepath.Join(t.TempDir(), "store", "repos", "id.git")
+	for _, name := range []string{"HEAD", "config", "objects/pack/old.pack", "refs/snapshots/old"} {
+		snapWriteTest(t, filepath.Join(bare, name), "x")
+	}
+	var synced []string
+	var failure error
+	sync := func(ctx context.Context) error {
+		synced = nil
+		return syncSnapshotRepoWith(ctx, bare, func(f *os.File) error {
+			synced = append(synced, filepath.Base(f.Name()))
+			return failure
+		}, func(string) error { return nil })
+	}
+	expect := func(when string, want map[string]bool) {
+		t.Helper()
+		for name, present := range want {
+			if slices.Contains(synced, name) != present {
+				t.Fatalf("%s: synced %v, want %s=%t", when, synced, name, present)
+			}
+		}
+	}
+	age := func(name string, by time.Duration) {
+		t.Helper()
+		at := time.Now().Add(-by)
+		if err := os.Chtimes(filepath.Join(bare, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age("objects/pack/old.pack", 2*time.Hour)
+	if err := sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expect("first sync", map[string]bool{"old.pack": true, "old": true})
+
+	age(snapshotSyncMark, time.Hour)
+	snapWriteTest(t, filepath.Join(bare, "objects/pack/new.pack"), "x")
+	failure = errors.New("sync failure")
+	if err := sync(t.Context()); !errors.Is(err, failure) {
+		t.Fatalf("sync = %v", err)
+	}
+	failure = nil
+	age("objects/pack/new.pack", 30*time.Minute)
+	if err := sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expect("sync after a failure", map[string]bool{"old.pack": false, "new.pack": true})
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := sync(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled sync = %v", err)
+	}
+	// A clock set back must not hide changes.
+	age(snapshotSyncMark, -time.Hour)
+	if err := sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expect("mark in the future", map[string]bool{"old.pack": true})
 }
 
 func TestSnapshotRepublishRepairsObjectsBeforePreparedReuse(t *testing.T) {

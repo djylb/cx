@@ -58,7 +58,7 @@ func lockUntilFor(ctx context.Context, path string, limit time.Duration) (*os.Fi
 			return f, err
 		}
 		if err = timeshim.Sleep(ctx, clock, 20*time.Millisecond); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("waiting for lock %s: %w", path, err)
 		}
 	}
 }

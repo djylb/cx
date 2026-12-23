@@ -302,7 +302,7 @@ func mergeRebaseRepo(ctx context.Context, store, index, result string, row turnP
 	if old := before.bare(store); old != g.dir {
 		g.env = append(g.env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(old, "objects"))
 	}
-	lock, err := lockUntil(ctx, g.dir+".lock")
+	lock, err := lockSnapshotRepo(ctx, g.dir)
 	if err != nil {
 		return err
 	}
@@ -394,7 +394,7 @@ func mergeRebaseRepo(ctx context.Context, store, index, result string, row turnP
 	if err = touchSnapshotRef(g.dir, now.OID); err != nil {
 		return err
 	}
-	return syncSnapshotRepo(g.dir)
+	return syncSnapshotRepo(ctx, g.dir)
 }
 
 func persistRebaseTree(g snapGit, tree, oldObjects string) error {

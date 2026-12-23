@@ -208,7 +208,7 @@ func writeSnapshotArchive(dst io.Writer, dir string, members []string) (err erro
 	return nil
 }
 func snapImport(ctx context.Context, store, id, packet string) error {
-	return snapImportWithSync(ctx, store, id, packet, syncSnapshotRepo)
+	return snapImportWithSync(ctx, store, id, packet, func(bare string) error { return syncSnapshotRepo(ctx, bare) })
 }
 
 func snapImportWithSync(ctx context.Context, store, id, packet string, syncRepo func(string) error) error {
@@ -289,7 +289,7 @@ func snapImportGroup(ctx context.Context, store, tmp string, r SnapshotRepo, oid
 	if e := os.MkdirAll(filepath.Dir(bare), 0700); e != nil {
 		return e
 	}
-	lock, e := lockUntil(ctx, bare+".lock")
+	lock, e := lockSnapshotRepo(ctx, bare)
 	if e != nil {
 		return e
 	}
@@ -352,17 +352,60 @@ func initSnapshotBare(g snapGit, r SnapshotRepo, bare string) error {
 	return nil
 }
 
-func syncSnapshotRepo(bare string) error {
-	return syncSnapshotRepoWith(bare, syncJobFile, syncJobDir)
+// snapshotLockLimit bounds the wait for other submissions of the same
+// repository. All its worktrees share one mirror, so they queue here.
+const snapshotLockLimit = 10 * time.Minute
+
+func lockSnapshotRepo(ctx context.Context, bare string) (*os.File, error) {
+	lock, err := lockUntil(ctx, bare+".lock")
+	if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		return lock, err
+	}
+	diagnosticf("cx: waiting for other submissions to release snapshot mirror %s\n", filepath.Base(bare))
+	return lockUntilFor(ctx, bare+".lock", snapshotLockLimit)
 }
 
+func syncSnapshotRepo(ctx context.Context, bare string) error {
+	return syncSnapshotRepoWith(ctx, bare, syncJobFile, syncJobDir)
+}
+
+// The modification time of snapshotSyncMark is the start of the last complete
+// sync. Every writer holds the mirror lock and gives new files the current
+// time, so anything older is already durable. The slack covers coarse file times.
+const (
+	snapshotSyncMark  = "cx-synced"
+	snapshotSyncSlack = 10 * time.Second
+)
+
 // Object packs, loose objects and refs live on the snapshot store volume.
-// Flush their files and directory entries before acknowledging the import.
+// Flush the files and directory entries changed since the last complete sync
+// before acknowledging the import. A mirror can hold tens of thousands of
+// files; syncing all of them would block every other submission.
 // The caller holds the bare repository lock throughout.
-func syncSnapshotRepoWith(bare string, syncFile func(*os.File) error, syncDir func(string) error) error {
+func syncSnapshotRepoWith(ctx context.Context, bare string, syncFile func(*os.File) error, syncDir func(string) error) error {
+	started := time.Now()
+	mark := filepath.Join(bare, snapshotSyncMark)
+	var since time.Time
+	if info, err := os.Stat(mark); err == nil && !info.ModTime().After(started) {
+		since = info.ModTime().Add(-snapshotSyncSlack)
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	syncPath := func(path string) error { return syncSnapshotFile(path, syncFile) }
+	ifChanged := func(sync func(string) error) func(string) error {
+		return func(path string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			info, err := os.Lstat(path)
+			if err != nil || info.ModTime().Before(since) {
+				return err
+			}
+			return sync(path)
+		}
+	}
 	for _, name := range []string{"objects", "refs"} {
-		if err := syncFileTree(filepath.Join(bare, name), syncDir, syncPath); err != nil {
+		if err := syncFileTree(filepath.Join(bare, name), ifChanged(syncDir), ifChanged(syncPath)); err != nil {
 			return err
 		}
 	}
@@ -379,9 +422,14 @@ func syncSnapshotRepoWith(bare string, syncFile func(*os.File) error, syncDir fu
 			return err
 		}
 		if dir == parent {
-			return nil
+			break
 		}
 	}
+	f, err := openJobFile(mark, jobFileAppendCreate)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Close(), os.Chtimes(mark, started, started))
 }
 
 // ReceiveSnapshot reads a snapshot packet. Its first stdout line is the durable
