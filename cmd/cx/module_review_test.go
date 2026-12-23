@@ -343,8 +343,7 @@ func TestManagedDrainDeadlineAfterLeaderExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeBestEffort(writer)
-	defer closeBestEffort(reader)
+	defer closeBestEffort(writer) // finish closes the reader
 	pipe := &commandPipe{read: reader, done: make(chan error, 1)}
 	go func() {
 		_, copyErr := io.Copy(io.Discard, reader)

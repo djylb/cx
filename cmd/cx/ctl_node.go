@@ -208,7 +208,7 @@ func checkNodeJobOperation(ctx context.Context, op string) error {
 	case "start-installed-task", "continue-job", "find-reuse", "clean-job",
 		"claim-info", "integrate-job", "refresh-job", "refresh-outcome", "reads-history", "result-acceptance", "result-download", "result-report-kind", "worktree-patch",
 		"observe-result", "restart-job", "control-action", "outbox-all", "forward-message",
-		"adopt-job", "follow", "observe-one", "wait-ack", "show", "overview", "rows", "session-rows", "active-rows", "wait-poll":
+		"adopt-job", "follow", "observe-one", "wait-ack", "show", "overview", "rows", "session-rows", "active-rows", "row-digests", "wait-poll":
 		root, err := stateRoot()
 		if err != nil {
 			return err
@@ -360,7 +360,7 @@ func nodeControl(ctx context.Context, a []string) error {
 		if len(a) == 4 {
 			return nodeRows(ctx, root, a[1], a[2], a[3], a[0])
 		}
-	case "active-rows":
+	case "active-rows", "row-digests":
 		if len(a) == 1 {
 			return nodeRows(ctx, root, "", "", "", a[0])
 		}

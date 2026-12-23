@@ -30,6 +30,12 @@ func (p *commandPipe) Write(data []byte) (int, error) {
 	return p.dst.Write(data)
 }
 
+// closeBusy closes the pipe while its copier may still be reading. On Windows,
+// Close cancels a synchronous read once and then waits for the reader. A reader
+// about to start its next read misses that cancellation and can hold Close until
+// every inherited writer exits.
+func (p *commandPipe) closeBusy() { go closeBestEffort(p.read) }
+
 func (p *commandPipe) copy() {
 	_, err := io.Copy(p, p.read)
 	if filter, ok := p.dst.(*filteredOutput); ok && !p.aborted.Load() {
@@ -198,7 +204,7 @@ func (m *managedCommand) finish() error {
 	if reapErr != nil {
 		err = errors.Join(errManagedReap, reapErr)
 		for _, p := range m.pipes {
-			closeBestEffort(p.read)
+			p.closeBusy()
 		}
 	}
 	if len(m.pipes) == 0 {
@@ -243,8 +249,10 @@ func (m *managedCommand) finish() error {
 			// A regular file or caller-provided writer can be blocked in a
 			// non-cancellable write. Abandon its private copier at the deadline.
 			p.aborted.Store(true)
+			p.closeBusy()
+		} else {
+			closeBestEffort(p.read)
 		}
-		closeBestEffort(p.read)
 		if readErr != nil {
 			err = errors.Join(err, errOutputTruncated, readErr)
 		}

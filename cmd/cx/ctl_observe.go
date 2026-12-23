@@ -402,10 +402,6 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				}
 				if op != "doctor" {
 					args = []string{op, o.project, o.session}
-					if op == "ls" {
-						// The full snapshot serves every offline filter.
-						args = []string{"rows", "", ""}
-					}
 					if op == "overview" {
 						args = append(args, chatProject)
 					}
@@ -434,18 +430,21 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				if listingSession != "" {
 					r, e = h.invokeWithOptions(callCtx, 30*time.Second, invocationOptions{replay: true}, args...)
 					// An older node parses an unknown operation as a direct job command.
-					if e == nil && r.code == 1 && strings.Contains(r.diagnostic, `invalid job id ""`) {
+					if unknownNodeOperation(r, e) {
 						listingSession = ""
-						r, e = h.call(callCtx, 30*time.Second, "rows", "", "")
+						r, e = listHostRows(callCtx, h, name)
 					} else if r.diagnostic != "" && r.code != 0 {
 						diagnosticf("%s", r.diagnostic)
 					}
+				} else if op == "ls" && !activeOnly {
+					// The full snapshot serves every offline filter.
+					r, e = listHostRows(callCtx, h, name)
 				} else {
 					r, e = h.call(callCtx, 30*time.Second, args...)
-					if activeOnly && e == nil && r.code == 1 && strings.Contains(r.diagnostic, `invalid job id`) {
+					if activeOnly && unknownNodeOperation(r, e) {
 						// An older node does not know active-rows.
 						activeOnly = false
-						r, e = h.call(callCtx, 30*time.Second, "rows", "", "")
+						r, e = listHostRows(callCtx, h, name)
 					}
 				}
 				var pendingRows []fields

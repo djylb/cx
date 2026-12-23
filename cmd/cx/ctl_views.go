@@ -257,6 +257,13 @@ func nodeRows(ctx context.Context, root, p, session, chatProject, op string, job
 				}
 			}
 		}
+		if op == "row-digests" {
+			digests, digestErr := newRowDigests(rows)
+			if digestErr != nil {
+				return digestErr
+			}
+			return json.NewEncoder(os.Stdout).Encode(digests)
+		}
 		if op == "session-rows" {
 			return json.NewEncoder(os.Stdout).Encode(lsSnapshot{Session: session, Hidden: hidden, Jobs: rows})
 		}
