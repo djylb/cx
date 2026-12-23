@@ -328,13 +328,48 @@ func TestCachePressureRechecksDiskAndLeavesWorkspace(t *testing.T) {
 		}
 		return diskStatus{free: 1, minimum: 2}
 	})
-	if err != nil || disk.belowMinimum() || probes != 3 {
+	// Before eviction, under the publication lock, after eviction, after sizing.
+	if err != nil || disk.belowMinimum() || probes != 4 {
 		t.Fatalf("disk recovery = %+v, probes = %d, err = %v", disk, probes, err)
+	}
+	if _, sized := disk.cacheMeasurement.CategoryBytes["packages/npm"]; sized {
+		t.Fatal("the whole cache was sized before the disk was relieved")
 	}
 	for _, path := range []string{recent, work} {
 		if b, err := os.ReadFile(filepath.Join(path, "data")); err != nil || string(b) != "x" {
 			t.Fatalf("unexpected eviction of %s: %s, %v", path, b, err)
 		}
+	}
+}
+
+func TestDiskPressureKeepsCachesInUse(t *testing.T) {
+	root := t.TempDir()
+	for i, key := range []string{"held", "idle", "recent"} {
+		prepareCacheFixture(t, root, "p", key)
+		makeCacheFixture(t, filepath.Join(cargoCachePath(root), "p", key), int64(1000+i))
+	}
+	held, err := shareCache(cargoTargetLease(root, "p/held"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeBestEffort(held)
+	idle := filepath.Join(cargoCachePath(root), "p", "idle")
+	_, err = trimCaches(t.Context(), root, 100, func() diskStatus {
+		if _, statErr := os.Stat(idle); os.IsNotExist(statErr) {
+			return diskStatus{free: 2, minimum: 2}
+		}
+		return diskStatus{free: 1, minimum: 2}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"held", "recent"} {
+		if _, err = os.Stat(filepath.Join(cargoCachePath(root), "p", key, "data")); err != nil {
+			t.Errorf("%s cache should survive: %v", key, err)
+		}
+	}
+	if _, err = os.Stat(idle); !os.IsNotExist(err) {
+		t.Errorf("idle cache should have been evicted: %v", err)
 	}
 }
 

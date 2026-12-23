@@ -21,6 +21,7 @@ type hostReply struct {
 	listingSession string
 	pending        map[string]pendingClose
 	pendingPath    string
+	pendingRows    []fields // Registrations of the pending jobs when r omits other jobs.
 	e              error
 	name           string
 	sampledAt      time.Time
@@ -414,11 +415,10 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				var pending map[string]pendingClose
 				if op == "ls" {
 					pendingPath, pending = loadPendingCloses(h, name)
-					// Pending close replay needs a complete set of registrations.
-					if o.brief && o.session != "" && o.project == "" && filter == "" && len(o.jobsByHost) == 0 && len(pending) == 0 {
+					if o.brief && o.session != "" && o.project == "" && filter == "" && len(o.jobsByHost) == 0 {
 						listingSession = o.session
 						args = []string{"session-rows", listingSession}
-					} else if o.active && filter == "" && len(o.jobsByHost) == 0 && len(pending) == 0 {
+					} else if o.active && filter == "" && len(o.jobsByHost) == 0 {
 						// Active jobs are a small part of a busy node's history.
 						activeOnly = true
 						args = []string{"active-rows"}
@@ -448,6 +448,10 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						r, e = h.call(callCtx, 30*time.Second, "rows", "", "")
 					}
 				}
+				var pendingRows []fields
+				if len(pending) != 0 && (listingSession != "" || activeOnly) && e == nil && r.code == 0 {
+					pendingRows = pendingCloseRows(callCtx, h, name, pending)
+				}
 				cancel()
 				nodeFacts := op == "doctor" && e == nil && r.code == 0
 				if op == "doctor" && e == nil && r.code == missingNodeBinary && h.SSH != "" {
@@ -458,7 +462,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 						r.code = 0
 					}
 				}
-				ch <- hostReply{name: name, r: r, e: e, sampledAt: asOf, listingSession: listingSession, activeOnly: activeOnly, nodeFacts: nodeFacts, pendingPath: pendingPath, pending: pending}
+				ch <- hostReply{name: name, r: r, e: e, sampledAt: asOf, listingSession: listingSession, activeOnly: activeOnly, nodeFacts: nodeFacts, pendingPath: pendingPath, pending: pending, pendingRows: pendingRows}
 			}()
 		}
 		results := map[string]hostReply{}
@@ -566,10 +570,16 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 					}
 					snapshot.AsOf, snapshot.Jobs = v.sampledAt, rows
 				}
-				if !v.activeOnly {
-					if err := replayPendingCloses(ctx, hs[name], v.pendingPath, v.pending, rows); err != nil {
+				registrations := rows
+				if v.pendingRows != nil {
+					registrations = v.pendingRows
+				}
+				if v.pendingRows != nil || v.listingSession == "" && !v.activeOnly {
+					if err := replayPendingCloses(ctx, hs[name], v.pendingPath, v.pending, registrations); err != nil {
 						diagnosticf("%s: pending close queue: %v\n", name, err)
 					}
+				}
+				if !v.activeOnly {
 					cacheErr = saveLSSnapshot(ctx, hs[name], name, snapshot)
 				}
 			}

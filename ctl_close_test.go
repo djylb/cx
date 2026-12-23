@@ -12,6 +12,13 @@ import (
 )
 
 func TestControllerReplaysPendingClose(t *testing.T) {
+	for name, flag := range map[string]string{"full listing": "--all", "active listing": "--active"} {
+		t.Run(name, func(t *testing.T) { testPendingCloseReplay(t, flag) })
+	}
+}
+
+func testPendingCloseReplay(t *testing.T, recovery string) {
+	t.Helper()
 	f := newControllerFixture(t)
 	root := os.Getenv("CXRUN_STATE")
 	offline := filepath.Join(f.home, "offline")
@@ -88,7 +95,7 @@ exec sh -c "$1"
 	if err = os.Remove(offline); err != nil {
 		t.Fatal(err)
 	}
-	if data := cliOutput(t, 0, nil, f.cx, list...); bytes.Contains(data, []byte("pending close since")) {
+	if data := cliOutput(t, 0, nil, f.cx, "ls", "--host", "remote", recovery); bytes.Contains(data, []byte("pending close since")) {
 		t.Fatalf("recovered listing: %s", data)
 	}
 	o, err := newCloseOperation(root, dir, p.ID)

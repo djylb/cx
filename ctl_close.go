@@ -292,7 +292,33 @@ func removePendingCloses(ctx context.Context, path string, done map[string]pendi
 	})
 }
 
-// A successful full listing identifies removed runs and jobs closed elsewhere.
+// pendingCloseRows reads only the registrations that queued closes target. A
+// full listing of a busy node can exceed its deadline, and the requests that
+// needed it would then never be delivered. It returns nil if the node did not
+// answer; the requests stay queued.
+func pendingCloseRows(ctx context.Context, h endpoint, host string, requests map[string]pendingClose) []fields {
+	args := []string{"rows", "", ""}
+	for _, p := range requests {
+		if !slices.Contains(args, p.Job) {
+			args = append(args, p.Job)
+		}
+	}
+	rows := []fields{}
+	r, err := h.call(ctx, 15*time.Second, args...)
+	if err == nil && r.code != 0 {
+		err = ctlExit(r.code)
+	}
+	if err == nil {
+		err = decodeRows(r.data, &rows)
+	}
+	if err != nil {
+		diagnosticf("%s: pending close queue: %v\n", host, err)
+		return nil
+	}
+	return rows
+}
+
+// A listing of the targeted jobs identifies removed runs and jobs closed elsewhere.
 // Resend only requests that still target a live registration.
 func replayPendingCloses(ctx context.Context, h endpoint, path string, requests map[string]pendingClose, rows []fields) error {
 	if len(requests) == 0 {

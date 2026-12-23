@@ -1411,6 +1411,9 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 	if err != nil {
 		return diskStatus{}, err
 	}
+	if candidates, err = relieveDiskPressure(ctx, root, cache, candidates, probe, mount, mountID); err != nil {
+		return diskStatus{}, err
+	}
 	var incomplete bool
 	measurement := &cacheMeasurement{CategoryBytes: make(map[string]uint64), AllocatedCategoryBytes: make(map[string]uint64)}
 	var total, allocated uint64
@@ -1578,6 +1581,52 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 	disk.cacheMeasurement = measurement
 	disk.cacheScanIncomplete = incomplete
 	return disk, nil
+}
+
+// relieveDiskPressure evicts the least recently used unprotected entries until
+// the disk is above its minimum, and returns the remaining candidates. Queued
+// jobs wait for these bytes, and sizing a large cache first can take many
+// minutes. The measurement that follows covers only what is left.
+func relieveDiskPressure(ctx context.Context, root string, cache *os.Root, candidates []cacheCandidate,
+	probe func() diskStatus, mount uint64, mountID func(*os.File) (uint64, error)) ([]cacheCandidate, error) {
+	disk := probe()
+	if !disk.belowMinimum() {
+		return candidates, nil
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].lastUsed.Before(candidates[j].lastUsed)
+	})
+	pins := &cacheMeasurement{}
+	if _, err := scanCachePins(ctx, root, "", pins); err != nil {
+		return nil, err
+	}
+	kept := make([]cacheCandidate, 0, len(candidates))
+	for i, row := range candidates {
+		if !disk.belowMinimum() {
+			return append(kept, candidates[i:]...), nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var removed bool
+		if row.unmanaged == "" && row.lease != "" {
+			source, err := measuredCacheProtection(ctx, root, row, pins.RunPins)
+			if err != nil {
+				return nil, err
+			}
+			if source == "" {
+				if _, removed, err = evictCacheCandidate(ctx, root, cache, row, false, probe, mount, mountID); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if removed {
+			disk = probe()
+		} else {
+			kept = append(kept, row)
+		}
+	}
+	return kept, nil
 }
 
 func evictCacheCandidate(ctx context.Context, root string, cache *os.Root, row cacheCandidate, overBudget bool,
