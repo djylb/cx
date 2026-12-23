@@ -213,7 +213,7 @@ func compileSnapshot(ctx context.Context, sid, plat string) (binary string, err 
 	goos, arch, _ := strings.Cut(plat, "/")
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-o", target, ".")
+	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-o", target, mainPackage)
 	cmd.Dir = prep.Source
 	cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+arch)
 	cmd.Stderr = os.Stderr
@@ -241,35 +241,46 @@ func centerInstall(ctx context.Context, sid, plat, destination string) error {
 	}
 	return e
 }
-func bootstrapCompiler(ctx context.Context, center endpoint, m Manifest) error {
+
+// bootstrapCompiler builds the snapshot on the center without its node and
+// installs the result there. It returns the digest of the installed binary.
+func bootstrapCompiler(ctx context.Context, center endpoint, m Manifest) (string, error) {
 	if len(m.Repositories) != 1 {
-		return errors.New("expected standalone compiler snapshot")
+		return "", errors.New("expected standalone compiler snapshot")
 	}
 	store, e := snapStore()
 	if e != nil {
-		return e
+		return "", e
 	}
 	row := m.Repositories[0]
 	g := snapGit{ctx: ctx, dir: row.bare(store)}
 	archive, e := g.input(nil, "archive", "--format=tar.gz", row.OID)
 	if e != nil {
-		return e
+		return "", e
 	}
-	// On a fresh Linux center the receiver itself does not exist yet. Build
-	// that first native receiver from a source-only archive sent via stdin.
-	cmdline := "set -eu; umask 077; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; tar -xzf - -C \"$d\"; (cd \"$d\" && GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=false -o cx .); "
+	// The build command belongs to this source, so it works when the center has
+	// no node yet or one that cannot build this source layout.
+	cmdline := "set -eu; umask 077; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; tar -xzf - -C \"$d\"; (cd \"$d\" && GOWORK=off CGO_ENABLED=0 go build -trimpath -buildvcs=false -o cx " + mainPackage + "); "
 	if center.State != "" {
 		cmdline += "export CXRUN_STATE=" + shellQuote(center.State) + "; "
 	}
-	cmdline += "sum=$(\"$d/cx\" node version); \"$d/cx\" node install \"$d/cx\" " + shellQuote(center.CX) + " \"$sum\""
+	cmdline += "sum=$(\"$d/cx\" node version); \"$d/cx\" node install \"$d/cx\" " + shellQuote(center.CX) + " \"$sum\" >&2; printf '%s\\n' \"$sum\""
 	opts, e := sshOptions()
 	if e != nil {
-		return e
+		return "", e
 	}
 	cmd := exec.CommandContext(ctx, "ssh", append(opts, "--", center.SSH, cmdline)...)
 	cmd.Stdin = bytes.NewReader(archive)
 	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	out, e := cmd.Output()
+	if e != nil {
+		return "", e
+	}
+	digest := strings.TrimSpace(string(out))
+	if !snapHex(digest, 64) {
+		return "", fmt.Errorf("center reported an invalid binary digest %q", digest)
+	}
+	return digest, nil
 }
 
 // A relay owns its LAN route to the target. A direct Linux endpoint builds
@@ -310,7 +321,7 @@ func deployFromCenter(ctx context.Context, h endpoint, plat string) (handled boo
 		return true, e
 	}
 	if node.code == missingNodeBinary {
-		if e = bootstrapCompiler(ctx, center, m); e != nil {
+		if _, e = bootstrapCompiler(ctx, center, m); e != nil {
 			return true, e
 		}
 	}
@@ -325,10 +336,19 @@ func deployFromCenter(ctx context.Context, h endpoint, plat string) (handled boo
 	if e != nil {
 		return true, e
 	}
+	digest := strings.TrimSpace(string(r.data))
 	if r.code != 0 {
-		return true, r.output()
+		if target.SSH != "" {
+			return true, r.output()
+		}
+		// The installed node may predate this source layout. Setup replaces
+		// that node anyway, so build and install without its help.
+		diagnosticf("cx: the installed node could not build this version; building it directly\n")
+		if digest, e = bootstrapCompiler(ctx, center, m); e != nil {
+			return true, errors.Join(r.output(), e)
+		}
 	}
-	if digest := strings.TrimSpace(string(r.data)); snapHex(digest, 64) {
+	if snapHex(digest, 64) {
 		exe, e := os.Executable()
 		if e != nil {
 			return true, e

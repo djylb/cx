@@ -237,7 +237,7 @@ func cacheArtifact(ctx context.Context, version, plat string, release releaseSou
 	if seed != "" {
 		e = copyFile(seed, tmp.Name())
 	} else if module != "" {
-		cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-o", tmp.Name(), ".")
+		cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-o", tmp.Name(), mainPackage)
 		cmd.Dir = module
 		goos, arch, _ := strings.Cut(plat, "/")
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+arch)
@@ -504,7 +504,7 @@ func moduleDir() (string, error) {
 		candidates = append(candidates, buildModuleDir)
 	}
 	if _, file, _, ok := runtime.Caller(0); ok && filepath.IsAbs(file) {
-		candidates = append(candidates, filepath.Dir(file))
+		candidates = append(candidates, filepath.Join(filepath.Dir(file), "..", ".."))
 	}
 	if explicit := os.Getenv("CX_MODULE"); explicit != "" {
 		candidates = []string{explicit}
@@ -518,12 +518,15 @@ func moduleDir() (string, error) {
 		if m := strings.TrimSpace(lines[0]); m != "module "+modulePath {
 			continue
 		}
-		if _, e = os.Stat(filepath.Join(d, "ctl_deploy.go")); e == nil {
+		if _, e = os.Stat(filepath.Join(d, filepath.FromSlash(mainPackage), "ctl_deploy.go")); e == nil {
 			return filepath.Abs(d)
 		}
 	}
 	return "", errors.New("cx Go module unavailable for cross compilation; set CX_MODULE to the cxrun source directory")
 }
+
+// mainPackage is the command, relative to the module directory.
+const mainPackage = "./cmd/cx"
 
 // modulePath is the public import path of this module (go.mod).
 const modulePath = "github.com/djylb/cx"

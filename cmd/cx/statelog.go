@@ -574,7 +574,7 @@ func latestStateKind(dir, kind string) (stateRecord, stateCursor, error) {
 			if err != nil {
 				return r, c, err
 			}
-			if r.Final {
+			if r.Final && recentlyWritten(segmentPath(dir, segment), time.Now()) {
 				if err := syncJobDir(dir); err != nil {
 					return stateRecord{}, stateCursor{}, err
 				}
@@ -592,6 +592,22 @@ func latestStateKind(dir, kind string) (stateRecord, stateCursor, error) {
 		// A newer listed segment disappeared. Refresh the listing once.
 	}
 	return stateRecord{}, stateCursor{}, nil
+}
+
+// finalSyncWindow is far longer than any filesystem takes to write back a new
+// directory entry by itself.
+const finalSyncWindow = 10 * time.Minute
+
+// recentlyWritten reports whether a reader must still make a final segment
+// durable before it reports the job as ended. A listing reads thousands of
+// finished jobs, and a directory sync for each stalls on a busy disk.
+func recentlyWritten(path string, now time.Time) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return true
+	}
+	age := now.Sub(info.ModTime())
+	return age < finalSyncWindow // includes times in the future
 }
 
 // latestFileKind finds a verified frame in a single-file log.
@@ -861,7 +877,7 @@ func (t *stateTail) read() error {
 			t.stop = true
 			break
 		}
-		if r.Final {
+		if r.Final && recentlyWritten(segmentPath(t.dir, max(t.seg, 1)), time.Now()) {
 			if err := t.syncDir(t.dir); err != nil {
 				t.pending = line
 				return err

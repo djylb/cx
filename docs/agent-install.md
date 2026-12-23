@@ -7,10 +7,10 @@ Confirm the controller and execution platforms with the user. Get approval befor
 ```sh
 git clone https://github.com/djylb/cx
 cd cx
-go build -o cx .
+go build ./cmd/cx
 ```
 
-On Windows, use `go build -o cx.exe .`. Move the binary to a user-owned directory on PATH and run `cx version` to print its SHA-256. Alternatively, `go install github.com/djylb/cx@latest` installs into `GOBIN` or the Go binary directory. Keep the checkout for cross-platform setup.
+This writes `cx` (`cx.exe` on Windows) to the current directory. Move the binary to a user-owned directory on PATH and run `cx version` to print its SHA-256. Alternatively, `go install github.com/djylb/cx/cmd/cx@latest` installs into `GOBIN` or the Go binary directory. Keep the checkout for cross-platform setup.
 
 ## Register and set up execution hosts
 

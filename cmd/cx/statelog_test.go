@@ -590,3 +590,22 @@ func TestMailboxConcurrentAppend(t *testing.T) {
 		t.Fatalf("tail stayed on torn segment: %v", c)
 	}
 }
+
+func TestRecentlyWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "segment")
+	now := time.Now()
+	if !recentlyWritten(path, now) {
+		t.Error("a missing segment must be synced")
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for age, want := range map[time.Duration]bool{0: true, -time.Hour: true, finalSyncWindow / 2: true, 2 * finalSyncWindow: false} {
+		if err := os.Chtimes(path, now, now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		if got := recentlyWritten(path, now); got != want {
+			t.Errorf("segment written %s ago: recent = %t, want %t", age, got, want)
+		}
+	}
+}

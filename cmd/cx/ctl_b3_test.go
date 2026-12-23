@@ -266,10 +266,10 @@ echo dependency-edit > ../dependency/content`
 func TestB3CenterBuildAndTaskResume(t *testing.T) {
 	f := newControllerFixture(t)
 	module := filepath.Join(f.home, "module")
-	if e := os.Mkdir(module, 0700); e != nil {
+	if e := os.MkdirAll(filepath.Join(module, "cmd", "cx"), 0700); e != nil {
 		t.Fatal(e)
 	}
-	for n, s := range map[string]string{"go.mod": "module " + modulePath + "\n\ngo 1.23\n", "go.sum": "", "ctl_deploy.go": "package main\nimport _ \"embed\"\n//go:embed message.txt\nvar message string\nfunc main(){print(message)}\n", "message.txt": "fixture"} {
+	for n, s := range map[string]string{"go.mod": "module " + modulePath + "\n\ngo 1.23\n", "go.sum": "", "cmd/cx/ctl_deploy.go": "package main\nimport _ \"embed\"\n//go:embed message.txt\nvar message string\nfunc main(){print(message)}\n", "cmd/cx/message.txt": "fixture"} {
 		if e := os.WriteFile(filepath.Join(module, n), []byte(s), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -576,16 +576,31 @@ func TestB3LinuxCenterSetup(t *testing.T) {
 		t.Fatal(e)
 	}
 	module := filepath.Join(f.home, "src")
-	if e := os.Mkdir(module, 0700); e != nil {
+	if e := os.MkdirAll(filepath.Join(module, "cmd", "cx"), 0700); e != nil {
 		t.Fatal(e)
 	}
-	for n, s := range map[string]string{"go.mod": "module " + modulePath + "\n\ngo 1.23\n", "go.sum": "", "ctl_deploy.go": "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"built on center\")}\n"} {
+	for n, s := range map[string]string{"go.mod": "module " + modulePath + "\n\ngo 1.23\n", "go.sum": "", "cmd/cx/ctl_deploy.go": "package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"built on center\")}\n"} {
 		if e := os.WriteFile(filepath.Join(module, n), []byte(s), 0600); e != nil {
 			t.Fatal(e)
 		}
 	}
 	t.Setenv("CX_MODULE", module)
 	t.Setenv("CX_SETUP_BINARY", "")
+	mockCenterSSH(t, f.home, root)
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	handled, e := deployFromCenter(ctx, endpoint{SSH: "center", CX: target, Platform: "linux/amd64"}, runtime.GOOS+"/"+runtime.GOARCH)
+	if e != nil || !handled {
+		t.Fatal(handled, e)
+	}
+	if got := cliOutput(t, 0, nil, target); string(got) != "built on center\n" {
+		t.Fatal(string(got))
+	}
+}
+
+// mockCenterSSH runs commands for a center locally, with root as its home.
+func mockCenterSSH(t *testing.T, bin, root string) {
+	t.Helper()
 	t.Setenv("CX_TEST_CENTER", root)
 	mock := `#!/bin/sh
 set -eu
@@ -595,17 +610,85 @@ cd "$CX_TEST_CENTER"
 export HOME="$PWD" CXRUN_STATE="$PWD/state"
 exec /bin/sh -c "$1"
 `
-	if e := os.WriteFile(filepath.Join(f.home, "ssh"), []byte(mock), 0700); e != nil {
+	if e := os.WriteFile(filepath.Join(bin, "ssh"), []byte(mock), 0700); e != nil {
 		t.Fatal(e)
 	}
-	t.Setenv("PATH", f.home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A center without a node, or with one that cannot build the current source
+// layout, gets its node from the source's own build command.
+func TestB3LinuxCenterReplacesNode(t *testing.T) {
+	const source = `package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 3 {
+		fmt.Println("replaced")
+		return
+	}
+	switch os.Args[2] {
+	case "version":
+		exe, _ := os.Executable()
+		b, _ := os.ReadFile(exe)
+		fmt.Printf("%x\n", sha256.Sum256(b))
+	case "install":
+		b, _ := os.ReadFile(os.Args[3])
+		_ = os.Remove(os.Args[4])
+		if err := os.WriteFile(os.Args[4], b, 0700); err != nil {
+			panic(err)
+		}
+		fmt.Println("installed")
+	}
+}
+`
+	f := newControllerFixture(t)
+	root := filepath.Join(f.home, "center")
+	module := filepath.Join(f.home, "src")
+	for _, dir := range []string{root, filepath.Join(module, "cmd", "cx")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n, s := range map[string]string{"go.mod": "module " + modulePath + "\n\ngo 1.23\n", "go.sum": "", "cmd/cx/ctl_deploy.go": source} {
+		if err := os.WriteFile(filepath.Join(module, n), []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CX_MODULE", module)
+	t.Setenv("CX_SETUP_BINARY", "")
+	mockCenterSSH(t, f.home, root)
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
-	handled, e := deployFromCenter(ctx, endpoint{SSH: "center", CX: target, Platform: "linux/amd64"}, runtime.GOOS+"/"+runtime.GOARCH)
-	if e != nil || !handled {
-		t.Fatal(handled, e)
+
+	_, m, err := freezeCompilerSource(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := cliOutput(t, 0, nil, target); string(got) != "built on center\n" {
+	fresh := filepath.Join(root, "fresh")
+	digest, err := bootstrapCompiler(ctx, endpoint{SSH: "center", CX: fresh, Platform: "linux/amd64"}, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, hashErr := fileHash(fresh); hashErr != nil || digest != want {
+		t.Fatalf("digest %s, installed %s (%v)", digest, want, hashErr)
+	}
+
+	old := filepath.Join(root, "cx")
+	script := "#!/bin/sh\nif test \"$2\" = compiler-install; then echo 'no Go files' >&2; exit 1; fi\nexec " + shellQuote(f.cx) + " \"$@\"\n"
+	if err = os.WriteFile(old, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	handled, err := deployFromCenter(ctx, endpoint{SSH: "center", CX: old, Platform: "linux/amd64"}, runtime.GOOS+"/"+runtime.GOARCH)
+	if err != nil || !handled {
+		t.Fatal(handled, err)
+	}
+	if got := cliOutput(t, 0, nil, old); string(got) != "replaced\n" {
 		t.Fatal(string(got))
 	}
 }
