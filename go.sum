@@ -1,6 +1,6 @@
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/djylb/timeshim v0.0.0-20261127164912-d5db81fbd4d9 h1:zJQR4aKBKIqUQhjPXaOzTm82O8KWRcgDu4tr2vlIFfY=
-github.com/djylb/timeshim v0.0.0-20261127164912-d5db81fbd4d9/go.mod h1:btb4BaMuOhpcFZzNgd0ZiXt621fpdKjgi6uClfmtZek=
-golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
-golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+github.com/djylb/timeshim v0.0.0-20261225171930-a41869bc9610 h1:1VLZIc6y4NYvpFD4BA1C5Dy4mI7yxRnNj1Z8HNOzgLo=
+github.com/djylb/timeshim v0.0.0-20261225171930-a41869bc9610/go.mod h1:j7cDAWjZ1mtzrSZo+g7lGl66eP83TSPR9iei3Wtz75Q=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
