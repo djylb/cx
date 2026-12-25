@@ -946,9 +946,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 				closeBestEffort(owner)
 				owner = nil
 			}
-			if workerWindow(ctx) == nil {
+			if window := workerWindow(ctx); window == nil {
 				maintainReleasedCaches(ctx, root, transferLimit)
-			} else if startErr := startCacheMaintenance(root); startErr != nil {
+			} else if startErr := startCacheMaintenance(ctx, window, root); startErr != nil {
 				diagnosticf("cx: start cache maintenance: %v\n", startErr)
 			}
 		}

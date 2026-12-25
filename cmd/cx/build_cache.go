@@ -862,19 +862,23 @@ func cachePinState(root, job, run string) string {
 // idleCachePinAge is how long a resumable job without activity keeps its caches.
 const idleCachePinAge = 72 * time.Hour
 
-// startCacheMaintenance runs the post-run scan in a process of its own. A scan
-// takes minutes, and the terminal window of a worker must close before that.
-func startCacheMaintenance(root string) error {
+// startCacheMaintenance scans the caches in a psmux window of its own. The job's
+// window keeps its log open, so it must close soon after the job ends, and psmux
+// then ends every process started from it.
+func startCacheMaintenance(ctx context.Context, jobWindow *muxWindow, root string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "node", "maintain-cache", "--state", root)
-	withoutConsole(cmd)
-	if err = startDetachedWorker(cmd); err != nil {
-		return err
+	window := *jobWindow
+	window.Name = "cx-cache-" + rand.Text()
+	if jobWindow.Session == jobWindow.Name {
+		window.Session = window.Name
 	}
-	return cmd.Process.Release()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), muxLaunchTimeout)
+	defer cancel()
+	cmd := window.command(ctx, window.launchArgs(exe, "node", "maintain-cache", "--state", root)...)
+	return errors.Join(cmd.Run(), ctx.Err())
 }
 
 func maintainReleasedCaches(ctx context.Context, root string, limit time.Duration) {
@@ -1426,6 +1430,9 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 		return probe(), nil
 	}
 	defer closeBestEffort(cache)
+	if err = removeDetachedCaches(ctx, cache, mount, mountID); err != nil {
+		return diskStatus{}, err
+	}
 	candidates, err := cacheCandidates(cache, root)
 	if err != nil {
 		return diskStatus{}, err
@@ -1648,43 +1655,90 @@ func relieveDiskPressure(ctx context.Context, root string, cache *os.Root, candi
 	return kept, nil
 }
 
+// evictCacheCandidate holds the publication lock only to move the entry aside.
+// Deleting a large tree can take many minutes, and starting jobs need that lock.
 func evictCacheCandidate(ctx context.Context, root string, cache *os.Root, row cacheCandidate, overBudget bool,
 	probe func() diskStatus, mount uint64, mountID func(*os.File) (uint64, error)) (diskStatus, bool, error) {
+	disk, moved, err := detachCacheCandidate(ctx, root, cache, row, overBudget, probe, mount, mountID)
+	if err != nil || moved == "" {
+		return disk, false, err
+	}
+	err = removeCacheTree(ctx, cache, moved, row.identity, mount, mountID, true)
+	if errors.Is(err, errUnsafeCacheTree) {
+		disk.cacheScanIncomplete = true
+		return disk, false, nil
+	}
+	return disk, err == nil, err
+}
+
+// detachCacheCandidate moves an unused entry to cacheRemovalDir and returns its new
+// path, or an empty path if the entry must stay.
+func detachCacheCandidate(ctx context.Context, root string, cache *os.Root, row cacheCandidate, overBudget bool,
+	probe func() diskStatus, mount uint64, mountID func(*os.File) (uint64, error)) (diskStatus, string, error) {
 	guard, err := lockCachePublication(ctx, root)
 	if err != nil {
-		return diskStatus{}, false, err
+		return diskStatus{}, "", err
 	}
 	defer closeBestEffort(guard)
 	// Only this scanner subtracts from the measured logical total. Free
 	// space can recover independently while we wait to evict this entry.
 	disk := probe()
 	if (!overBudget || row.bytes == 0) && !disk.belowMinimum() {
-		return disk, false, nil
+		return disk, "", nil
 	}
 	lease, _, err := lockUnpinnedCache(ctx, root, row)
 	if err != nil {
-		return disk, false, err
+		return disk, "", err
 	}
 	if lease == nil {
 		disk.cacheScanIncomplete = true
-		return disk, false, nil
+		return disk, "", nil
 	}
 	defer closeBestEffort(lease)
 	rel := filepath.FromSlash(row.path)
 	current, err := loadCacheCandidate(cache, root, rel, row.lease, false)
 	if err != nil {
-		return disk, false, err
+		return disk, "", err
 	}
 	if current.path == "" || current.identity != row.identity || current.registration != row.registration {
 		disk.cacheScanIncomplete = true
-		return disk, false, nil
+		return disk, "", nil
 	}
-	err = removeCacheTree(ctx, cache, rel, row.identity, mount, mountID, row.path == "packages/"+goModuleCacheDir)
-	if errors.Is(err, errUnsafeCacheTree) {
+	if id, mountErr := rootedMount(cache, rel, mountID); mountErr != nil || id != mount {
 		disk.cacheScanIncomplete = true
-		return disk, false, nil
+		return disk, "", mountErr
 	}
-	return disk, err == nil, err
+	if err = ensureCacheDir(filepath.Join(root, "cache", cacheRemovalDir)); err != nil {
+		return disk, "", err
+	}
+	moved := filepath.Join(cacheRemovalDir, rand.Text())
+	if err = cache.Rename(rel, moved); err != nil {
+		// Windows refuses to move a directory while a file in it is open.
+		disk.cacheScanIncomplete = true
+		return disk, "", nil
+	}
+	return disk, moved, nil
+}
+
+// cacheRemovalDir holds evicted entries until they are deleted.
+const cacheRemovalDir = ".removing"
+
+// removeDetachedCaches finishes deletions that an earlier scan did not complete.
+func removeDetachedCaches(ctx context.Context, cache *os.Root, mount uint64, mountID func(*os.File) (uint64, error)) error {
+	entries, err := fs.ReadDir(cache.FS(), cacheRemovalDir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		err = removeCacheTree(ctx, cache, filepath.Join(cacheRemovalDir, entry.Name()), "", mount, mountID, true)
+		if err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			diagnosticf("cache maintenance: %v\n", err)
+		}
+	}
+	return nil
 }
 
 func rotateGoBuildCache(ctx context.Context, root string, candidates []cacheCandidate, limit uint64, diskPressure bool) error {

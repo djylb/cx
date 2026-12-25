@@ -188,7 +188,7 @@ func TestCacheEvictsOnlyRegisteredTreesOnStateMount(t *testing.T) {
 		if strings.HasSuffix(name, filepath.Join("mounted", "nested", "bind")) {
 			return 2, nil
 		}
-		if strings.HasSuffix(name, filepath.Join("mounted-late", "bind")) {
+		if filepath.Base(name) == "bind" { // The entry has a new name once it is moved aside.
 			lateProbes++
 			if lateProbes > 1 {
 				return 2, nil
@@ -202,7 +202,12 @@ func TestCacheEvictsOnlyRegisteredTreesOnStateMount(t *testing.T) {
 	if lateProbes != 2 {
 		t.Fatalf("visits to mount introduced after sizing: %d", lateProbes)
 	}
-	for _, path := range []string{base, neverPrepared, manual, replaced, mountpoint, lateMount} {
+	// The eviction had moved this entry aside before it found the mount.
+	moved, err := filepath.Glob(filepath.Join(root, "cache", cacheRemovalDir, "*", "bind"))
+	if err != nil || len(moved) != 1 {
+		t.Fatalf("entry with a late mount: %v, %v", moved, err)
+	}
+	for _, path := range []string{base, neverPrepared, manual, replaced, mountpoint, moved[0]} {
 		if b, err := os.ReadFile(filepath.Join(path, "data")); err != nil || string(b) != "x" {
 			t.Fatalf("protected sentinel in %s: %q, %v", path, b, err)
 		}
@@ -211,6 +216,37 @@ func TestCacheEvictsOnlyRegisteredTreesOnStateMount(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("unexpected %s: %v", path, err)
 		}
+	}
+}
+
+func TestCacheDeletionLeavesPublicationUnlocked(t *testing.T) {
+	root := t.TempDir()
+	prepareCacheFixture(t, root, "p", "repo")
+	target := filepath.Join(cargoCachePath(root), "p", "repo")
+	makeCacheFixture(t, filepath.Join(target, "debug"), 1000)
+	removing := filepath.Join(root, "cache", cacheRemovalDir)
+	interrupted := filepath.Join(removing, "interrupted")
+	makeCacheFixture(t, filepath.Join(interrupted, "debug"), 1000)
+	deleting := false
+	_, err := trimCacheTrees(t.Context(), root, 0, func() diskStatus { return diskStatus{} }, func(f *os.File) (uint64, error) {
+		if _, err := os.Stat(interrupted); os.IsNotExist(err) && filepath.Base(filepath.Clean(f.Name())) == "debug" {
+			if _, err = os.Stat(target); os.IsNotExist(err) {
+				guard, err := lockPath(filepath.Join(cargoCachePath(root), ".leases", cachePublishLock), 0)
+				if err != nil || guard == nil {
+					t.Errorf("publication lock during deletion: %v, %v", guard, err)
+				} else {
+					closeBestEffort(guard)
+				}
+				deleting = true
+			}
+		}
+		return cacheMountID(f)
+	})
+	if err != nil || !deleting {
+		t.Fatalf("deletion observed = %t, err = %v", deleting, err)
+	}
+	if left, err := os.ReadDir(removing); err != nil || len(left) != 0 {
+		t.Fatalf("entries left after the scan: %v, %v", left, err)
 	}
 }
 
@@ -1290,19 +1326,25 @@ func TestPeriodicCacheScanWaitsInProportionToItsDuration(t *testing.T) {
 func TestStartCacheMaintenance(t *testing.T) {
 	f := newControllerFixture(t)
 	root := filepath.Join(f.home, "state")
-	stamp := cacheScanPath(root)
-	if err := startCacheMaintenance(root); err != nil {
+	program := filepath.Join(f.home, "psmux")
+	calls := filepath.Join(f.home, "psmux-calls")
+	writeCredentialFixture(t, program, `#!/bin/sh
+echo "$*" > "`+calls+`"
+while test "$1" != --; do shift; done
+shift
+exec "$@"
+`, 0700)
+	window := &muxWindow{Program: program, Socket: "socket", Session: "work", Name: "cx-job"}
+	if err := startCacheMaintenance(t.Context(), window, root); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := fixtureContext(t)
-	defer cancel()
-	for {
-		var scan cacheScanStamp
-		if err := readJSON(stamp, &scan); err == nil && scan.Status == "complete" {
-			return
-		}
-		if err := pause(ctx, 20*time.Millisecond); err != nil {
-			t.Fatal("no cache scan completed")
-		}
+	var scan cacheScanStamp
+	if err := readJSON(cacheScanPath(root), &scan); err != nil || scan.Status != "complete" {
+		t.Fatalf("no complete cache scan: %+v, %v", scan, err)
+	}
+	// Closing the job's window must not end the scan.
+	call, err := os.ReadFile(calls)
+	if err != nil || !strings.HasPrefix(string(call), "-L socket new-window -d -t work -n cx-cache-") {
+		t.Fatalf("unexpected psmux call: %s, %v", call, err)
 	}
 }
