@@ -1253,10 +1253,12 @@ func TestPeriodicCacheScanWaitsInProportionToItsDuration(t *testing.T) {
 		disk     diskStatus
 		duration time.Duration
 		wait     time.Duration
+		afterRun bool
 	}{
-		{"short scan", diskStatus{}, 0, diskRecoveryInterval},
-		{"long scan", diskStatus{}, time.Minute, 20 * time.Minute},
-		{"long scan, low disk", diskStatus{free: 1, minimum: 2}, time.Minute, time.Minute},
+		{"short scan", diskStatus{}, 0, diskRecoveryInterval, false},
+		{"long scan", diskStatus{}, time.Minute, 20 * time.Minute, false},
+		{"long scan, low disk", diskStatus{free: 1, minimum: 2}, time.Minute, time.Minute, false},
+		{"after a job", diskStatus{}, time.Minute, 3 * time.Minute, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			finished := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC)
@@ -1274,7 +1276,7 @@ func TestPeriodicCacheScanWaitsInProportionToItsDuration(t *testing.T) {
 					scans++
 					return tc.disk, nil
 				}
-				if _, err := scanCaches(clockContext(t.Context(), clock), root, path, 1, false, clock.Now(), func() diskStatus { return tc.disk }, trim); err != nil {
+				if _, err := scanCaches(clockContext(t.Context(), clock), root, path, 1, tc.afterRun, clock.Now(), func() diskStatus { return tc.disk }, trim); err != nil {
 					t.Fatal(err)
 				}
 				if scans != step.scans {
@@ -1282,5 +1284,25 @@ func TestPeriodicCacheScanWaitsInProportionToItsDuration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStartCacheMaintenance(t *testing.T) {
+	f := newControllerFixture(t)
+	root := filepath.Join(f.home, "state")
+	stamp := cacheScanPath(root)
+	if err := startCacheMaintenance(root); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := fixtureContext(t)
+	defer cancel()
+	for {
+		var scan cacheScanStamp
+		if err := readJSON(stamp, &scan); err == nil && scan.Status == "complete" {
+			return
+		}
+		if err := pause(ctx, 20*time.Millisecond); err != nil {
+			t.Fatal("no cache scan completed")
+		}
 	}
 }

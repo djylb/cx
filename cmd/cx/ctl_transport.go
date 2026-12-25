@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ type endpoint struct {
 	relay            *endpoint
 	observationRelay *endpoint
 	SnapshotSources  []string `toml:"snapshot_sources" json:"-"`
+	SnapshotRelay    string   `toml:"snapshot_relay" json:"-"` // source that receives uploads for this host
 	ObservationVia   string   `toml:"observation_via" json:"-"`
 	Via              string   `toml:"via"`
 	SSH              string   `toml:"ssh"`
@@ -81,6 +83,9 @@ func loadEndpoints() (endpoints, error) {
 			return nil, e
 		}
 		h.relay = resolved.relay
+		if h.SnapshotRelay != "" && !slices.Contains(h.SnapshotSources, h.SnapshotRelay) {
+			h.SnapshotSources = append(slices.Clone(h.SnapshotSources), h.SnapshotRelay)
+		}
 		if len(h.SnapshotSources) != 0 {
 			sources, err := cfg.Hosts.selectedNames(h.SnapshotSources)
 			if err != nil {

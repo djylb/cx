@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -22,6 +23,7 @@ type snapshotTransfer struct {
 
 type snapshotAttempt struct {
 	Source       string `json:"source"`
+	Relay        string `json:"relay,omitempty"` // host that receives the upload and sends it on
 	Status       string `json:"status"`
 	PayloadBytes *int64 `json:"payload_bytes"` // nil when the peer receipt was lost
 	Detail       string `json:"detail,omitempty"`
@@ -144,7 +146,7 @@ func (h endpoint) snapshotState(ctx context.Context, id string) (snapshotState, 
 
 func (hs endpoints) publishWithSources(ctx context.Context, h endpoint, id SnapshotID, progress func(int64)) (*snapshotTransfer, error) {
 	report := &snapshotTransfer{Snapshot: id, Target: h.name}
-	if len(h.SnapshotSources) > 0 && hs.trySnapshotSources(ctx, h, report) {
+	if len(h.SnapshotSources) > 0 && (hs.trySnapshotSources(ctx, h, report) || hs.relaySnapshot(ctx, h, report, progress)) {
 		return report, rememberConfirmedSnapshot(h, string(id))
 	}
 	if err := ctx.Err(); err != nil {
@@ -152,7 +154,7 @@ func (hs endpoints) publishWithSources(ctx context.Context, h endpoint, id Snaps
 	}
 	var traffic packetTraffic
 	err := publishSnapshot(ctx, h, id, progress, &traffic, len(h.SnapshotSources) == 0)
-	report.ControllerBytes = traffic.PayloadBytes
+	report.ControllerBytes += traffic.PayloadBytes
 	result := snapshotAttempt{Source: "controller", PayloadBytes: &traffic.PayloadBytes, Status: "sent"}
 	if err != nil {
 		result.Status, result.Detail = "failed", brief(err.Error())
@@ -165,6 +167,29 @@ func (hs endpoints) publishWithSources(ctx context.Context, h endpoint, id Snaps
 	}
 	report.Attempts = append(report.Attempts, result)
 	return report, err
+}
+
+// relaySnapshot uploads a snapshot that no source holds to the target's configured
+// relay, which then sends it on. A relay that did not answer as a source is skipped.
+func (hs endpoints) relaySnapshot(ctx context.Context, target endpoint, report *snapshotTransfer, progress func(int64)) bool {
+	name := target.SnapshotRelay
+	missed := slices.ContainsFunc(report.Attempts, func(a snapshotAttempt) bool { return a.Source == name && a.Status == "miss" })
+	if name == "" || !missed || ctx.Err() != nil {
+		return false
+	}
+	var traffic packetTraffic
+	err := publishSnapshot(ctx, hs[name], report.Snapshot, progress, &traffic, true)
+	report.ControllerBytes += traffic.PayloadBytes
+	attempt := snapshotAttempt{Source: "controller", Relay: name, Status: "sent", PayloadBytes: &traffic.PayloadBytes}
+	if err != nil {
+		attempt.Status, attempt.Detail = "failed", brief(err.Error())
+	}
+	report.Attempts = append(report.Attempts, attempt)
+	if err != nil {
+		return false
+	}
+	target.SnapshotSources = []string{name}
+	return hs.trySnapshotSources(ctx, target, report)
 }
 
 func (hs endpoints) trySnapshotSources(ctx context.Context, target endpoint, report *snapshotTransfer) bool {

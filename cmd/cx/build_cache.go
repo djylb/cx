@@ -862,6 +862,21 @@ func cachePinState(root, job, run string) string {
 // idleCachePinAge is how long a resumable job without activity keeps its caches.
 const idleCachePinAge = 72 * time.Hour
 
+// startCacheMaintenance runs the post-run scan in a process of its own. A scan
+// takes minutes, and the terminal window of a worker must close before that.
+func startCacheMaintenance(root string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "node", "maintain-cache", "--state", root)
+	withoutConsole(cmd)
+	if err = startDetachedWorker(cmd); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
 func maintainReleasedCaches(ctx context.Context, root string, limit time.Duration) {
 	// A payload may leave caches larger than they were at admission. Run
 	// maintenance after releasing the leases, even on cancellation.
@@ -878,6 +893,10 @@ func maintainReleasedCaches(ctx context.Context, root string, limit time.Duratio
 
 // A periodic scan starts after this many times the duration of the previous one.
 const cacheScanIdleFactor time.Duration = 20
+
+// A scan after a job waits for this many times the duration of the previous one,
+// so jobs that end in quick succession share a scan.
+const cacheScanReleaseFactor time.Duration = 3
 
 type cacheScanStamp struct {
 	Started     time.Time         `json:"started"`
@@ -1105,7 +1124,7 @@ func scanCaches(ctx context.Context, root, stampPath string, limit uint64, after
 	if err := readJSON(stampPath, &stamp); err != nil && !os.IsNotExist(err) {
 		return 0, err
 	}
-	interval := time.Second
+	interval := max(time.Second, cacheScanReleaseFactor*stamp.Finished.Sub(stamp.Started))
 	if pressure || !afterRun {
 		// A scan of a large cache slows every file operation on its disk, so
 		// periodic scans take a bounded share of the time. Low disk space keeps

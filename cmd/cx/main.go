@@ -450,6 +450,16 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	if op == "facts" || op == "notes" {
 		return hostInfoCLI(ctx, op, fs, &root, args[1:])
 	}
+	if op == "maintain-cache" {
+		if parseErr := fs.Parse(args[1:]); parseErr != nil {
+			return parseErr
+		}
+		if fs.NArg() != 0 {
+			return errors.New("maintain-cache: unexpected arguments")
+		}
+		maintainReleasedCaches(ctx, root, transferLimit)
+		return nil
+	}
 	if op == "host" {
 		if parseErr := fs.Parse(args[1:]); parseErr != nil {
 			return parseErr
@@ -936,12 +946,11 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 				closeBestEffort(owner)
 				owner = nil
 			}
-			limit := transferLimit
-			if workerWindow(ctx) != nil {
-				// Host cache contention must not keep a terminal pane alive.
-				limit = muxCleanupTimeout
+			if workerWindow(ctx) == nil {
+				maintainReleasedCaches(ctx, root, transferLimit)
+			} else if startErr := startCacheMaintenance(root); startErr != nil {
+				diagnosticf("cx: start cache maintenance: %v\n", startErr)
 			}
-			maintainReleasedCaches(ctx, root, limit)
 		}
 	}()
 	if *project != "" {

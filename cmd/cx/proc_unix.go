@@ -36,6 +36,7 @@ func killTree(cmd *exec.Cmd) {
 }
 
 func ignoreHangup()                        { signal.Ignore(syscall.SIGHUP) }
+func withoutConsole(*exec.Cmd)             {}
 func detachWorker(cmd *exec.Cmd)           { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 func shellCommand(script string) *exec.Cmd { return exec.Command("/bin/sh", "-c", script) }
 

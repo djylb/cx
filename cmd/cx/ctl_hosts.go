@@ -171,13 +171,6 @@ const unknownFact = "-"
 func printHosts(w io.Writer, rows []hostRow) error {
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(table, "HOST\tPLATFORM\tCORES\tLOAD/CORE\tCPU\tMEM FREE\tDISK FREE\tRUNNING\tQUEUED\tIDLE\tSHELLS\tNOTES")
-	machines := map[string][]string{}
-	for _, row := range rows {
-		if machine, _ := row.facts["hostname"].(string); machine != "" {
-			machine = strings.ToLower(machine)
-			machines[machine] = append(machines[machine], row.name)
-		}
-	}
 	for _, row := range rows {
 		f := row.facts
 		if row.err != nil {
@@ -210,17 +203,32 @@ func printHosts(w io.Writer, rows []hostRow) error {
 			running, queued, idle = fmt.Sprint(jobs.Running), fmt.Sprint(jobs.Queued), fmt.Sprint(jobs.Idle)
 		}
 		shells, _ := f["shells"].(map[string]any)
-		var notes []string
-		machine, _ := f["hostname"].(string)
-		if shared := slices.DeleteFunc(slices.Clone(machines[strings.ToLower(machine)]), func(name string) bool { return name == row.name }); len(shared) > 0 {
-			notes = append(notes, "same machine as "+strings.Join(shared, ", ")+", which this load leaves out")
+		notes := ""
+		if shared := sameComputer(row, rows); len(shared) > 0 {
+			notes = "same machine as " + strings.Join(shared, ", ") + ", which this load leaves out"
 		}
 		_, _ = fmt.Fprintln(table, strings.Join([]string{
 			row.name, platform, cores, load, cpu, bytes("memory_available_bytes"), bytes("disk_free_bytes"), running, queued, idle,
-			listOr(slices.Sorted(maps.Keys(shells))), strings.Join(notes, "; "),
+			listOr(slices.Sorted(maps.Keys(shells))), notes,
 		}, "\t"))
 	}
 	return table.Flush()
+}
+
+// sameComputer returns the hosts that share a computer with row: a WSL
+// distribution takes its hostname from the Windows it runs in.
+func sameComputer(row hostRow, rows []hostRow) []string {
+	var names []string
+	for _, other := range rows {
+		a, b := row.facts, other.facts
+		pair := a["wsl"] == true && b["os"] == "windows" || b["wsl"] == true && (a["os"] == "windows" || a["wsl"] == true)
+		name, _ := a["hostname"].(string)
+		otherName, _ := b["hostname"].(string)
+		if pair && other.name != row.name && name != "" && strings.EqualFold(name, otherName) {
+			names = append(names, other.name)
+		}
+	}
+	return names
 }
 
 func listOr(names []string) string {

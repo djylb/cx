@@ -19,12 +19,13 @@ func TestHostsTable(t *testing.T) {
 	win := facts(`{"os":"windows","arch":"amd64","hostname":"BOX","cpu_cores":24,"cpu_usage_percent":12,"load1":null,"memory_available_bytes":22548578304,"shells":{"pwsh":"p","bash":"b"}}`)
 	wsl := facts(`{"os":"linux","arch":"amd64","hostname":"box","cpu_cores":24,"load1":12,"wsl":true,"shells":{"sh":"s"}}`)
 	wsl["jobs"] = &jobCounts{Running: 2, Queued: 1}
+	namesake := facts(`{"os":"linux","arch":"amd64","hostname":"box"}`)
 	var b strings.Builder
-	if err := printHosts(&b, []hostRow{{name: "win", facts: win}, {name: "wsl", facts: wsl}, {name: "gone", err: errors.New("no\nroute")}}); err != nil {
+	if err := printHosts(&b, []hostRow{{name: "win", facts: win}, {name: "wsl", facts: wsl}, {name: "gone", err: errors.New("no\nroute")}, {name: "namesake", facts: namesake}}); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
-	if len(lines) != 4 {
+	if len(lines) != 5 {
 		t.Fatal(b.String())
 	}
 	if got := strings.Join(strings.Fields(lines[1]), " "); got != "win windows/amd64 24 - 12% 21 GB - - - - bash,pwsh same machine as wsl, which this load leaves out" {
@@ -35,6 +36,9 @@ func TestHostsTable(t *testing.T) {
 	}
 	if got := strings.Join(strings.Fields(lines[3]), " "); got != "gone unavailable: no route" {
 		t.Error(got)
+	}
+	if strings.Contains(lines[4], "same machine") {
+		t.Error(lines[4])
 	}
 }
 

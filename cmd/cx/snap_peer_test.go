@@ -127,6 +127,18 @@ exec sh -c "$1"
 		miss.Attempts[0].Status != "unknown" || miss.Attempts[0].PayloadBytes != nil || miss.Attempts[1].Status != "miss" {
 		t.Fatalf("fallback receipt: %+v", miss)
 	}
+	sources(`snapshot_relay="peer"`)
+	relayed := run("relayed", freeze("local", "new to the relay"))
+	if relayed.Source != "peer" || relayed.ControllerBytes <= 0 || relayed.CacheHit || len(relayed.Attempts) != 3 ||
+		relayed.Attempts[0].Status != "miss" || relayed.Attempts[1].Relay != "peer" || relayed.Attempts[1].Status != "sent" || relayed.Attempts[2].Status != "sent" {
+		t.Fatalf("relayed receipt: %+v", relayed)
+	}
+	config(filepath.Join(f.home, "peer"), "")
+	unrelayed := run("relay-failed", freeze("local", "the relay cannot send it on"))
+	config(filepath.Join(f.home, "peer"), host("destination", "dest-lan", ""))
+	if last := unrelayed.Attempts[len(unrelayed.Attempts)-1]; unrelayed.Source != "controller" || last.Source != "controller" || last.Relay != "" || last.Status != "sent" {
+		t.Fatalf("direct upload after a failed relay: %+v", unrelayed)
+	}
 	sources(`snapshot_sources=["peer"]`)
 	config(filepath.Join(f.home, "peer"), host("destination", "other-lan", ""))
 	wrongID := freeze("peer", "private to the intended target")

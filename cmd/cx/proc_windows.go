@@ -80,7 +80,15 @@ func killTree(cmd *exec.Cmd) {
 // Keep the psmux console while detaching the worker from its submitter.
 func ignoreHangup() {}
 func detachWorker(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
+}
+
+// withoutConsole lets cmd outlive the psmux window that starts it.
+func withoutConsole(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 }
 func shellCommand(script string) *exec.Cmd {
 	cmd := exec.Command("cmd.exe")

@@ -34,7 +34,7 @@ These commands cover most work. The rest of this guide explains the details; rea
 
 - `LOAD/CORE` near or above 1 means the CPUs are busy. Windows has no load average, so read its `CPU` column. macOS shows only the load.
 - `IDLE` jobs wait for a message and use no CPU.
-- Two hosts on one computer, such as Windows and a WSL distribution in it, share its CPUs and memory. `NOTES` names the other one. Each shows only its own load, so read both rows.
+- A Windows host and a WSL distribution in it share one computer. `NOTES` names the other one. Each shows only its own load, so read both rows.
 - `cx hosts --json` prints every fact as one object per host, including installed engines and their login status.
 
 ## Choose inputs and dispatch
@@ -433,4 +433,4 @@ Use `cx status HOST` for a JSON listing of jobs across sessions on a configured 
 
 Judge task completion using the job state, exit code, and report together.
 
-A pinned-cache warning, printed once per host after the `cx ls` rows, reports that protected caches exceed the maintenance budget. The cache budget does not affect job execution. Periodic scans of a large cache are spaced out in proportion to how long the last one took, so they do not keep the disk busy. A job left open without activity for 3 days stops protecting its caches. A later resume starts a fresh Go build partition and rebuilds what it needs. Low free disk space can queue new jobs under the separate `min_free_bytes` setting. While jobs wait for free space, cx first trims its own caches; if that is not enough it runs `go clean -cache` on the host user's own Go build cache (at most every 10 minutes), which only costs rebuilds.
+A pinned-cache warning, printed once per host after the `cx ls` rows, reports that protected caches exceed the maintenance budget. The cache budget does not affect job execution. Periodic scans of a large cache are spaced out in proportion to how long the last one took, so they do not keep the disk busy. Another scan follows the end of a job, so space can come back some minutes after a large build finishes. A job left open without activity for 3 days stops protecting its caches. A later resume starts a fresh Go build partition and rebuilds what it needs. Low free disk space can queue new jobs under the separate `min_free_bytes` setting. While jobs wait for free space, cx first trims its own caches; if that is not enough it runs `go clean -cache` on the host user's own Go build cache (at most every 10 minutes), which only costs rebuilds.

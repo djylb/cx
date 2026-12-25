@@ -167,7 +167,9 @@ Configure an administrator controller endpoint with `cx` pointing to this copy o
 
 ### Share snapshots between execution nodes
 
-In the controller's `~/.config/cx/hosts.toml`, list preferred source host names on the destination. Configure the destination under the same logical name in each source account's own hosts file. The SSH alias, cx executable and state directory on that route can differ from the controller's settings.
+In the controller's `~/.config/cx/hosts.toml`, list preferred source host names on the destination. Configure the destination under the same logical name in each source account's own hosts file. The SSH alias, cx executable and state directory on that route can differ from the controller's settings. A source sends only snapshots that it already holds.
+
+Add `snapshot_relay = "HOST"` to a destination to send new snapshots through another host as well. The controller uploads once to `HOST`, which sends them on. Use it when the controller's own link to the destination is the slow part and `HOST` reaches the destination faster, for example when both are on a LAN that the controller joins from outside. `HOST` needs the same configuration as a source and need not be listed in `snapshot_sources`. Without this option, cx uploads new snapshots directly.
 
 ```toml
 # Controller
