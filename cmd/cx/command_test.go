@@ -522,7 +522,7 @@ func TestControllerRejectsMissingCommandBeforeRegistration(t *testing.T) {
 	cliOutput(t, 0, nil, "git", "-C", source, "init", "--quiet")
 	cliOutput(t, 0, nil, "git", "-C", source, "add", "README")
 	cliOutput(t, 0, nil, "git", "-C", source, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", "commit", "-qm", "fixture")
-	_, diagnostic = cliStreams(t, 8, nil, f.cx, "run", "local", source, "missing-run", "--sync", "--cmd", "--", missing)
+	_, diagnostic = cliStreams(t, 1, nil, f.cx, "run", "local", source, "missing-run", "--cmd", "--", missing)
 	if !strings.Contains(diagnostic, want+"local") {
 		t.Fatalf("run diagnostic = %q", diagnostic)
 	}

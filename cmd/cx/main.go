@@ -1059,7 +1059,7 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			}
 		}
 		if len(c.Argv) != 0 {
-			if startErr = c.checkCommandPath(root, account); startErr != nil {
+			if _, startErr = c.checkCommandPath(root, account); startErr != nil {
 				if launchID != "" && workerWindow(ctx) == nil {
 					if _, missing := errors.AsType[commandNotFound](startErr); missing {
 						work := filepath.Join(root, ".work", c.Project, *job)

@@ -446,7 +446,10 @@ func controller(ctx context.Context, a []string) error {
 		}
 		return printVersion()
 	}
-	if isThinControl(op) || op == "hosts" || op == "outbox" {
+	if op == "hosts" {
+		return ctlHosts(ctx, a[1:])
+	}
+	if isThinControl(op) || op == "outbox" {
 		return ctlForward(ctx, op, a[1:])
 	}
 	o, e := parseCtl(op, a[1:])
@@ -638,6 +641,15 @@ func controller(ctx context.Context, a []string) error {
 		}
 		return r.output()
 	case "exec":
+		var script []byte
+		if o.script != "" {
+			if script, e = readSharedFile(o.script); e != nil {
+				return e
+			}
+			if o.shell, e = scriptShell(o.shell, script); e != nil {
+				return ctlUsage(op, e)
+			}
+		}
 		if o.script != "" && len(o.argv) > 0 || o.script == "" && o.shell != "" {
 			return ctlUsage(op, errors.New("exec uses --script FILE [--shell SHELL] or -- ARGV"))
 		}
@@ -662,6 +674,9 @@ func controller(ctx context.Context, a []string) error {
 		id = o.project + "/" + o.tag
 		if _, e = jobDir("", id); e != nil {
 			return e
+		}
+		for _, notice := range commandNotices(h, name, o.argv, script) {
+			diagnosticf("cx: notice: %s\n", notice)
 		}
 		if o.reuse {
 			env, err := reuseCommandEnv(ctx, h, o.env)

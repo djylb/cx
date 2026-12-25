@@ -163,12 +163,15 @@ func findReuse(ctx context.Context, raw string) error {
 			}
 			argv := q.Argv
 			if q.ScriptHash != "" {
-				sh := scriptShell(q.Shell)
+				sh := defaultShell(q.Shell)
 				ext, scriptErr := scriptExtension(sh)
 				if scriptErr != nil {
 					return false, scriptErr
 				}
-				argv = scriptArgv(sh, filepath.Join(root, ".scripts", id, q.ScriptHash+ext))
+				argv, scriptErr = scriptArgv(sh, filepath.Join(root, ".scripts", id, q.ScriptHash+ext))
+				if scriptErr != nil {
+					return false, scriptErr
+				}
 			}
 			if !slices.Equal(argv, c.Argv) {
 				return false, nil

@@ -16,7 +16,7 @@ type ctlCommand struct {
 
 const submissionSessionFlags = "session no-session"
 const submitFlags = "env project profile engine model effort sandbox own role parent snapshot with-history with-history-since with-history-depth committed input-json image idle-exit turn-timeout approval-timeout stall queue-timeout now inplace interactive web-search hard network no-network force sync no-tools clean-base context context-warn module module-override changeset accept accept-timeout no-accept require " + submissionSessionFlags
-const runFlags = submitFlags + " batch cmd reuse timeout quiet-timeout json"
+const runFlags = submitFlags + " batch cmd script shell reuse timeout quiet-timeout json"
 const projectInitUsage = "NAME --repo DIR [DIR ...] [--context DIR ...] [--include REPO:PATH ...] [--default-host HOST]"
 
 var ctlCommands = map[string]ctlCommand{
@@ -41,7 +41,7 @@ var ctlCommands = map[string]ctlCommand{
 	"gate":         {"DIR [GATE-ARGS ...]", "Run the source directory's scripts/gate.sh.", ""},
 	"history":      {"JOB [read|turns|items]", "Read agent thread history.", ""},
 	"host":         {"HOST [--cache | --cache-reclaim PROJECT/REPO [--cache-token TOKEN]]", "Inspect or reclaim node caches, or read and update node configuration.", "set cache cache-reclaim cache-token"},
-	"hosts":        {"[HOST]", "Print current execution host facts.", ""},
+	"hosts":        {"[HOST] [--json]", "Compare the load, free resources, jobs and shells of the execution hosts.", "json"},
 	"context":      {"push HOST", "Copy this controller's context layers to HOST for a manager running there.", ""},
 	"integrate":    {"JOB [--turn N (--revision OID | --tree DIGEST) --module NAME ...]", "Record external integration and release selected claims, or print the job’s handoff history.", "turn revision tree module run-id"},
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
@@ -72,8 +72,8 @@ var ctlCommands = map[string]ctlCommand{
 	"resume":       {"JOB [--profile NAME] [--model MODEL] [--effort LEVEL|--hard]", "Restart a recoverable agent job with its recorded settings or model and effort overrides.", "profile model effort hard module-override"},
 	"review":       {"JOB --target JSON|@FILE", "Start an engine review.", ""},
 	"rpc":          {"JOB METHOD", "Invoke an engine RPC method.", ""},
-	"run":          {"HOST DIR TAG PROMPTFILE [options]\n  cx run HOST DIR TAG --cmd [options] -- ARGV...\n  cx run HOST DIR --batch FILE [options]", "Submit an agent or command job.", runFlags},
-	"submit":       {"HOST DIR TAG PROMPTFILE [options]\n  cx submit HOST DIR TAG --cmd [options] -- ARGV...\n  cx submit HOST DIR --batch FILE [options]", "Submit a job using run syntax.", runFlags},
+	"run":          {"HOST DIR TAG PROMPTFILE [options]\n  cx run HOST DIR TAG --cmd [options] -- ARGV...\n  cx run HOST DIR TAG --script FILE [--shell SHELL] [options]\n  cx run HOST DIR --batch FILE [options]", "Submit an agent or command job.", runFlags},
+	"submit":       {"HOST DIR TAG PROMPTFILE [options]\n  cx submit HOST DIR TAG --cmd [options] -- ARGV...\n  cx submit HOST DIR TAG --script FILE [--shell SHELL] [options]\n  cx submit HOST DIR --batch FILE [options]", "Submit a job using run syntax.", runFlags},
 	"say":          {"JOB [TEXT|@FILE]", "Send input or a reply to a job.", ""},
 	"settings":     {"JOB --scope turn|thread [--model MODEL] [--effort EFFORT]", "Update agent turn or thread settings.", ""},
 	"setup":        {"HOST", "Install or update cx on an execution host.", ""},
@@ -480,7 +480,7 @@ func ctlFlagHelp(op, key string) string {
 		}
 		return "exclusive sequence `N` (defaults to 0 when no cursor applies)"
 	case "shell":
-		return "script `SHELL` (defaults to powershell on Windows and sh elsewhere)"
+		return "script `SHELL`: " + shellNames + " (defaults to the script's #! line, then powershell on Windows and sh elsewhere)"
 	}
 	return ctlFlagDescriptions[key]
 }

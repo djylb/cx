@@ -8,8 +8,10 @@ These commands cover most work. The rest of this guide explains the details; rea
 
 | Step | Command |
 | --- | --- |
+| Compare the hosts before choosing one | `cx hosts` |
 | Submit an agent job | `cx run HOST DIR TAG PROMPTFILE` |
 | Submit a command | `cx run HOST DIR TAG --cmd -- ARGV…` (source snapshot) or `cx exec HOST -- ARGV…` (empty directory) |
+| Submit a script, the same way for every system | `cx run HOST DIR TAG --script FILE --shell bash` |
 | Wait for one job | `cx wait --job HOST:PROJECT/TAG --timeout 55m` |
 | Wait for the next event of several jobs | `cx wait --any --cursor NAME --job HOST:P/A --job HOST:P/B --timeout 55m`, then run it again |
 | Read a finished turn | `cx result JOB --turn N --full` |
@@ -25,6 +27,15 @@ These commands cover most work. The rest of this guide explains the details; rea
 - Never loop over `cx status`, `cx result`, `cx ls` or `cx tail` with `sleep`. One `cx wait` in the background replaces the loop: it returns when something happens and exits 124 at its time limit.
 - `cx result` without `--wait` answers `turn N not sealed yet` while the turn runs. That is not a failure.
 - `cx help COMMAND` prints the options of a command.
+
+## Choose a host
+
+`cx hosts` prints one row per host: load per core, CPU use, free memory and disk, running, queued and idle jobs, and the shells that scripts can use. cx does not choose a host for you. Compare the rows, then name the host in `cx run` or `cx exec`.
+
+- `LOAD/CORE` near or above 1 means the CPUs are busy. Windows has no load average, so read its `CPU` column. macOS shows only the load.
+- `IDLE` jobs wait for a message and use no CPU.
+- Two hosts on one computer, such as Windows and a WSL distribution in it, share its CPUs and memory. `NOTES` names the other one. Each shows only its own load, so read both rows.
+- `cx hosts --json` prints every fact as one object per host, including installed engines and their login status.
 
 ## Choose inputs and dispatch
 
@@ -55,7 +66,14 @@ printf '%s\n' 'git --version' > "$script"
 cx exec local --wait --queue-timeout 10s --timeout 5s --script "$script" --shell sh
 ```
 
-Scripts default to `sh` on Unix and `powershell` on Windows. Choose an installed interpreter with `--shell`.
+Use `--script FILE` for anything longer than one plain command. `cx run HOST DIR TAG --script FILE` and `cx exec HOST --script FILE` send the file with the job, so it needs no quoting or encoding, has no length limit, and does not have to be in the source or on the host. With `cx run` it starts in the job's checkout. With `cx exec` it starts in the working directory.
+
+`--shell` takes `sh`, `bash`, `zsh`, `pwsh`, `powershell` or `cmd`. Without it, cx uses the shell in the script's `#!` line, then `sh` on Unix and `powershell` on Windows. Options in the `#!` line have no effect; write `set -eu` in the script. On Windows, `sh` and `bash` are those of Git for Windows, so one Bash script can run on all systems. A plain `-- bash …` on Windows usually starts WSL instead. To use WSL, [register it as its own host](agent-install.md#register-wsl-as-a-host).
+
+`cx run` checks a command before it packs the source. It fails at once when the host lacks the program or shell, or when `bash FILE` names a file outside the source. It also prints a notice, without stopping, for two common mistakes:
+
+- **A path of this machine**, such as a file in a local temporary directory. Send the file with `--script` or put it in the source.
+- **Hidden output**: `| tail`, or output redirected to a file. Then `cx tail` shows nothing until the end, and a stuck command looks like a slow one. cx keeps the full log, so print everything and read its end with `cx result`.
 
 Direct commands resolve executables using the execution node's job PATH, including the selected profile and job environment overrides. The job PATH puts installed version-manager directories first: mise, asdf, pyenv and rbenv shims, and rustup's `~/.cargo/bin` (or `$CARGO_HOME/bin`). An agent that starts a login shell can pick up a different PATH from the account's startup files. When the same Rust snapshot behaves differently, run `command -v cargo` and `cargo -V` in both environments. On a host with rustup and its stable toolchain installed, this command loads the account's Bash login environment, prints the Cargo versions, and checks the snapshot with the chosen toolchain.
 
@@ -69,7 +87,7 @@ For a versioned project toolchain, replace `stable` in both invocations with its
 ### Check engines and models
 
 ```sh
-cx hosts local
+cx hosts local --json
 cx models local
 cx models local --engine opencode --json
 cx models local --profile NAME --sandbox danger-full-access --json
@@ -85,9 +103,9 @@ Before the first Codex job, `cx limits HOST --profile NAME` queries the account 
 
 After local argument validation, cx checks the destination's engine facts alongside snapshot preparation and joins the check before upload. A missing engine or confirmed required login stops submission and lists ready alternatives from cached observations of configured hosts. A cached denial is rechecked on the target before refusal. Unavailable facts produce a notice and allow submission. Active agents receiving input keep using their running engine; refused restarts preserve collected-result references.
 
-`hosts`, `doctor` and submission probes share a **5-minute** positive facts cache. Unknown or failed probes have a **60-second** backoff. `models` always queries the node and refreshes a **15-minute** catalogue for the selected profile, configuration mode and engine. A mismatch for an explicit `--model` or `--effort` in a fresh catalogue produces a notice before registration. For a model short name such as `sol`, the notice lists matching full IDs when the catalogue offers them. A native batch checks the model once for the batch. The engine receives the requested value and validates it when it runs. Missing or expired catalogues and unknown efforts skip the comparison. Submissions use cached catalogues. Run `cx models HOST --engine ENGINE` with the matching profile and sandbox after changing model configuration.
+`hosts --json`, `doctor` and submission probes share a **5-minute** positive facts cache. Unknown or failed probes have a **60-second** backoff. `models` always queries the node and refreshes a **15-minute** catalogue for the selected profile, configuration mode and engine. A mismatch for an explicit `--model` or `--effort` in a fresh catalogue produces a notice before registration. For a model short name such as `sol`, the notice lists matching full IDs when the catalogue offers them. A native batch checks the model once for the batch. The engine receives the requested value and validates it when it runs. Missing or expired catalogues and unknown efforts skip the comparison. Submissions use cached catalogues. Run `cx models HOST --engine ENGINE` with the matching profile and sandbox after changing model configuration.
 
-Facts honor `engine_homes`, `env_file` and version-manager paths. `cx hosts` returns base-account `engines`, `default_profile`, and the default profile's facts under `profiles`; `cx doctor` additionally probes all profiles and reports environment-file diagnostics. Submission probes only the selected account and engine. Preinstall doctor diagnostics do not populate the submission cache.
+Facts honor `engine_homes`, `env_file` and version-manager paths. `cx hosts --json` returns base-account `engines`, `default_profile`, and the default profile's facts under `profiles`; `cx doctor` additionally probes all profiles and reports environment-file diagnostics. Submission probes only the selected account and engine. Preinstall doctor diagnostics do not populate the submission cache.
 
 Use `cx doctor HOST --lookup cargo --json` to inspect direct command lookup on an installed host. `job_path` reports the PATH used by default for new jobs. `job_path.default_profile` names that profile, `job_path.base` covers the host-level configuration, and `job_path.profiles` covers each named profile. `source` identifies the inherited executor PATH, version-manager shim additions, or the selected environment file. `lookup.path_entry` is the first matching entry, counted from 1, or 0 for a miss. The report uses the node's diagnostic process environment and omits PATH values. A mux session can inherit a different PATH, and an agent's shell can change PATH again through its startup files.
 
@@ -139,7 +157,7 @@ Submission warns when the job references a repository the project does not mount
 
 Repeat `--include REPO:PATH` for each input file or quoted glob. These entries are stored as the repository's `include` list in the project definition. Use them for local configuration needed by the job. Each entry must match a file, and job edits to the matched files are excluded from collected patches. Keep credentials out of these files.
 
-Go builds and checks share writable caches across jobs on the same node. Use `--env KEY=PATH` to override `GOCACHE`, `GOMODCACHE`, `STATICCHECK_CACHE`, or `GOLANGCI_LINT_CACHE` for one job. Use `cx hosts` to check whether caches in use exceed the node's configured budget.
+Go builds and checks share writable caches across jobs on the same node. Use `--env KEY=PATH` to override `GOCACHE`, `GOMODCACHE`, `STATICCHECK_CACHE`, or `GOLANGCI_LINT_CACHE` for one job. Use `cx hosts --json` to check whether caches in use exceed the node's configured budget.
 
 ## Work by module (按模块工作)
 

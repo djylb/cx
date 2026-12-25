@@ -11,28 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"time"
 )
 
-func scriptExtension(shell string) (string, error) {
-	switch shell {
-	case "pwsh", "powershell":
-		return ".ps1", nil
-	case "cmd":
-		return ".cmd", nil
-	case "sh":
-		return ".sh", nil
-	}
-	return "", errors.New("shell must be pwsh, powershell, cmd or sh")
-}
-
 func submitScript(ctx context.Context, h endpoint, args []string, path, shell string) (reply, error) {
-	if shell != "" {
-		if _, e := scriptExtension(shell); e != nil {
-			return reply{}, e
-		}
-	}
 	f, e := openJobFile(path, jobFileRead)
 	if e != nil {
 		return reply{}, e
@@ -78,7 +60,7 @@ func receiveScript(ctx context.Context, args []string) error {
 	if len(args) < 4 {
 		return errors.New("submit-script SHELL JOB CWD")
 	}
-	shell := scriptShell(args[1])
+	shell := defaultShell(args[1])
 	ext, e := scriptExtension(shell)
 	if e != nil {
 		return e
@@ -118,29 +100,10 @@ func receiveScript(ctx context.Context, args []string) error {
 	if e = os.Link(f.Name(), path); e != nil && !os.IsExist(e) {
 		return e
 	}
-	argv := scriptArgv(shell, path)
+	argv, e := scriptArgv(shell, path)
+	if e != nil {
+		return e
+	}
 	submit := append([]string{"submit-command"}, args[2:]...)
 	return submitNodeCommand(ctx, append(append(submit, "--"), argv...), cwd)
-}
-
-func scriptShell(shell string) string {
-	if shell == "" {
-		shell = "sh"
-		if runtime.GOOS == "windows" {
-			shell = "powershell"
-		}
-	}
-	return shell
-}
-func scriptArgv(shell, path string) []string {
-	argv := []string{shell}
-	switch shell {
-	case "powershell", "pwsh":
-		script := "& " + psQuote(path) + "; if (!$?) {if ($LASTEXITCODE) {exit $LASTEXITCODE}; exit 1}"
-		return append(argv, psArgs(script)...)
-	case "cmd":
-		argv = append(argv, "/d", "/c")
-	}
-	argv = append(argv, path)
-	return argv
 }

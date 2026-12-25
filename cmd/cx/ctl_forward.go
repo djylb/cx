@@ -39,10 +39,6 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		if o.any && len(o.pos) != 0 || !o.any && (len(o.pos) != 1 || o.project != "") {
 			return ctlUsage(op, errors.New("outbox needs JOB or --any [--project P]"))
 		}
-	case "hosts":
-		if len(args) > 1 || len(args) == 1 && strings.HasPrefix(args[0], "-") {
-			return ctlUsage(op, errors.New("hosts accepts at most one host"))
-		}
 	default:
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 			if op == "limits" {
@@ -59,64 +55,6 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 	hs, e := loadEndpoints()
 	if e != nil {
 		return e
-	}
-	if op == "hosts" {
-		names := hs.names()
-		if len(args) == 1 {
-			names = args
-		}
-		for _, name := range names {
-			if _, err := hs.get(name); err != nil {
-				return err
-			}
-		}
-		hostsCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		type factsReply struct {
-			err   error
-			data  []byte
-			asOf  time.Time
-			index int
-		}
-		replies := make(chan factsReply, len(names))
-		for i, name := range names {
-			go func() {
-				hostCtx, cancel := context.WithTimeout(hostsCtx, 60*time.Second)
-				defer cancel()
-				asOf := observationTime(ctx)
-				r, err := hs[name].call(hostCtx, 30*time.Second, "facts")
-				if err == nil && r.code != 0 {
-					err = ctlExit(r.code)
-				}
-				replies <- factsReply{index: i, data: r.data, err: err, asOf: asOf}
-			}()
-		}
-		enc := json.NewEncoder(os.Stdout)
-		failures := make([]error, len(names))
-		for range names {
-			v := <-replies
-			name := names[v.index]
-			var row map[string]json.RawMessage
-			if v.err == nil {
-				v.err = json.Unmarshal(v.data, &row)
-				if v.err == nil && row == nil {
-					v.err = errors.New("expected host facts object")
-				}
-			}
-			if v.err != nil {
-				failures[v.index] = fmt.Errorf("%s: %w", name, v.err)
-				if err := enc.Encode(fields{"host": name, "error": v.err.Error()}); err != nil {
-					return err
-				}
-				continue
-			}
-			saveHostFacts(ctx, hs[name], name, v.data, v.asOf)
-			row["host"], _ = json.Marshal(name)
-			if err := enc.Encode(row); err != nil {
-				return err
-			}
-		}
-		return errors.Join(failures...)
 	}
 	if op == "outbox" {
 		return ctlOutbox(ctx, hs, o)

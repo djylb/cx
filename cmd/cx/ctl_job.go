@@ -146,9 +146,24 @@ func startNodeJob(ctx context.Context, raw string) error {
 		}
 		argv = append(argv, "--image", p)
 	}
-	if len(req.Command) > 0 {
+	command := req.Command
+	if len(req.Script) > 0 {
+		shell := defaultShell(req.Shell)
+		ext, extErr := scriptExtension(shell)
+		if extErr != nil {
+			return extErr
+		}
+		path := filepath.Join(work, "script"+ext)
+		if e = snapImmutable(path, req.Script); e != nil {
+			return e
+		}
+		if command, e = scriptArgv(shell, path); e != nil {
+			return e
+		}
+	}
+	if len(command) > 0 {
 		argv = append(argv, "--cmd", "--")
-		argv = append(argv, req.Command...)
+		argv = append(argv, command...)
 	}
 	if e = launchRunner(ctx, root, dir, work, argv, env, jobIdentity{}, bound, req.RequiredCapability, unlock, os.Stdout); e != nil {
 		// Another submission of the same receipt can win the worker's

@@ -620,7 +620,7 @@ esac
 
 	ctx, cancel := fixtureContext(t)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, f.cx, "hosts")
+	cmd := exec.CommandContext(ctx, f.cx, "hosts", "--json")
 	cmd.WaitDelay = time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

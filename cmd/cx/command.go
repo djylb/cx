@@ -350,14 +350,16 @@ func (e commandNotFound) Error() string {
 	return message
 }
 
-func (c *config) checkCommandPath(root string, p hostProfile) error {
-	if c.Shell || !executableName(c.Argv[0]) {
-		return nil
+// checkCommandPath finds the command on the job's PATH. Its result is empty for
+// a relative path, which only the job's directory can resolve.
+func (c *config) checkCommandPath(root string, p hostProfile) (string, error) {
+	if c.Shell || !executableName(c.Argv[0]) && !filepath.IsAbs(c.Argv[0]) {
+		return "", nil
 	}
 	path := shimPath(os.Getenv("PATH"))
 	env, err := p.readEnvFile(root, path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	c.localEnv = append(c.localEnv, "PATH="+path)
 	for key, value := range env {
@@ -365,8 +367,14 @@ func (c *config) checkCommandPath(root string, p hostProfile) error {
 	}
 	cmd := &exec.Cmd{Dir: c.Dir}
 	c.mark(cmd, "")
-	if resolveJobExecutable(c.Argv[0], cmd.Environ()) != "" {
-		return nil
+	found := ""
+	if filepath.IsAbs(c.Argv[0]) {
+		found = jobExecutable(c.Argv[0], jobEnvValue(cmd.Environ(), "PATHEXT"))
+	} else {
+		found = resolveJobExecutable(c.Argv[0], cmd.Environ())
+	}
+	if found != "" {
+		return found, nil
 	}
 	host := c.Host
 	if host == "" {
@@ -375,7 +383,7 @@ func (c *config) checkCommandPath(root string, p hostProfile) error {
 			host = "local"
 		}
 	}
-	return commandNotFound{name: c.Argv[0], host: host}
+	return "", commandNotFound{name: c.Argv[0], host: host}
 }
 
 func resolveJobExecutable(name string, env []string) string {

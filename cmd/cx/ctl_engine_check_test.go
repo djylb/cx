@@ -407,7 +407,7 @@ case "$PATH" in */.local/bin:*) ;; *) echo '{"loggedIn":false}'; exit 0;; esac
 if [ "$FIXTURE_AUTH" = fixture-account ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi
 `, 0700)
 	t.Setenv("PATH", f.home)
-	cliOutput(t, 0, nil, f.cx, "hosts", "local")
+	cliOutput(t, 0, nil, f.cx, "hosts", "local", "--json")
 	b, err := os.ReadFile(record)
 	if err != nil || bytes.Contains(b, []byte("unused-account")) {
 		t.Fatalf("hosts probed unrelated profile: %s %v", b, err)

@@ -65,25 +65,39 @@ const hostFactsTimeout = 12 * time.Second
 
 func emptyFacts() fields {
 	f := fields{"os": runtime.GOOS, "arch": runtime.GOARCH, "cpu_cores": runtime.NumCPU()}
-	for k := range strings.FieldsSeq("os_version cpu_model memory_total_bytes memory_available_bytes disk_free_bytes load1 cpu_usage_percent engines version_managers") {
+	for k := range strings.FieldsSeq("os_version cpu_model memory_total_bytes memory_available_bytes disk_free_bytes load1 cpu_usage_percent engines version_managers hostname shells") {
 		f[k] = nil
 	}
 	return f
 }
 func hostFacts(ctx context.Context, root string, allProfiles ...bool) fields {
-	ctx, cancel := context.WithTimeout(ctx, hostFactsTimeout)
-	defer cancel()
-	probes := []func() fields{
-		func() fields { return fields{"os_version": stringOrNil(osVersion(ctx))} },
-		func() fields {
+	return collectFacts(ctx, append(loadProbes(root),
+		func(ctx context.Context) fields { return fields{"os_version": stringOrNil(osVersion(ctx))} },
+		func(ctx context.Context) fields {
 			return hostEngineFacts(ctx, root, factSelection{AllProfiles: len(allProfiles) > 0 && allProfiles[0]}, true)
 		},
-		func() fields { return fields{"version_managers": managerDirs()} },
-		func() fields { return platformFacts(ctx, root) },
+		func(context.Context) fields { return fields{"version_managers": managerDirs()} },
+	))
+}
+
+// loadProbes cover what choosing a host for a job needs; they skip the engine
+// checks, which take seconds.
+func loadProbes(root string) []func(context.Context) fields {
+	return []func(context.Context) fields{
+		func(context.Context) fields {
+			name, _ := os.Hostname()
+			return fields{"hostname": stringOrNil(name), "shells": jobShells()}
+		},
+		func(ctx context.Context) fields { return platformFacts(ctx, root) },
 	}
+}
+
+func collectFacts(ctx context.Context, probes []func(context.Context) fields) fields {
+	ctx, cancel := context.WithTimeout(ctx, hostFactsTimeout)
+	defer cancel()
 	results := make(chan fields, len(probes))
 	for _, probe := range probes {
-		go func() { results <- probe() }()
+		go func() { results <- probe(ctx) }()
 	}
 	f := emptyFacts()
 	for range probes {
@@ -177,6 +191,12 @@ func platformFacts(ctx context.Context, root string) fields {
 				f["memory_available_bytes"] = uintValue(c[1], 1024)
 			}
 		}
+		if release, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil && strings.Contains(strings.ToLower(string(release)), "microsoft") {
+			f["wsl"] = true // Its load and memory leave out what runs on Windows itself.
+		}
+		if usage, ok := linuxCPUUsage(ctx); ok {
+			f["cpu_usage_percent"] = usage
+		}
 		b, _ = os.ReadFile("/proc/loadavg")
 		load = string(b)
 	case "darwin":
@@ -191,6 +211,48 @@ func platformFacts(ctx context.Context, root string) fields {
 		}
 	}
 	return f
+}
+
+// linuxCPUUsage samples the busy share of all CPUs.
+func linuxCPUUsage(ctx context.Context) (int, bool) {
+	sample := func() (busy, total uint64, ok bool) {
+		b, err := os.ReadFile("/proc/stat")
+		if err != nil {
+			return 0, 0, false
+		}
+		line, _, _ := strings.Cut(string(b), "\n")
+		return parseCPUTimes(line)
+	}
+	busy, total, ok := sample()
+	if !ok || pause(ctx, 500*time.Millisecond) != nil {
+		return 0, false
+	}
+	laterBusy, laterTotal, ok := sample()
+	if !ok || laterTotal <= total || laterBusy < busy {
+		return 0, false
+	}
+	return int((laterBusy - busy) * 100 / (laterTotal - total)), true
+}
+
+// parseCPUTimes reads the first line of /proc/stat. Guest time is already part
+// of user time.
+func parseCPUTimes(line string) (busy, total uint64, ok bool) {
+	values := strings.Fields(line)
+	if len(values) < 5 || values[0] != "cpu" {
+		return 0, 0, false
+	}
+	const idle, ioWait, steal = 4, 5, 8
+	for i, value := range values[1:min(len(values), steal+1)] {
+		n, err := strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			return 0, 0, false
+		}
+		total += n
+		if i+1 != idle && i+1 != ioWait {
+			busy += n
+		}
+	}
+	return busy, total, true
 }
 
 // Estimate immediately reclaimable Darwin memory using free and inactive pages.
@@ -292,11 +354,12 @@ func fingerprint(ctx context.Context, dir string) (string, error) {
 func hostInfoCLI(ctx context.Context, op string, fs *flag.FlagSet, root *string, args []string) error {
 	dir := ""
 	selection := factSelection{UseDefault: true}
-	var base bool
+	var base, load bool
 	if op == "facts" {
 		fs.StringVar(&selection.Engine, "engine", "", "probe only this engine in the selected account")
 		fs.StringVar(&selection.Profile, "profile", "", "execution profile (defaults to the node default)")
 		fs.BoolVar(&selection.EnginesOnly, "engines-only", false, "probe only execution-account engine facts")
+		fs.BoolVar(&load, "load", false, "skip the engine checks")
 		fs.BoolVar(&base, "base", false, "select the recorded empty execution profile")
 	}
 	if op == "notes" {
@@ -321,13 +384,21 @@ func hostInfoCLI(ctx context.Context, op string, fs *flag.FlagSet, root *string,
 					return err
 				}
 			}
+			if load {
+				return errors.New("--load reports no engines")
+			}
 			if base && selection.Profile != "" {
 				return errors.New("--base and --profile are mutually exclusive")
 			}
 			selection.EnginesOnly, selection.UseDefault = true, !base
 			return json.NewEncoder(os.Stdout).Encode(hostEngineFacts(ctx, *root, selection, false))
 		}
-		f := hostFacts(ctx, *root)
+		var f fields
+		if load {
+			f = collectFacts(ctx, loadProbes(*root))
+		} else {
+			f = hostFacts(ctx, *root)
+		}
 		if host, err := readHostConfig(*root); err == nil {
 			addDiskStatus(f, *root, host)
 		}

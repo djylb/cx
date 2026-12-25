@@ -45,6 +45,39 @@ psmux -L cx list-sessions
 
 Then set `cx host TARGET --set mux_session=cx-bootstrap` so jobs open as windows of that desktop session. Jobs started from an SSH session otherwise run without a desktop, where sandboxed GUI-linked programs (Git, Node, PowerShell) fail to start. Check `psmux_session` and `mux_session_present` in `cx doctor` and verify the engine CLI is on the session's PATH. For binary and state paths, cross-platform setup, and host policy, see the [reference](reference.md#host-configuration).
 
+### Register WSL as a host
+
+A WSL 2 distribution can be a Linux host of its own next to the Windows host. Jobs then use its Linux paths, tools and shell directly, without `wsl -e` or nested quoting. Changing the distribution and `.wslconfig` needs the user's approval.
+
+1. In the distribution, install `openssh-server`, disable its service with `systemctl disable --now ssh.service ssh.socket`, and add the controller's public key to `authorized_keys`. Create the executable script `/usr/local/sbin/sshd-stdio`, which serves one connection without opening a network port:
+
+   ```sh
+   #!/bin/sh
+   mkdir -p /run/sshd
+   exec /usr/sbin/sshd -i
+   ```
+
+2. On the controller, add an SSH alias that goes through the Windows host's alias:
+
+   ```text
+   Host cx-wsl
+       HostName wsl
+       User root
+       IdentityFile ~/.ssh/KEY
+       ProxyCommand ssh -T WINDOWS_ALIAS "wsl -u root -e /usr/local/sbin/sshd-stdio"
+   ```
+
+3. WSL stops an idle distribution, and with it any cx job that no terminal is attached to. Keep it running in `%UserProfile%\.wslconfig`, then apply it with `wsl --shutdown` when nothing is running in WSL:
+
+   ```ini
+   [general]
+   instanceIdleTimeout=-1
+   ```
+
+4. Add the alias to `hosts.toml` with a state directory on the distribution's own disk, such as `/root/cx/jobs`. Paths under `/mnt` are slow and do not count as a local volume. Then run `cx setup` and `cx doctor` as above.
+
+Both hosts share one computer. `cx hosts` points this out in `NOTES`.
+
 ### Configure an elevated Windows session
 
 Use a separate administrator node state and endpoint for submissions with `--require windows-elevated`. The psmux registry contains the connection key. Keep it, node state, launch scripts, binaries, and configured engine credentials under an administrator-controlled directory. Use an administrator account with trusted engine configuration and PATH entries. Anyone who can submit to this endpoint can run commands as that administrator.

@@ -41,7 +41,7 @@ Review the execution host's `host.json` with `cx host HOST`. Update an individua
 | `elevated_mux_socket` | Dedicated psmux socket for a Windows administrator node. This socket must differ from its ordinary psmux socket. |
 | `elevated_mux_session` | Existing administrator psmux session on the elevated socket. Use a state root beneath an administrator-only installation directory that also contains the node, psmux and its `.elevated-psmux` registry. |
 
-Use `cx hosts [HOST]` or `cx node facts` for host facts. `engines.<name>` reports `path`, `version`, and `login_status` (`logged_in`, `logged_out`, or null). After setup, `cx doctor HOST --json` also reports state and cache checks and profile login probes. Use a smoke turn to verify credentials supplied through `env_file`.
+`cx hosts [HOST]` compares load, free resources, jobs and shells in a table. Use `cx hosts [HOST] --json` or `cx node facts` for all host facts. `engines.<name>` reports `path`, `version`, and `login_status` (`logged_in`, `logged_out`, or null). After setup, `cx doctor HOST --json` also reports state and cache checks and profile login probes. Use a smoke turn to verify credentials supplied through `env_file`.
 
 ## Projects and multi-repository snapshots
 

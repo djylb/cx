@@ -43,6 +43,8 @@ type jobSubmission struct {
 	Context                                         map[string][]byte
 	Preamble, Nudge                                 string
 	Images                                          []attachment
+	Script                                          []byte `json:",omitempty"` // run by Shell in place of Command
+	Shell                                           string `json:",omitempty"`
 }
 
 func defaultSubmitHost() string {
@@ -167,6 +169,22 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	if len(o.own) > 0 && (o.command || o.inplace || o.previous != "" || o.sandbox != "" && o.sandbox != "workspace-write") {
 		return ctlUsage(op, errors.New("--own requires a new snapshot-backed workspace-write agent"))
 	}
+	var script []byte
+	if o.script != "" || o.shell != "" {
+		if o.script == "" || len(o.argv) > 0 || o.batch != "" {
+			return ctlUsage(op, errors.New("use --script FILE [--shell SHELL] or --cmd -- ARGV"))
+		}
+		var err error
+		if script, err = readSharedFile(o.script); err != nil {
+			return err
+		}
+		if o.shell, err = scriptShell(o.shell, script); err != nil {
+			return ctlUsage(op, err)
+		}
+		// The node runs the attached script; this names it in the request.
+		o.command = true
+		o.argv = []string{"script", filepath.Base(o.script)}
+	}
 	if op == "run" && len(o.pos) >= 2 {
 		dir := o.pos[1]
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
@@ -259,7 +277,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 			tag, prompt = batch.id, batch.prompt
 		} else if o.command {
 			if len(o.pos) != 3 || len(o.argv) == 0 {
-				return errors.New("run HOST DIR TAG --cmd -- ARGV")
+				return errors.New("run HOST DIR TAG --cmd -- ARGV, or --script FILE")
 			}
 			tag = o.pos[2]
 		} else {
@@ -321,6 +339,7 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 	}
 	req := jobSubmission{ID: id, Host: host, Role: o.role, Parent: o.parent, Session: session, Command: o.argv, Prompt: prompt}
 	req.RequiredCapability = o.requiredCapability
+	req.Script, req.Shell = script, o.shell
 	if req.Role == "" {
 		req.Role = "worker"
 	}
@@ -433,6 +452,11 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		}
 		h = hs[host]
 	}
+	if o.command && batch == nil {
+		if e = preflightCommand(ctx, h, host, src, o, script, def); e != nil {
+			return e
+		}
+	}
 	if e = attachContext(&req, p, o.interactive, o.context); e != nil {
 		return e
 	}
@@ -501,7 +525,11 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 		req.Options = append(req.Options, "--env", entry)
 	}
 	if o.command {
-		req.ReuseKey = runReuseKey(req.Snapshot, src, req.Command, o.env)
+		command := req.Command
+		if script != nil {
+			command = []string{"script", o.shell, snapSum(script)}
+		}
+		req.ReuseKey = runReuseKey(req.Snapshot, src, command, o.env)
 		if req.hasModuleWork() {
 			metadata, err := json.Marshal(req.moduleWork)
 			if err != nil {

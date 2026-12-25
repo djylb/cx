@@ -344,6 +344,10 @@ func nodeControl(ctx context.Context, a []string) error {
 			_, _, e := selectedProfile(root, a[1], true)
 			return e
 		}
+	case "check-command":
+		if len(a) == 2 {
+			return checkNodeCommand(root, a[1])
+		}
 	case "check-worker-capability":
 		if len(a) == 2 {
 			_, e := elevatedMuxWindow(root, "", commandRequirement(a[1]))
