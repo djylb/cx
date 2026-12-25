@@ -153,18 +153,11 @@ func platformFacts(ctx context.Context, root string) fields {
 	if free, _, err := diskSpace(diskPath(root)); err == nil {
 		f["disk_free_bytes"] = free
 	}
+	if usage, ok := cpuUsage(ctx); ok {
+		f["cpu_usage_percent"] = usage
+	}
 	if runtime.GOOS == "windows" {
-		script := `$ErrorActionPreference='Stop';$c=Get-CimInstance Win32_Processor | Select-Object -First 1;$s=Get-CimInstance Win32_OperatingSystem;@{cpu_model=$c.Name;cpu_usage_percent=$c.LoadPercentage;memory_total_bytes=($s.TotalVisibleMemorySize*1024);memory_available_bytes=($s.FreePhysicalMemory*1024)}|ConvertTo-Json -Compress`
-		sub, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		c := exec.CommandContext(sub, "powershell", psArgs(script)...)
-		c.WaitDelay = 200 * time.Millisecond
-		if b, err := c.Output(); err == nil {
-			var values fields
-			if json.Unmarshal(b, &values) == nil {
-				maps.Copy(f, values)
-			}
-		}
+		maps.Copy(f, windowsFacts())
 		return f
 	}
 	var load string
@@ -194,9 +187,6 @@ func platformFacts(ctx context.Context, root string) fields {
 		if release, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil && strings.Contains(strings.ToLower(string(release)), "microsoft") {
 			f["wsl"] = true // Its load and memory leave out what runs on Windows itself.
 		}
-		if usage, ok := linuxCPUUsage(ctx); ok {
-			f["cpu_usage_percent"] = usage
-		}
 		b, _ = os.ReadFile("/proc/loadavg")
 		load = string(b)
 	case "darwin":
@@ -213,21 +203,13 @@ func platformFacts(ctx context.Context, root string) fields {
 	return f
 }
 
-// linuxCPUUsage samples the busy share of all CPUs.
-func linuxCPUUsage(ctx context.Context) (int, bool) {
-	sample := func() (busy, total uint64, ok bool) {
-		b, err := os.ReadFile("/proc/stat")
-		if err != nil {
-			return 0, 0, false
-		}
-		line, _, _ := strings.Cut(string(b), "\n")
-		return parseCPUTimes(line)
-	}
-	busy, total, ok := sample()
+// cpuUsage samples the busy share of all CPUs.
+func cpuUsage(ctx context.Context) (int, bool) {
+	busy, total, ok := cpuTimes()
 	if !ok || pause(ctx, 500*time.Millisecond) != nil {
 		return 0, false
 	}
-	laterBusy, laterTotal, ok := sample()
+	laterBusy, laterTotal, ok := cpuTimes()
 	if !ok || laterTotal <= total || laterBusy < busy {
 		return 0, false
 	}

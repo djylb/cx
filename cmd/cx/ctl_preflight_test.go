@@ -66,3 +66,21 @@ func TestRunRejectsCommandsThatCannotStart(t *testing.T) {
 	cliOutput(t, 0, nil, f.cx, "run", "local", src, "inside", "--cmd", "--", "sh", "inside.sh")
 	cliOutput(t, 0, nil, f.cx, "wait", "--job", "local:p/inside", "--timeout", "2m")
 }
+
+func TestNamedJobOfAnotherSession(t *testing.T) {
+	f := newControllerFixture(t)
+	cliOutput(t, 0, nil, f.cx, "exec", "local", "--tag", "foreign", "--session", "other", "--wait", "--", "true")
+	for i, mode := range [][]string{{"--job"}, {"--all", "--job"}, {"--any", "--from-start", "--job"}} {
+		args := append(append([]string{"wait"}, mode...), "local:p/foreign", "--cursor", string(rune('a'+i)), "--timeout", "1m")
+		if out := string(cliOutput(t, 0, nil, f.cx, args...)); !strings.Contains(out, "foreign") {
+			t.Fatalf("%v: %s", mode, out)
+		}
+	}
+	if out := string(cliOutput(t, 0, nil, f.cx, "ls", "local:p/foreign", "--brief")); !strings.Contains(out, "foreign") {
+		t.Fatalf("ls hid a named job: %s", out)
+	}
+	if out := string(cliOutput(t, 0, nil, f.cx, "ls", "--brief")); strings.Contains(out, "foreign") {
+		t.Fatalf("ls shows another session: %s", out)
+	}
+	cliOutput(t, 124, nil, f.cx, "wait", "--any", "--from-start", "--session", "mine", "--job", "local:p/foreign", "--timeout", "1s")
+}

@@ -68,7 +68,8 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_setup.go":       {"receive": 1, "fileHash": 1, "installNode": 2, "upload": 1},
 		"ctl_ssh.go":         {"current": 1, "next": 1},
 		"ctl_submit.go":      {"controllerPolicy": 1, "ctlSubmitJob": 1, "submitBatch": 1},
-		"facts.go":           {"osVersion": 1, "platformFacts": 4, "linuxCPUUsage": 1, "fingerprint": 1},
+		"facts.go":           {"osVersion": 1, "platformFacts": 4, "fingerprint": 1},
+		"host_load_unix.go":  {"cpuTimes": 1},
 		"main.go":            {"atomicWriteSync": 2},
 		"snap_freeze.go":     {"snapStage": 1, "snapCapture": 1},
 		"snap_layout.go":     {"snapLayout": 2},
@@ -83,7 +84,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	// explicit stops are OS/transport/cache functions or shared-open itself.
 	boundary := map[string]bool{"openJobFile": true, "planRefresh": true, "installPlans": true, // refresh edits only the private checkout
 		"atomicWrite": true, "atomicWriteHint": true, "writeJSON": true,
-		"platformFacts": true, "linuxCPUUsage": true, "osVersion": true, "fingerprint": true, "fileHash": true,
+		"platformFacts": true, "cpuTimes": true, "osVersion": true, "fingerprint": true, "fileHash": true,
 		"procStat": true, "scanProcesses": true, "signalMember": true,
 		"preinstallDoctor": true, "installNode": true, "receiveTask": true, "cacheNode": true,
 		"submitScript": true, "rememberRoute": true, "loadEndpoints": true,

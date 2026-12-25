@@ -491,7 +491,8 @@ func controller(ctx context.Context, a []string) error {
 			return ctlUsage(op, err)
 		}
 	}
-	if (op == "ls" || op == "overview" || op == "wait" && (o.any || o.waitAll)) && !o.allSessions && !o.all && !o.active && !o.explicitSession {
+	if (op == "ls" || op == "overview" || op == "wait" && (o.any || o.waitAll)) && !o.allSessions && !o.all && !o.active && !o.explicitSession &&
+		(op != "ls" || len(o.pos) == 0 && len(o.jobsByHost) == 0) { // ls shows a job named by its address whichever session it belongs to.
 		o.session = currentSession()
 		if o.session == "" {
 			if op == "wait" {

@@ -136,7 +136,7 @@ func checkSourceScript(src string, argv []string, def projectDefinition) error {
 }
 
 var (
-	absolutePath = regexp.MustCompile("/[^\\s'\"`;|&<>()$*?\\\\]+")
+	absolutePath = regexp.MustCompile("(?:[A-Za-z]:)?/[^\\s'\"`;|&<>()$*?\\\\]+")
 	// Output that reaches the job's log only when the step ends, or never.
 	hiddenOutput = regexp.MustCompile(`\|\s*tail\b|(?:^|[^&\d])&>>?\s*[^\s&]+|\*>\s*\S+|>>?\s*[^\s&|;]+\s+2>&1`)
 )
@@ -169,9 +169,9 @@ func controllerPath(text string) string {
 	if home, err := os.UserHomeDir(); err == nil {
 		roots = append(roots, home)
 	}
-	for _, path := range absolutePath.FindAllString(text, -1) {
+	for _, path := range absolutePath.FindAllString(filepath.ToSlash(text), -1) {
 		if !slices.ContainsFunc(roots, func(root string) bool {
-			return root != "" && strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/")
+			return root != "" && strings.HasPrefix(path, strings.TrimSuffix(filepath.ToSlash(root), "/")+"/")
 		}) {
 			continue
 		}

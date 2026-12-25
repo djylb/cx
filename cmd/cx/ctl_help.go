@@ -215,7 +215,7 @@ func printCtlHelp(w io.Writer, op string) {
 		_, _ = fmt.Fprintln(w, "  The updated session applies to ls, overview, and wait --any after a successful adoption.")
 	}
 	if op == "wait" {
-		_, _ = fmt.Fprintln(w, "\nwait --any and --all observe the current session unless --session or --all-sessions is set.")
+		_, _ = fmt.Fprintln(w, "\nwait --any and --all observe the current session unless --session or --all-sessions is set or --job names the jobs.")
 		_, _ = fmt.Fprintln(w, "  When no session is detected, set CX_SESSION or pass --session or --all-sessions.")
 		_, _ = fmt.Fprintln(w, "  A new cursor starts at each host's current job state. --from-start replays retained job history for a new cursor.")
 		_, _ = fmt.Fprintln(w, "  cx wait --any --cursor X --job HOST:PROJECT/A --job HOST:PROJECT/B")
