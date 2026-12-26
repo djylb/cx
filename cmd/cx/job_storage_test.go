@@ -76,10 +76,10 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"snap_layout.go":     {"snapLayout": 2},
 		"snap_publish.go": {"snapPrerequisites": 2, "snapArchive": 2, "writeSnapshotArchive": 1,
 			"receivePacket": 1, "sendPacket": 1},
-		"statelog_unix.go":     {"openJobFile": 1},
-		"tracking_linux.go":    {"procStat": 1, "scanProcesses": 2, "signalMember": 1},
-		"ctl_transport.go":     {"loadEndpoints": 1},  // The user's hosts.toml.
-		"worker_unit_linux.go": {"hostingService": 1}, // /proc/self/cgroup.
+		"statelog_unix.go":  {"openJobFile": 1},
+		"tracking_linux.go": {"procStat": 1, "scanProcesses": 2, "signalMember": 1},
+		"ctl_transport.go":  {"loadEndpoints": 1},  // The user's hosts.toml.
+		"worker_unit.go":    {"hostingService": 1}, // /proc/self/cgroup.
 	}
 	rawNames := map[string]bool{"Open": true, "OpenFile": true, "ReadFile": true, "Create": true,
 		"CreateTemp": true, "WriteFile": true}

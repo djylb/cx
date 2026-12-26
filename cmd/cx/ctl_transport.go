@@ -79,8 +79,8 @@ func loadEndpoints() (endpoints, error) {
 
 // prepare validates the hosts, applies defaults and connects relays.
 func (hs endpoints) prepare() (endpoints, error) {
-	hs = maps.Clone(hs)
-	for name, h := range hs {
+	hosts := maps.Clone(hs)
+	for name, h := range hosts {
 		if _, err := jobPath("", name); err != nil {
 			return nil, err
 		}
@@ -95,10 +95,10 @@ func (hs endpoints) prepare() (endpoints, error) {
 			h.defaultCX = true
 			h.CX = defaultBinary(h)
 		}
-		hs[name] = h
+		hosts[name] = h
 	}
-	for n, h := range hs {
-		resolved, e := hs.resolve(n, map[string]bool{})
+	for n, h := range hosts {
+		resolved, e := hosts.resolve(n, map[string]bool{})
 		if e != nil {
 			return nil, e
 		}
@@ -107,27 +107,27 @@ func (hs endpoints) prepare() (endpoints, error) {
 			h.SnapshotSources = append(slices.Clone(h.SnapshotSources), h.SnapshotRelay)
 		}
 		if len(h.SnapshotSources) != 0 {
-			sources, err := hs.selectedNames(h.SnapshotSources)
+			sources, err := hosts.selectedNames(h.SnapshotSources)
 			if err != nil {
 				return nil, fmt.Errorf("%s snapshot_sources: %w", n, err)
 			}
 			for _, source := range sources {
-				if h.SSH == "" || source == n || hs[source].SSH == "" {
+				if h.SSH == "" || source == n || hosts[source].SSH == "" {
 					return nil, fmt.Errorf("%s: invalid snapshot source %q", n, source)
 				}
 			}
 			h.SnapshotSources = sources
 		}
 		if h.ObservationVia != "" {
-			relay, e := hs.resolve(h.ObservationVia, map[string]bool{n: true})
+			relay, e := hosts.resolve(h.ObservationVia, map[string]bool{n: true})
 			if e != nil || h.SSH == "" || relay.SSH == "" || h.ObservationVia == h.Via {
 				return nil, fmt.Errorf("%s: invalid observation_via %q", n, h.ObservationVia)
 			}
 			h.observationRelay = &relay
 		}
-		hs[n] = h
+		hosts[n] = h
 	}
-	return hs, nil
+	return hosts, nil
 }
 
 func (h endpoint) withPlatform(plat string) endpoint {

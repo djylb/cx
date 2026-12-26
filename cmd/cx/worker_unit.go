@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,9 @@ func cgroupService(content string) (name string, userManaged bool) {
 }
 
 func hostingService() (name string, userManaged bool) {
+	if runtime.GOOS != "linux" {
+		return "", false
+	}
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
 		return "", false
 	}
