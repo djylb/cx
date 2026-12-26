@@ -295,7 +295,10 @@ func (r *runner) reserve(ctx context.Context, t *queueTicket, controls bool, rep
 				return errQueuedClose
 			}
 		}
-		if clock.Now().Sub(diskChecked) >= time.Second {
+		if now := clock.Now(); now.Sub(diskChecked) >= time.Second {
+			// Date the check before reading: a policy change during the read is then
+			// picked up by the next check instead of counting as already seen.
+			diskChecked = now
 			policy, err := readHostConfig(r.root)
 			if err != nil {
 				return err
@@ -329,7 +332,6 @@ func (r *runner) reserve(ctx context.Context, t *queueTicket, controls bool, rep
 				}(host, maintenanceDone)
 			}
 			diskReason = disk.queueReason()
-			diskChecked = clock.Now()
 		}
 		reason := diskReason
 		if reason == "" && controls && !r.c.AdmitNow {
@@ -374,7 +376,6 @@ func (r *runner) reserve(ctx context.Context, t *queueTicket, controls bool, rep
 			}
 			if slot != nil {
 				diskReason = host.diskStatus(r.root).queueReason()
-				diskChecked = clock.Now()
 				if diskReason == "" {
 					if err = report(""); err == nil {
 						r.slot = slot

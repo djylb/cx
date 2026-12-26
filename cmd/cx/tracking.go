@@ -186,6 +186,21 @@ func (r *runner) reapOwned(owned []process, immediate bool) error {
 	}
 }
 
+type processIdentity struct {
+	pid   int
+	start uint64
+}
+
+// exiting reports whether a process signalled at the given time is still present. The
+// kernel releases a dying process's environment before the process itself, so a missing
+// run marker alone does not prove that the process is gone. A process still present
+// after the grace replaced its environment and is no longer the job's to wait for.
+// Windows keeps the marker readable but also keeps an exited process visible while any
+// handle to it is open, so presence proves nothing there.
+func (p processIdentity) exiting(signalled time.Time, grace time.Duration) bool {
+	return runtime.GOOS != "windows" && time.Since(signalled) <= grace && sameProcess(p.start, processStart(p.pid))
+}
+
 func reapManagedProcesses(run string) error {
 	r := runner{c: config{RunID: run}}
 	return r.reapMarked(true, func(string) error { return nil })
@@ -193,15 +208,11 @@ func reapManagedProcesses(run string) error {
 
 func (r *runner) reapMarked(immediate bool, note func(string) error) error {
 	var logErr error
-	type identity struct {
-		pid   int
-		start uint64
-	}
 	// Escalation is driven by when each signal was sent, never by how often
 	// the loop runs: a slow inventory scan must not skip the forced signal.
 	const termGrace, killGrace = 10 * time.Second, 10 * time.Second
-	sent := map[identity]time.Time{}
-	killed := map[identity]time.Time{}
+	sent := map[processIdentity]time.Time{}
+	killed := map[processIdentity]time.Time{}
 	deadline := time.Now().Add(30 * time.Second)
 	if err := reclaimTrackedJob(r.c.RunID); err != nil {
 		logErr = errors.Join(logErr, err, note(err.Error()))
@@ -212,13 +223,14 @@ func (r *runner) reapMarked(immediate bool, note func(string) error) error {
 			return errors.Join(logErr, view.scanErr, note(view.scanErr.Error()))
 		}
 		active := 0
-
+		listed := map[processIdentity]bool{}
 		for _, p := range view.Processes {
 			if !p.Marked {
 				continue
 			}
 			active++
-			key := identity{p.PID, p.Start}
+			key := processIdentity{p.PID, p.Start}
+			listed[key] = true
 			now := time.Now()
 			if now.After(deadline.Add(killGrace)) {
 				return errors.Join(logErr, fmt.Errorf("pid %d still present during reap; retry", p.PID))
@@ -242,6 +254,14 @@ func (r *runner) reapMarked(immediate bool, note func(string) error) error {
 			}
 			err := signalMember(p, force, r.c.RunID)
 			logErr = errors.Join(logErr, note(fmt.Sprintf("pid=%d force=%t result=%v", p.PID, force, err)))
+		}
+		for key, at := range sent {
+			if killedAt, ok := killed[key]; ok {
+				at = killedAt
+			}
+			if !listed[key] && key.exiting(at, termGrace) {
+				active++
+			}
 		}
 		if active == 0 {
 			return errors.Join(logErr, note(fmt.Sprintf("finished signalled=%d unreadable=%d %s", len(sent), view.Unreadable, view.Warning)))

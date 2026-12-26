@@ -303,7 +303,7 @@ func pendingCloseRows(ctx context.Context, h endpoint, host string, requests map
 			args = append(args, p.Job)
 		}
 	}
-	rows := []fields{}
+	var rows []fields
 	r, err := h.call(ctx, 15*time.Second, args...)
 	if err == nil && r.code != 0 {
 		err = ctlExit(r.code)
