@@ -72,6 +72,8 @@ OpenSSH normally gives each login its own session, which outlives the server pro
 
 `cx doctor TARGET --json` reports `hosting_service` for such a connection. If it also reports `hosting_service_error`, jobs still run but end with the service. An account other than root needs a lingering user manager when a system service hosts the connection. With the user's approval, run `loginctl enable-linger ACCOUNT` as an administrator.
 
+On Windows, such a server may end every process of a connection when it drops. A job being submitted at that moment is then lost and shows as `orphaned`. Set `mux_session` to a psmux session started from the signed-in desktop, as described for Windows hosts above, so jobs start outside the connection.
+
 In a container without systemd, run an init as process 1 (for example `docker run --init`) and keep the state root on a volume. Jobs end when the container stops.
 
 ### Register WSL as a host

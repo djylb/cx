@@ -263,6 +263,11 @@ func (s *waitSource) watch(ctx context.Context, warn func(string, ...any)) (wait
 	for ctx.Err() == nil {
 		started := clock.Now()
 		event, err := s.poll(ctx)
+		if deadline, ok := ctx.Deadline(); ok && err != nil && !clock.Now().Before(deadline) && time.Until(deadline) <= 0 {
+			// The wait's own time ran out before its timer fired; the host did not
+			// fail. A deadline may come from either clock, so both must have passed it.
+			<-ctx.Done()
+		}
 		if ctx.Err() != nil {
 			break
 		}
