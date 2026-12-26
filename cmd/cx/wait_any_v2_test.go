@@ -171,7 +171,7 @@ func TestWaitAnyNamedCursorHistoryAndDuplicate(t *testing.T) {
 			t.Fatal(registerErr)
 		}
 		defer release()
-		out, diag := cliStreams(t, 2, nil, f.cx, "wait", "--any", "--cursor", "history", "--timeout", "20s", "--from-start")
+		out, diag := cliStreams(t, exitCursorBusy, nil, f.cx, "wait", "--any", "--cursor", "history", "--timeout", "20s", "--from-start")
 		if len(out) != 0 || !strings.Contains(diag, "another process is waiting") ||
 			!strings.Contains(diag, fmt.Sprintf("PID %d, started %s", os.Getpid(), started.Format(time.RFC3339))) ||
 			!strings.Contains(diag, "another agent in this session; use --cursor NAME") {
@@ -187,7 +187,7 @@ func TestWaitAnyNamedCursorHistoryAndDuplicate(t *testing.T) {
 		if writeErr := atomicWrite(record, fmt.Appendf(nil, "PID %d, started stale", pid)); writeErr != nil {
 			t.Fatal(writeErr)
 		}
-		out, diag = cliStreams(t, 2, nil, f.cx, "wait", "--any", "--cursor", "history", "--timeout", "20s", "--from-start")
+		out, diag = cliStreams(t, exitCursorBusy, nil, f.cx, "wait", "--any", "--cursor", "history", "--timeout", "20s", "--from-start")
 		if len(out) != 0 || !strings.Contains(diag, fmt.Sprintf("The recorded PID %d has exited, but another process still holds the lock", pid)) ||
 			!strings.Contains(diag, "lsof -- "+shellQuote(observerPath)) || strings.Contains(diag, "Stop it") {
 			t.Fatalf("cursor conflict with stale PID: stdout %s, stderr %s", out, diag)
@@ -334,7 +334,11 @@ func TestWaitAnyHostRetryAndDeadline(t *testing.T) {
 						t.Fatalf("recovered cursor: %s (%v), saved %s (%v)", &out, err, saved, readErr)
 					}
 				case "all-unreachable", "peer-pending":
-					if !errors.Is(err, ctlExit(124)) || out.Len() != 0 {
+					want := ctlExit(124)
+					if mode == "all-unreachable" {
+						want = 9
+					}
+					if !errors.Is(err, want) || out.Len() != 0 {
 						t.Fatalf("offline deadline: %s (%v)", &out, err)
 					}
 				}
@@ -1137,7 +1141,7 @@ exec /bin/sh -c "$*"
 	add(remote, "remote-old")
 	expectEvent(run(0, "history", "--host", "local", "--from-start"), "local", "local-old")
 	run(124, "history", "--host", "local")
-	run(124, "now", "--job", "local:p/local-old")
+	expectEvent(run(0, "now", "--job", "local:p/local-old"), "local", "local-old") // A named job is reported even if it ended earlier.
 	if b, err := os.ReadFile(calls); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected SSH calls: %q (%v)", b, err)
 	}

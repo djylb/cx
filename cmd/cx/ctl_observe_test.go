@@ -436,7 +436,7 @@ exec /bin/sh -c "$1"
 		t.Fatalf("terminal event was replayed: %s", duplicate)
 	}
 	t.Setenv("CX_FIXTURE_STANDBY_OFFLINE", "1")
-	out, diag = runWait(124, "2s")
+	out, diag = runWait(9, "2s")
 	if len(out) != 0 || !strings.Contains(diag, "standby relay disconnected") ||
 		!strings.Contains(diag, "observation failed, retrying (attempt ") || !strings.Contains(diag, "connecting to node") ||
 		!strings.Contains(diag, "observation failures on all selected hosts (worker last response ") ||
@@ -860,7 +860,7 @@ func TestListPreviewAndStructuredOutput(t *testing.T) {
 			t.Fatal("preview differs from the corresponding complete lines")
 		}
 		omitted := bytes.Count(full[len(preview):], []byte("\n"))
-		path, found := strings.CutPrefix(strings.TrimSuffix(diag, "\n"), fmt.Sprintf("cx: %d lines omitted; full output: ", omitted))
+		path, found := strings.CutPrefix(strings.TrimSuffix(diag, "\n"), fmt.Sprintf("cx: %d lines omitted (--json is never shortened, --max-bytes N raises the limit); full output: ", omitted))
 		if !found {
 			t.Fatalf("missing continuation: %q", diag)
 		}

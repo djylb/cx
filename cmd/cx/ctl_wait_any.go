@@ -372,7 +372,7 @@ func waitForEvents(ctx context.Context, sources []*waitSource, out io.Writer, wa
 		if s.jobHost {
 			if s.outage.IsZero() {
 				// Exit codes are easy to lose in pipes; say why wait returned without an event.
-				warn("cx wait: timed out with no new event; the jobs may still be running. Run cx wait again to continue.\n")
+				warn("cx wait: timed out with no new event. The jobs may still be running, or be idle with results this cursor already reported; cx ls --active --brief shows which. Run cx wait again to continue.\n")
 				return ctlExit(124)
 			}
 			label := s.label
@@ -384,6 +384,7 @@ func waitForEvents(ctx context.Context, sources []*waitSource, out io.Writer, wa
 	}
 	if len(failed) > 0 {
 		warn("cx wait: timed out after observation failures on all selected hosts (%s)\n", strings.Join(failed, ", "))
+		return ctlExit(9)
 	}
 	return ctlExit(124)
 }

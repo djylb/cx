@@ -31,7 +31,7 @@ func nodeWaitPoll(ctx context.Context, root string, req waitPollRequest, out io.
 				var batch []*waitReport
 				batch, err = pollWaitAll(ctx, root, req, cursor)
 				rows = &batch
-			} else {
+			} else if err = reofferSettledJobs(ctx, root, req.Jobs, cursor); err == nil {
 				row, err = pollWaitAny(ctx, root, req, cursor)
 			}
 		}

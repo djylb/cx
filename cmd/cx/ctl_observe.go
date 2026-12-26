@@ -835,7 +835,7 @@ func previewListing(b []byte, o ctlOptions) error {
 		end = bytes.LastIndexByte(b[:end-1], '\n') + 1
 		omitted++
 	}
-	diagnosticf("cx: %d lines omitted; full output: %s\n", omitted, path)
+	diagnosticf("cx: %d lines omitted (--json is never shortened, --max-bytes N raises the limit); full output: %s\n", omitted, path)
 	if _, err = os.Stdout.Write(b[:end]); err != nil {
 		return err
 	}

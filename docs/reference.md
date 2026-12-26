@@ -340,7 +340,7 @@ Job events include these fields.
 
 For a terminal event, `next` selects `recoverable_turn` first and offers an attempt to collect `report_turn` when only the report is available. The command uses `--refresh` to resolve the job address on the host when it runs, so a replacement under the same name can change which job is selected.
 
-When a poll fails, cx reports the host, elapsed attempt time, and available transport diagnostics on stderr. It retries independently while watching the other hosts and prints one recovery line with the elapsed outage time when polling succeeds. A previously initialized host resumes from its saved position when it reconnects. The command exits 124 when its deadline expires without an event, with a stderr message if every selected host is unavailable. `--chat CHANNEL` includes channel messages for the selected projects (or the current project when no project is specified).
+When a poll fails, cx reports the host, elapsed attempt time, and available transport diagnostics on stderr. It retries independently while watching the other hosts and prints one recovery line with the elapsed outage time when polling succeeds. A previously initialized host resumes from its saved position when it reconnects. The command exits 124 when its deadline expires without an event, or 9 if every selected host was unavailable at that point. `--chat CHANNEL` includes channel messages for the selected projects (or the current project when no project is specified).
 
 ### Track a follow-up message
 
@@ -394,6 +394,7 @@ Read `cx COMMAND --help` for the codes relevant to an operation. `cx node states
 | 11 | Node observation did not find a registered job. |
 | 12 | Result download in progress. Retry or use `result --wait`. |
 | 13 | Admission notice when stdout is JSON with `status: "queued"`. The job remains queued. |
+| 14 | Another `wait --any` holds the cursor, so nothing was observed. Use another `--cursor`. |
 | 15 | An active job holds an overlapping module claim. |
 | 44 | Result or required sealed turn unavailable. The reason is printed to stderr. |
 | 124 / 130 | Observation timed out or was canceled. |

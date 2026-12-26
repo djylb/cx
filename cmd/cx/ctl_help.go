@@ -217,7 +217,7 @@ func printCtlHelp(w io.Writer, op string) {
 	if op == "wait" {
 		_, _ = fmt.Fprintln(w, "\nwait --any and --all observe the current session unless --session or --all-sessions is set or --job names the jobs.")
 		_, _ = fmt.Fprintln(w, "  When no session is detected, set CX_SESSION or pass --session or --all-sessions.")
-		_, _ = fmt.Fprintln(w, "  A new cursor starts at each host's current job state. --from-start replays retained job history for a new cursor.")
+		_, _ = fmt.Fprintln(w, "  A new cursor starts at each host's current job state, but a job named with --job is reported once if it is already idle or ended. --from-start replays retained job history for a new cursor.")
 		_, _ = fmt.Fprintln(w, "  cx wait --any --cursor X --job HOST:PROJECT/A --job HOST:PROJECT/B")
 		_, _ = fmt.Fprintln(w, "  cx wait --all --job HOST:PROJECT/A --job HOST:PROJECT/B")
 		_, _ = fmt.Fprintln(w, "  --all returns a JSON array of terminal summaries, including jobs already finished.")
@@ -247,6 +247,8 @@ func printCtlHelp(w io.Writer, op string) {
 		if op == "wait" {
 			_, _ = fmt.Fprintf(w, "  %d admission blocked (JSON with status=queued and queue_reason)\n", exitQueued)
 			_, _ = fmt.Fprintln(w, "  Check stdout JSON status=queued to identify an admission block. A command can also exit 13.")
+			_, _ = fmt.Fprintf(w, "  %d another --any wait holds the cursor; nothing was observed\n", exitCursorBusy)
+			_, _ = fmt.Fprintln(w, "  --any and --all exit 9 when no selected host could be observed before the deadline.")
 			_, _ = fmt.Fprintln(w, "  wait --any delivers at least once. Reuse a cursor and deduplicate retries by event_id.")
 			_, _ = fmt.Fprintln(w, "  Concurrent waits on the same session cursor share delivery progress.")
 		}

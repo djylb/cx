@@ -91,7 +91,11 @@ type waitPollResponse struct {
 	Cursor      json.RawMessage
 }
 
-const exitQueued = 13
+const (
+	exitQueued = 13
+	// Another wait holds the cursor, so this one observed nothing.
+	exitCursorBusy = 14
+)
 
 // queueBlocked reports a queued job whose reason waits should report.
 func queueBlocked(s status) bool {
@@ -220,7 +224,7 @@ func registerWaitObserver(ctx context.Context, path, label, alternative string) 
 		} else {
 			diagnosticf("cx wait: another process is waiting on %s (%s). It may belong to another agent in this session; %s. Stop it only if you started it.\n", label, owner, alternative)
 		}
-		return nil, ctlExit(2)
+		return nil, ctlExit(exitCursorBusy)
 	}
 
 	started := timeshim.Or(contextClock(ctx)).Now().UTC()
@@ -404,6 +408,54 @@ func seedWaitBaseline(ctx context.Context, root, session string, fromStart bool)
 		return true, false, nil
 	})
 	return baseline, err
+}
+
+// reofferSettledJobs makes named jobs eligible again when the baseline skipped
+// their latest result without ever delivering an event for them. Such a job
+// makes no progress on its own, so waiting for a newer event would never end.
+func reofferSettledJobs(ctx context.Context, root string, jobs []string, baseline map[string]waitCursor) error {
+	for _, id := range jobs {
+		before, ok := baseline[id]
+		if !ok || before.EventID != "" {
+			continue
+		}
+		dir, err := jobDir(root, id)
+		if err != nil {
+			return err
+		}
+		identity, s, _, err := captureJobIdentity(dir)
+		if err == nil {
+			_, err = projectJobStatus(ctx, dir, &s, identity)
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errJobReplaced) {
+			continue // The regular observation follows the replacement.
+		}
+		if err != nil {
+			return err
+		}
+		if !s.final {
+			// A message accepted by say but not yet claimed starts the next turn.
+			pending, pendingErr := pendingInboxMessages(dir)
+			if pendingErr != nil {
+				return pendingErr
+			}
+			if len(pending) > 0 || s.State != "waiting_input" && idleAgentWaitReport(s) == nil {
+				continue
+			}
+		}
+		if s.final && before.Terminal == waitTerminalKey(s) {
+			before.Terminal = ""
+		}
+		if s.State == "waiting_input" && before.Question == questionKey(s) {
+			before.Question = ""
+		}
+		betweenTurns := s.final || s.State != "waiting_input" || s.InputKind == "next_turn"
+		if finished := completedResultCount(s); s.Engine != "cmd" && betweenTurns && finished > 0 && before.Finished >= finished {
+			before.Finished = finished - 1
+		}
+		baseline[id] = before
+	}
+	return nil
 }
 
 func waitAny(ctx context.Context, root string, projects []string, session, sinceFile string, fromStart bool, out io.Writer) (err error) {
