@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cx</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f7f8, #14171a); --panel: light-dark(#fff, #1c2024); --line: light-dark(#dfe3e6, #30363b);
+  --text: light-dark(#1b2126, #e4e8eb); --dim: light-dark(#5a656e, #98a3ab);
+  --run: light-dark(#0b7a4b, #4cc38a); --wait: light-dark(#9a5b00, #f0b04a); --bad: light-dark(#b3261e, #ff8a80); --bar: light-dark(#4a6f8f, #7fa8c9);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; margin-bottom: 12px; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 16px; margin: 0; }
+.dim { color: var(--dim); }
+.num { font-variant-numeric: tabular-nums; }
+#age { margin-left: auto; }
+label { display: inline-flex; gap: 6px; align-items: center; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
+.host { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; padding: 10px 14px; }
+.meter { display: grid; gap: 3px; min-width: 130px; font-size: 13px; }
+.track { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.fill { height: 100%; background: var(--bar); }
+.fill.high { background: var(--bad); }
+.counts { margin-left: auto; }
+.scroll { overflow-x: auto; }
+table { width: 100%; min-width: 900px; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+th, td { overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 6px 14px; border-top: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--dim); font-weight: 500; }
+th:nth-child(1) { width: 24%; } th:nth-child(2) { width: 17%; } th:nth-child(4) { width: 13%; } th:nth-child(5) { width: 7%; } th:nth-child(8) { width: 11%; }
+td.r, th.r { text-align: right; }
+.job { font-weight: 550; }
+.run { color: var(--run); } .wait { color: var(--wait); } .bad { color: var(--bad); }
+.note { padding: 8px 14px; border-top: 1px solid var(--line); }
+details { margin-top: 4px; } details p { margin: 4px 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1 id="title"></h1>
+  <span id="total" class="num"></span>
+  <label><input type="checkbox" id="only"><span id="onlytext"></span></label>
+  <span id="age" class="dim num" role="status"></span>
+</header>
+<div id="hosts"></div>
+<details id="warnings" hidden><summary class="dim"></summary><div></div></details>
+</main>
+<script>
+"use strict";
+const zh = navigator.language.toLowerCase().startsWith("zh");
+const T = zh ? {
+  title: "cx 各主机任务", loading: "正在查询各主机…", only: "只看运行中", none: "没有未结束的任务", noneRun: "没有运行中的任务",
+  job: "任务", model: "模型", effort: "思考深度", status: "状态", turns: "轮次", context: "上下文", last: "最近活动", session: "会话",
+  cpu: "CPU", mem: "内存", disk: "磁盘可用", cores: "核", command: "命令（不用模型）", unavailable: "连不上", limited: "已限流",
+  totals: (r, q, i) => `运行 ${r} · 排队 ${q} · 等待 ${i}`, updated: s => `${s}更新`, stale: "刷新失败，显示的是旧数据", warnings: n => `${n} 条提示`,
+  states: { running: "运行中", queued: "排队", waiting: "等待下一步", waiting_input: "等待回答", submitting: "提交中" },
+} : {
+  title: "cx jobs by host", loading: "Querying hosts…", only: "Running only", none: "No unfinished jobs", noneRun: "No running jobs",
+  job: "Job", model: "Model", effort: "Effort", status: "Status", turns: "Turns", context: "Context", last: "Last activity", session: "Session",
+  cpu: "CPU", mem: "Memory", disk: "Disk free", cores: "cores", command: "command (no model)", unavailable: "Unavailable", limited: "rate limited",
+  totals: (r, q, i) => `${r} running · ${q} queued · ${i} waiting`, updated: s => `Updated ${s}`, stale: "Refresh failed, showing old data", warnings: n => `${n} notices`,
+  states: { running: "running", queued: "queued", waiting: "waiting for input", waiting_input: "question", submitting: "submitting" },
+};
+const $ = id => document.getElementById(id);
+const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; };
+const relative = new Intl.RelativeTimeFormat(zh ? "zh" : "en", { numeric: "auto" });
+const ago = t => {
+  const s = Math.max(0, (Date.now() - new Date(t)) / 1000);
+  if (s < 60) return relative.format(-Math.round(s), "second");
+  if (s < 3600) return relative.format(-Math.round(s / 60), "minute");
+  if (s < 86400) return relative.format(-Math.round(s / 3600), "hour");
+  return relative.format(-Math.round(s / 86400), "day");
+};
+const gb = n => (n / 2 ** 30).toFixed(0) + " GB";
+const kind = job => job.status === "running" ? "run" : job.status === "queued" || job.status === "submitting" ? "queue" : "wait";
+const rank = { run: 0, queue: 1, wait: 2 };
+const count = jobs => ["run", "queue", "wait"].map(k => jobs.filter(j => kind(j) === k).length);
+let state = null, failed = false;
+
+function meter(name, text, share, high) {
+  const box = el("div", "meter num", el("div", "", el("span", "dim", name + " "), text));
+  if (share !== null) {
+    const fill = el("div", "fill" + (high ? " high" : ""));
+    fill.style.width = Math.min(100, Math.max(0, share)) + "%";
+    box.append(el("div", "track", fill));
+  }
+  return box;
+}
+
+function hostSection(host, jobs) {
+  const head = el("div", "host", el("div", "", el("h2", "", host.host),
+    el("div", "dim", host.error ? "" : [(host.os_version || host.os || "").replace(/^Microsoft (Windows) \[Version ([^\]]+)\]$/, "$1 $2").replace(/^(?=[\d.]+$)/, host.os === "darwin" ? "macOS " : ""), host.cpu_cores && `${host.cpu_cores} ${T.cores}`].filter(Boolean).join(" · "))));
+  if (host.error) head.append(el("span", "bad", T.unavailable));
+  else {
+    const cpu = host.cpu_usage_percent ?? (host.load1 != null && host.cpu_cores ? host.load1 / host.cpu_cores * 100 : null);
+    if (cpu !== null) head.append(meter(T.cpu, Math.round(cpu) + "%", cpu, cpu > 90));
+    if (host.memory_total_bytes && host.memory_available_bytes != null) {
+      const used = (host.memory_total_bytes - host.memory_available_bytes) / host.memory_total_bytes * 100;
+      head.append(meter(T.mem, `${gb(host.memory_total_bytes - host.memory_available_bytes)} / ${gb(host.memory_total_bytes)}`, used, used > 90));
+    }
+    if (host.disk_free_bytes != null) {
+      const text = meter(T.disk, gb(host.disk_free_bytes), null);
+      if (host.disk_warning) text.classList.add("bad");
+      head.append(text);
+    }
+  }
+  head.append(el("span", "counts num", T.totals(...count(jobs))));
+  const box = el("section", "", head);
+  if (host.error) box.append(el("div", "note bad", host.error));
+  const shown = jobs.filter(j => !$("only").checked || kind(j) === "run")
+    .sort((a, b) => rank[kind(a)] - rank[kind(b)] || `${a.project}/${a.job}`.localeCompare(`${b.project}/${b.job}`));
+  if (!shown.length) {
+    if (!host.error) box.append(el("div", "note dim", jobs.length ? T.noneRun : T.none));
+    return box;
+  }
+  const columns = [["job"], ["model"], ["effort"], ["status"], ["turns", "r"], ["context", "r"], ["last"], ["session"]];
+  const body = el("tbody");
+  for (const j of shown) {
+    const status = el("td", kind(j) === "run" ? "run" : "wait", T.states[j.status] || j.status);
+    if (j.queue_reason) status.title = j.queue_reason;
+    if (j.rate_limit?.rate_limited) status.append(" ", el("span", "bad", T.limited));
+    const session = el("td", "dim", (j.session || "").replace(/^local_/, "").slice(0, 8));
+    session.title = j.session || "";
+    const last = j.last_event_time && !j.last_event_time.startsWith("0001") ? ago(j.last_event_time) : "";
+    const job = el("td", "", el("span", "dim", j.project + "/"), el("span", "job", j.job));
+    job.title = [`${j.host}:${j.project}/${j.job}`, j.plan_step].filter(Boolean).join("\n");
+    body.append(el("tr", "", job, el("td", j.model ? "" : "dim", j.model || (j.engine && j.engine !== "cmd" ? j.engine : T.command)),
+      el("td", "", j.effort || ""), status, el("td", "r num", String(j.completed_turns ?? "")),
+      el("td", "r num", j.context_percent != null ? Math.round(j.context_percent) + "%" : ""), el("td", "num", last), session));
+  }
+  const row = el("tr", "", ...columns.map(([name, cls]) => { const th = el("th", cls, T[name]); th.scope = "col"; return th; }));
+  box.append(el("div", "scroll", el("table", "", el("thead", "", row), body)));
+  return box;
+}
+
+function render() {
+  $("age").textContent = failed ? T.stale : state ? T.updated(ago(state.at)) : T.loading;
+  $("age").className = failed ? "bad" : "dim num";
+  if (!state) return;
+  const known = new Map(state.hosts.map(h => [h.host, h]));
+  for (const j of state.jobs) if (!known.has(j.host)) known.set(j.host, { host: j.host });
+  const rows = [...known.values()].map(h => [h, state.jobs.filter(j => j.host === h.host)])
+    .sort((a, b) => !a[1].length - !b[1].length || a[0].host.localeCompare(b[0].host));
+  $("total").textContent = T.totals(...count(state.jobs));
+  $("hosts").replaceChildren(...rows.map(([h, jobs]) => hostSection(h, jobs)));
+  const notes = state.warnings || [];
+  $("warnings").hidden = !notes.length;
+  $("warnings").firstElementChild.textContent = T.warnings(notes.length);
+  $("warnings").lastElementChild.replaceChildren(...notes.map(n => el("p", "dim", n)));
+}
+
+let busy = false, asked = 0;
+async function refresh() {
+  if (busy || document.hidden) return;
+  busy = true; asked = Date.now();
+  try {
+    const r = await fetch("state");
+    if (!r.ok) throw new Error(r.status);
+    state = await r.json(); failed = false;
+  } catch { failed = true; }
+  busy = false;
+  render();
+}
+document.documentElement.lang = zh ? "zh-CN" : "en";
+document.title = $("title").textContent = T.title;
+$("onlytext").textContent = T.only;
+$("only").addEventListener("change", render);
+document.addEventListener("visibilitychange", () => { if (Date.now() - asked > 30000) refresh(); });
+setInterval(() => { if (Date.now() - asked > 30000) refresh(); else if (!busy) $("age").textContent = failed ? T.stale : T.updated(ago(state.at)); }, 5000);
+render();
+refresh();
+</script>
+</body>
+</html>

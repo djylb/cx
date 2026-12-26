@@ -39,7 +39,7 @@ type ctlOptions struct {
 	historySince, historyDepth                                                                string
 	quiet, timeout, idle, turnLimit, approval, stall, queue                                   string
 	turn, sinceTurn, cursor, since, kind, mention, repo, script, shell, context, to           string
-	waitMessage                                                                               string
+	waitMessage, port                                                                         string
 	hosts, projects, channels, sets, argv, pos, images, own                                   []string
 	interval                                                                                  time.Duration
 	max                                                                                       int
@@ -87,8 +87,8 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 		"session": &o.session, "tag": &o.tag, "cwd": &o.cwd,
 		"job": &o.child, "through": &o.through,
 		"timeout": &o.timeout, "quiet-timeout": &o.quiet, "turn": &o.turn,
-		"message": &o.waitMessage,
-		"cursor":  &o.cursor, "since": &o.since, "since-turn": &o.sinceTurn, "context": &o.context, "to": &o.to,
+		"message": &o.waitMessage, "port": &o.port,
+		"cursor": &o.cursor, "since": &o.since, "since-turn": &o.sinceTurn, "context": &o.context, "to": &o.to,
 	}
 	const defaultPreviewBytes = 8192
 	o.max = defaultPreviewBytes
@@ -500,6 +500,9 @@ func controller(ctx context.Context, a []string) error {
 			}
 			diagnosticf("cx %s: current session unknown, showing jobs from all sessions\n", op)
 		}
+	}
+	if op == "web" {
+		return ctlWeb(ctx, o)
 	}
 	hs, e := loadEndpoints()
 	if e != nil {

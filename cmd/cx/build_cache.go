@@ -1599,6 +1599,34 @@ func trimCacheTrees(ctx context.Context, root string, limit uint64, probe func()
 			disk = probe()
 		}
 	}
+	// An open job keeps its whole partition, but not the entries every build left behind.
+	for i := range candidates {
+		if total <= limit && !disk.belowMinimum() {
+			break
+		}
+		row := &candidates[i]
+		pinned := slices.IndexFunc(measurement.PinnedEntries, func(entry pinnedCacheEntry) bool { return entry.Path == row.path })
+		if pinned < 0 || row.path != legacyGoBuild && !strings.HasPrefix(row.path, goBuildPartitions+"/") {
+			continue
+		}
+		var trimmed uint64
+		trimmed, err = trimGoBuildEntries(ctx, cache, row.path, time.Now().Add(-goBuildEntryAge), mount, mountID)
+		// A build can add entries after the measurement, so the sizes only approximate each other.
+		trimmed = min(trimmed, row.unsharedBytes, objects.ProtectedBytes)
+		total -= trimmed
+		row.bytes -= trimmed
+		row.unsharedBytes -= trimmed
+		measurement.PinnedEntries[pinned].Bytes -= trimmed
+		objects.ProtectedBytes -= trimmed
+		objects.ReclaimableBytes += trimmed
+		objects.ReclaimedBytes += trimmed
+		if err != nil {
+			return disk, err
+		}
+		if disk.belowMinimum() {
+			disk = probe()
+		}
+	}
 	if total > limit || disk.belowMinimum() {
 		if rotateErr := rotateGoBuildCache(ctx, root, candidates, limit, disk.belowMinimum()); rotateErr != nil {
 			return disk, rotateErr
@@ -1739,6 +1767,46 @@ func removeDetachedCaches(ctx context.Context, cache *os.Root, mount uint64, mou
 		}
 	}
 	return nil
+}
+
+// goBuildEntryAge is how long an unused entry stays in a build cache that is over
+// budget while jobs still use it. Go refreshes an entry's modification time on use,
+// at most once an hour, and treats a missing entry as work to redo. The age must
+// exceed the longest build, which can read an entry it looked up at its start.
+const goBuildEntryAge = 6 * time.Hour
+
+// trimGoBuildEntries deletes entries of a live Go build cache that were last used
+// before cutoff, the way go itself trims its cache, and returns the bytes deleted.
+func trimGoBuildEntries(ctx context.Context, cache *os.Root, path string, cutoff time.Time, mount uint64, mountID func(*os.File) (uint64, error)) (uint64, error) {
+	var trimmed uint64
+	for i := range 256 {
+		if err := ctx.Err(); err != nil {
+			return trimmed, err
+		}
+		shard := path + "/" + fmt.Sprintf("%02x", i)
+		if id, err := rootedMount(cache, filepath.FromSlash(shard), mountID); err != nil || id != mount {
+			continue // Not a directory of this cache, or not created yet.
+		}
+		entries, err := fs.ReadDir(cache.FS(), shard)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.Type().IsRegular() || !strings.HasSuffix(name, "-a") && !strings.HasSuffix(name, "-d") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || !info.ModTime().Before(cutoff) {
+				continue
+			}
+			// Windows keeps a file that a build has open. The next scan tries again.
+			if cache.Remove(filepath.FromSlash(shard+"/"+name)) == nil {
+				trimmed += uint64(info.Size())
+			}
+		}
+	}
+	return trimmed, nil
 }
 
 func rotateGoBuildCache(ctx context.Context, root string, candidates []cacheCandidate, limit uint64, diskPressure bool) error {

@@ -1261,6 +1261,59 @@ func TestGoBuildPartitionRotationKeepsLiveCache(t *testing.T) {
 	}
 }
 
+func TestLiveGoBuildCacheDropsStaleEntries(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	r := &runner{ctx: ctx, root: root, s: status{Project: "p", Job: "live", PID: os.Getpid(), RunnerStart: processStart(os.Getpid())},
+		c: config{Dir: t.TempDir(), RunID: "live", Env: map[string]string{cargoTargetEnv: t.TempDir()}}}
+	if err := r.prepareCaches(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.releaseCaches)
+	partition := filepath.Join(root, "cache", goBuildPartitions, r.c.cacheUse.goBuild.Partition)
+	now := time.Now()
+	add := func(name string, age time.Duration) string {
+		t.Helper()
+		path := filepath.Join(partition, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, 16), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	stale := []string{add("00/old-a", 2*goBuildEntryAge), add("ff/old-d", 2*goBuildEntryAge)}
+	kept := []string{add("00/new-d", time.Hour), add("trim.txt", 2*goBuildEntryAge), add("00/other", 2*goBuildEntryAge)}
+	probe := func() diskStatus { return diskStatus{free: 100, minimum: 10} }
+	scan := func(limit uint64) *cacheObjectMeasurement {
+		t.Helper()
+		disk, err := trimCaches(ctx, root, limit, probe)
+		if err != nil || disk.cacheMeasurement == nil {
+			t.Fatalf("cache scan = %+v (%v)", disk, err)
+		}
+		return disk.cacheMeasurement.Objects
+	}
+	if m := scan(1000); m.UniqueBytes != 80 || m.ReclaimedBytes != 0 {
+		t.Fatalf("a cache within budget was trimmed: %+v", m)
+	}
+	if m := scan(60); m.UniqueBytes != 80 || m.ReclaimedBytes != 32 || m.ProtectedBytes != 48 {
+		t.Fatalf("trimmed live cache: %+v", m)
+	}
+	for _, path := range stale {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("stale entry %s remains: %v", path, err)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestIdleResumableJobReleasesCachePin(t *testing.T) {
 	root := t.TempDir()
 	for _, tc := range []struct {

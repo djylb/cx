@@ -87,6 +87,7 @@ var ctlCommands = map[string]ctlCommand{
 	"usage":        {"JOB", "Read the engine account's usage.", ""},
 	"version":      {"", "Print the cx version.", ""},
 	"wait":         {"JOB [--timeout DURATION] [--message ID]\n  cx wait (--any | --all) [options]", "Wait for a job event or every selected job to finish.", "any all timeout host project job session all-sessions cursor from-start skip-notices chat message"},
+	"web":          {"[--port N]", "Serve a read-only page with the load and jobs of every host to this computer.", "port"},
 }
 
 func cliFlags(name string) *flag.FlagSet {
@@ -331,6 +332,7 @@ var ctlFlagDescriptions = map[string]string{
 	"image": "attach image `FILE` (repeatable; png, jpeg, gif or webp)", "inplace": "run in the original directory on local",
 	"input-json": "use structured input from `JSON|@FILE`", "interactive": "recognize input questions",
 	"interval": "seconds between watch polls (defaults to 1)",
+	"port":     "listen on 127.0.0.1 port `N` (defaults to " + webDefaultPort + ", 0 picks a free one)",
 	"json":     "emit JSON", "mention": "wait for a mention of `NAME`",
 	"job":   "required child job tag `CHILD`",
 	"model": "agent `MODEL` (engine default)", "network": "enable sandbox network access (enabled by default with workspace-write)",
