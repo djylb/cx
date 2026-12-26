@@ -307,7 +307,11 @@ func nodeControl(ctx context.Context, a []string) error {
 		}
 	case "install":
 		if len(a) == 4 {
-			return installNode(ctx, root, a[1], a[2], a[3])
+			if err := installNode(ctx, root, a[1], a[2], a[3]); err != nil {
+				return err
+			}
+			removeStagedNodes(a[1])
+			return nil
 		}
 	case "host-config":
 		return hostSettings(ctx, root, a[1:], false)

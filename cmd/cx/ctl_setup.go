@@ -70,6 +70,31 @@ func fileHash(path string) (string, error) {
 	_, e = io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil)), e
 }
+
+// Node binaries are staged in the login directory under their digest, so an
+// interrupted transfer can resume.
+const (
+	uploadStagePrefix = ".cx-upload-"
+	deltaStagePrefix  = ".cx-delta-"
+	stagedNodeAge     = 24 * time.Hour
+)
+
+// removeStagedNodes deletes the installed staging file and any that no recent
+// transfer has touched. Other paths given to install belong to the caller.
+func removeStagedNodes(installed string) {
+	dir, name := filepath.Split(installed)
+	for _, prefix := range []string{uploadStagePrefix, deltaStagePrefix} {
+		paths, _ := filepath.Glob(filepath.Join(dir, prefix+"*"))
+		for _, path := range paths {
+			info, err := os.Lstat(path)
+			own := strings.TrimSuffix(filepath.Base(path), ".lock") == name
+			if err == nil && info.Mode().IsRegular() && (own || time.Since(info.ModTime()) > stagedNodeAge) {
+				removeBestEffort(path)
+			}
+		}
+	}
+}
+
 func installNode(ctx context.Context, root, src, dst, digest string) error {
 	if dst == "cx" {
 		home, e := os.UserHomeDir()
@@ -242,7 +267,7 @@ func setupArtifact(ctx context.Context, h endpoint, source string) error {
 		h.CX = "./" + name
 		r, e = h.call(ctx, 30*time.Second, "install", name, target, digest)
 	} else {
-		stage := ".cx-upload-" + digest
+		stage := uploadStagePrefix + digest
 		if e = upload(ctx, h, source, stage); e != nil {
 			return e
 		}

@@ -365,7 +365,7 @@ func deployFromCenter(ctx context.Context, h endpoint, plat string) (handled boo
 // Old installations without Go can still seed an rsync transfer from the
 // installed binary. Only the verified staging file is passed to install.
 func deltaInstall(ctx context.Context, h endpoint, src, digest string) error {
-	stage := ".cx-delta-" + digest
+	stage := deltaStagePrefix + digest
 	seed := "if ! test -f " + shellQuote(stage) + "; then cp -- " + shellQuote(h.CX) + " " + shellQuote(stage) + "; fi"
 	if _, e := h.rawSSH(ctx, "ssh", []string{"--", h.SSH, seed}, "", 30*time.Second); e != nil {
 		return e
