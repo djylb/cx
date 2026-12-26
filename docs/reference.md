@@ -4,7 +4,7 @@ Use `cx --help`, `cx COMMAND --help`, and `cx node --help` for command discovery
 
 ## Host configuration
 
-The controller reads `~/.config/cx/hosts.toml`. The built-in target `local` runs under the controller account.
+The controller reads `~/.config/cx/hosts.toml`. The built-in target `local` runs under the controller account. A top-level `hosts_cmd` adds [hosts printed by a command](agent-install.md#list-hosts-with-a-command).
 
 | Setting | Meaning |
 | --- | --- |

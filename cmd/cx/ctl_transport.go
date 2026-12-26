@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +21,6 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf16"
-
-	"github.com/BurntSushi/toml"
 )
 
 type ctlExit int
@@ -53,14 +52,35 @@ func loadEndpoints() (endpoints, error) {
 		return nil, err
 	}
 	cfg := hostFile{Hosts: endpoints{"local": {Platform: runtime.GOOS + "/" + runtime.GOARCH}}}
-	md, err := toml.DecodeFile(filepath.Join(home, ".config", "cx", "hosts.toml"), &cfg)
+	data, err := os.ReadFile(filepath.Join(home, ".config", "cx", "hosts.toml"))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	if keys := md.Undecoded(); len(keys) > 0 {
-		return nil, fmt.Errorf("unknown host setting %s", keys[0])
+	if err = decodeHosts(string(data), &cfg); err != nil {
+		return nil, err
 	}
-	for name, h := range cfg.Hosts {
+	if len(cfg.HostsCommand) == 0 {
+		return cfg.Hosts.prepare()
+	}
+	// Hosts written in the file win. A bad answer must not disable them.
+	all, err := listedHosts(cfg.HostsCommand)
+	if err == nil {
+		if all == nil {
+			all = endpoints{}
+		}
+		maps.Copy(all, cfg.Hosts)
+		if all, err = all.prepare(); err == nil {
+			return all, nil
+		}
+	}
+	reportHostsCommand(err.Error())
+	return cfg.Hosts.prepare()
+}
+
+// prepare validates the hosts, applies defaults and connects relays.
+func (hs endpoints) prepare() (endpoints, error) {
+	hs = maps.Clone(hs)
+	for name, h := range hs {
 		if _, err := jobPath("", name); err != nil {
 			return nil, err
 		}
@@ -75,10 +95,10 @@ func loadEndpoints() (endpoints, error) {
 			h.defaultCX = true
 			h.CX = defaultBinary(h)
 		}
-		cfg.Hosts[name] = h
+		hs[name] = h
 	}
-	for n, h := range cfg.Hosts {
-		resolved, e := cfg.Hosts.resolve(n, map[string]bool{})
+	for n, h := range hs {
+		resolved, e := hs.resolve(n, map[string]bool{})
 		if e != nil {
 			return nil, e
 		}
@@ -87,27 +107,27 @@ func loadEndpoints() (endpoints, error) {
 			h.SnapshotSources = append(slices.Clone(h.SnapshotSources), h.SnapshotRelay)
 		}
 		if len(h.SnapshotSources) != 0 {
-			sources, err := cfg.Hosts.selectedNames(h.SnapshotSources)
+			sources, err := hs.selectedNames(h.SnapshotSources)
 			if err != nil {
 				return nil, fmt.Errorf("%s snapshot_sources: %w", n, err)
 			}
 			for _, source := range sources {
-				if h.SSH == "" || source == n || cfg.Hosts[source].SSH == "" {
+				if h.SSH == "" || source == n || hs[source].SSH == "" {
 					return nil, fmt.Errorf("%s: invalid snapshot source %q", n, source)
 				}
 			}
 			h.SnapshotSources = sources
 		}
 		if h.ObservationVia != "" {
-			relay, e := cfg.Hosts.resolve(h.ObservationVia, map[string]bool{n: true})
+			relay, e := hs.resolve(h.ObservationVia, map[string]bool{n: true})
 			if e != nil || h.SSH == "" || relay.SSH == "" || h.ObservationVia == h.Via {
 				return nil, fmt.Errorf("%s: invalid observation_via %q", n, h.ObservationVia)
 			}
 			h.observationRelay = &relay
 		}
-		cfg.Hosts[n] = h
+		hs[n] = h
 	}
-	return cfg.Hosts, nil
+	return hs, nil
 }
 
 func (h endpoint) withPlatform(plat string) endpoint {

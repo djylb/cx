@@ -22,6 +22,7 @@ type processWait struct{ err error }
 
 var startDetachedWorker = func(cmd *exec.Cmd) error {
 	detachWorker(cmd)
+	markServiceWorker(cmd)
 	return cmd.Start()
 }
 

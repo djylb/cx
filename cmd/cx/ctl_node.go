@@ -170,6 +170,7 @@ func doctorNode(ctx context.Context, root, lookup string) error {
 		f["state_owner_uid"] = stringOrNil(probe(ctx, "stat", "-c", "%u", root))
 		f["effective_uid"] = os.Geteuid()
 		f["state_owned_by_user"] = f["state_owner_uid"] == strconv.Itoa(os.Geteuid())
+		serviceDoctor(ctx, f)
 	}
 	_, e := os.Stat(filepath.Join(root, hostConfigName))
 	host, cfgErr := readHostConfig(root)

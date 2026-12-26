@@ -45,6 +45,35 @@ psmux -L cx list-sessions
 
 Then set `cx host TARGET --set mux_session=cx-bootstrap` so jobs open as windows of that desktop session. Jobs started from an SSH session otherwise run without a desktop, where sandboxed GUI-linked programs (Git, Node, PowerShell) fail to start. Check `psmux_session` and `mux_session_present` in `cx doctor` and verify the engine CLI is on the session's PATH. For binary and state paths, cross-platform setup, and host policy, see the [reference](reference.md#host-configuration).
 
+### List hosts with a command
+
+When another tool knows the machines, such as a cloud inventory or a private network with changing containers, let it supply the host entries. Set `hosts_cmd` above the first table in the controller's `hosts.toml`:
+
+```toml
+hosts_cmd = ["/home/me/bin/cx-hosts"]
+```
+
+cx runs the program directly, without a shell. It prints entries in the `hosts.toml` format and may use every `hosts.TARGET` setting:
+
+```toml
+[hosts.worker-12]
+ssh = "worker-12"
+```
+
+- Print only machines meant for jobs, including those that are offline for a while. A host missing from a successful answer is unknown to cx, as if its entry had been removed from the file.
+- cx runs the command at most once a minute while it is in use, for up to 10 seconds. If the command fails or prints something invalid, cx reports it and keeps the previous hosts.
+- An entry in `hosts.toml` wins over a printed one with the same name.
+- Setup and the first submission install the node and remember the platform as usual. Print `platform` to skip its detection.
+- cx takes only the alias from the command. Authentication, `ProxyCommand` and host keys stay in the OpenSSH configuration, where one `Host worker-*` block can cover all of them. Keep host-key checks on, and use a new name for a machine that was recreated with new keys.
+
+### Use an SSH server that runs jobs inside its own service
+
+OpenSSH normally gives each login its own session, which outlives the server process. An SSH server built into another program may keep its connections inside that program's systemd service, where stopping or restarting the service would also end the jobs. cx detects this on Linux and moves each job into a systemd scope of its own.
+
+`cx doctor TARGET --json` reports `hosting_service` for such a connection. If it also reports `hosting_service_error`, jobs still run but end with the service. An account other than root needs a lingering user manager when a system service hosts the connection. With the user's approval, run `loginctl enable-linger ACCOUNT` as an administrator.
+
+In a container without systemd, run an init as process 1 (for example `docker run --init`) and keep the state root on a volume. Jobs end when the container stops.
+
 ### Register WSL as a host
 
 A WSL 2 distribution can be a Linux host of its own next to the Windows host. Jobs then use its Linux paths, tools and shell directly, without `wsl -e` or nested quoting. Changing the distribution and `.wslconfig` needs the user's approval.

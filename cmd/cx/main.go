@@ -1497,6 +1497,7 @@ func mainContext(parent context.Context) {
 	if len(os.Args) > 1 && os.Args[1] == "_command" {
 		ignoreHangup()
 	}
+	leaveHostingService()
 	ctx, stop := signalContext(parent)
 	defer stop()
 	if err := dispatch(ctx, os.Args[1:]); err != nil {

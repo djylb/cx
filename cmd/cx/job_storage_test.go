@@ -27,6 +27,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"ctl_close.go":            {"updatePendingCloses": 1}, // Controller-private close requests in the submission queue, replaced under the host queue lock.
 		"ctl_context.go":          {"writeConfigFile": 1, "pushContext": 1},
 		"ctl_deploy.go":           {"configRelease": 1, "rememberPlatformVersion": 1, "cacheArtifact": 1, "cacheNode": 1},
+		"hosts_command.go":        {"refreshHostList": 1, "rememberListedPlatform": 1}, // Controller-private host list, replaced under its own lock.
 		"ctl_follow.go":           {"follow": 1},
 		"ctl_incremental.go":      {"incrementalResult": 1},
 		"ctl_install_unix.go":     {"publishBinary": 1},
@@ -75,8 +76,10 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"snap_layout.go":     {"snapLayout": 2},
 		"snap_publish.go": {"snapPrerequisites": 2, "snapArchive": 2, "writeSnapshotArchive": 1,
 			"receivePacket": 1, "sendPacket": 1},
-		"statelog_unix.go":  {"openJobFile": 1},
-		"tracking_linux.go": {"procStat": 1, "scanProcesses": 2, "signalMember": 1},
+		"statelog_unix.go":     {"openJobFile": 1},
+		"tracking_linux.go":    {"procStat": 1, "scanProcesses": 2, "signalMember": 1},
+		"ctl_transport.go":     {"loadEndpoints": 1},  // The user's hosts.toml.
+		"worker_unit_linux.go": {"hostingService": 1}, // /proc/self/cgroup.
 	}
 	rawNames := map[string]bool{"Open": true, "OpenFile": true, "ReadFile": true, "Create": true,
 		"CreateTemp": true, "WriteFile": true}
@@ -85,7 +88,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	boundary := map[string]bool{"openJobFile": true, "planRefresh": true, "installPlans": true, // refresh edits only the private checkout
 		"atomicWrite": true, "atomicWriteHint": true, "writeJSON": true,
 		"platformFacts": true, "cpuTimes": true, "osVersion": true, "fingerprint": true, "fileHash": true,
-		"procStat": true, "scanProcesses": true, "signalMember": true,
+		"hostingService": true, "procStat": true, "scanProcesses": true, "signalMember": true,
 		"preinstallDoctor": true, "installNode": true, "receiveTask": true, "cacheNode": true,
 		"submitScript": true, "rememberRoute": true, "loadEndpoints": true,
 		"controller": true, "nodeCLI": true, "transportCommand": true, "retire": true,

@@ -24,8 +24,10 @@ type releaseSource struct {
 	URL    string            `toml:"url"`
 }
 type hostFile struct {
-	Hosts   endpoints     `toml:"hosts"`
-	Release releaseSource `toml:"release"`
+	// HostsCommand prints further hosts in the format of this file.
+	HostsCommand []string      `toml:"hosts_cmd,omitempty"`
+	Hosts        endpoints     `toml:"hosts"`
+	Release      releaseSource `toml:"release"`
 }
 
 func printVersion() error {
@@ -111,6 +113,9 @@ func configRelease(ctx context.Context, name, plat string) (releaseSource, error
 		return cfg.Release, e
 	}
 	h, ok := cfg.Hosts[name]
+	if !ok && name != "local" && len(cfg.HostsCommand) > 0 {
+		return cfg.Release, rememberListedPlatform(ctx, cfg.HostsCommand, name, plat)
+	}
 	if !ok && name != "local" {
 		return cfg.Release, errors.New("host removed during setup")
 	}
