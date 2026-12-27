@@ -442,7 +442,6 @@ type runner struct {
 	compaction  *pendingCompaction
 	cmdOpen     map[string]time.Time // command items in progress
 	follow      *followAdmission
-	admitted    bool // cx admit waived the queue and min_free_bytes for this job
 
 	root, dir            string
 	lastText             string
@@ -465,6 +464,7 @@ type runner struct {
 	c            config
 	s            status
 	closeRequest uint64
+	admitted     bool // cx admit waived the queue and min_free_bytes for this job
 	// Set only when starting a fresh initial turn. Activity or recovery clears it.
 	firstTurnWithoutActivity bool
 	closeCompleted           bool
