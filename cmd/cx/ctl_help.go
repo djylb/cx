@@ -45,7 +45,7 @@ var ctlCommands = map[string]ctlCommand{
 	"context":      {"push HOST", "Copy this controller's context layers to HOST for a manager running there.", ""},
 	"integrate":    {"JOB [--turn N (--revision OID | --tree DIGEST) --module NAME ...]", "Record external integration and release selected claims, or print the job’s handoff history.", "turn revision tree module run-id"},
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
-	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue and the load check.", ""},
+	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue, the load check and min_free_bytes (at least 5 GB must be free).", ""},
 	"limits":       {"HOST [--profile NAME]\n  cx limits JOB [options]", "Read the Codex account's rate limits.", "profile"},
 	"ls":           {"[JOB]", "List jobs.", "job active finished brief json watch interval host project session all-sessions role module changeset usage usage-top usage-turns usage-context all max-bytes"},
 	"mcp":          {"JOB list|reload|login|resource|call", "Call an engine MCP operation.", ""},

@@ -295,6 +295,14 @@ func (r *runner) reserve(ctx context.Context, t *queueTicket, controls bool, rep
 				return errQueuedClose
 			}
 		}
+		if controls && !r.admitted {
+			if _, ok, e := r.takeMarker("admit"); e != nil {
+				return e
+			} else if ok {
+				r.admitted = true
+				diskChecked = time.Time{}
+			}
+		}
 		if now := clock.Now(); now.Sub(diskChecked) >= time.Second {
 			// Date the check before reading: a policy change during the read is then
 			// picked up by the next check instead of counting as already seen.
@@ -331,19 +339,12 @@ func (r *runner) reserve(ctx context.Context, t *queueTicket, controls bool, rep
 					}
 				}(host, maintenanceDone)
 			}
-			diskReason = disk.queueReason()
+			diskReason = disk.queueReason(r.admitted)
 		}
 		reason := diskReason
-		if reason == "" && controls && !r.c.AdmitNow {
-			if _, ok, e := r.takeMarker("admit"); e != nil {
-				return e
-			} else if ok {
-				r.c.AdmitNow = true
-			}
-		}
-		if reason == "" && r.c.AdmitNow {
+		if reason == "" && (r.admitted || r.c.AdmitNow) {
 			// Admission was waived: take a private slot outside the pool count
-			// and the FIFO queue. The disk minimum above still applies.
+			// and the FIFO queue. The disk check above still applies.
 			slot, err := lockPath(filepath.Join(r.pool(), "slot-now-"+r.c.RunID+".lock"), os.O_CREATE)
 			if err != nil {
 				return err
@@ -375,7 +376,7 @@ func (r *runner) reserve(ctx context.Context, t *queueTicket, controls bool, rep
 				return err
 			}
 			if slot != nil {
-				diskReason = host.diskStatus(r.root).queueReason()
+				diskReason = host.diskStatus(r.root).queueReason(r.admitted)
 				if diskReason == "" {
 					if err = report(""); err == nil {
 						r.slot = slot
@@ -455,6 +456,18 @@ func (r *runner) followSlot() (bool, error) {
 	if r.slot != nil {
 		return true, nil
 	}
+	if r.follow != nil && !r.admitted {
+		if _, ok, err := r.takeMarker("admit"); err != nil {
+			return false, err
+		} else if ok {
+			// Restart the admission worker with the waiver.
+			r.admitted = true
+			r.cancelFollow()
+			if r.budget != nil {
+				r.resumeRuntime()
+			}
+		}
+	}
 	if r.follow == nil {
 		if r.budget != nil {
 			if err := r.pauseRuntime(); err != nil {
@@ -471,7 +484,7 @@ func (r *runner) followSlot() (bool, error) {
 		q := &followAdmission{done: make(chan slotResult), cancel: cancel, abandoned: make(chan struct{}), stopped: make(chan struct{}), reasons: make(chan string, 1)}
 		r.follow = q
 		// The admission worker owns the ticket and slot until the result is collected.
-		worker := runner{root: r.root, c: r.c, clock: r.clock, s: status{Job: r.s.Job, Project: r.s.Project}}
+		worker := runner{root: r.root, c: r.c, admitted: r.admitted, clock: r.clock, s: status{Job: r.s.Job, Project: r.s.Project}}
 		go func() {
 			defer close(q.stopped)
 			err := worker.reserve(ctx, nil, false, func(reason string) error {

@@ -37,11 +37,18 @@ func (d diskStatus) belowMinimum() bool {
 	return d.err == nil && d.free < d.minimum
 }
 
-func (d diskStatus) queueReason() string {
+// admittedDiskFloor is the free space cx admit cannot waive.
+var admittedDiskFloor uint64 = 5_000_000_000
+
+// queueReason reports why the disk holds a job back. A job started with cx admit
+// only needs admittedDiskFloor, or min_free_bytes if that is lower.
+func (d diskStatus) queueReason(admitted bool) string {
 	switch {
 	case d.err != nil:
 		return "disk free space unavailable"
-	case d.belowMinimum():
+	case admitted && d.free < min(d.minimum, admittedDiskFloor):
+		return fmt.Sprintf("disk free space %d bytes below the %d bytes required even with cx admit", d.free, min(d.minimum, admittedDiskFloor))
+	case !admitted && d.belowMinimum():
 		return "disk free space below min_free_bytes"
 	default:
 		return ""

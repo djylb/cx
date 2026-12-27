@@ -52,6 +52,8 @@ func TestMain(m *testing.M) {
 	pythonExe = resolvePython()
 	// Tests that exercise the disk watermark set min_free_bytes explicitly.
 	defaultMinFreeBytes, defaultMinFreeDivisor = 0, 0
+	// Admission must not depend on the free space of the machine running the tests.
+	admittedDiskFloor, _ = strconv.ParseUint(os.Getenv("CX_TEST_ADMITTED_FLOOR"), 10, 64)
 	// Their runners must not empty the build cache of the machine running the tests.
 	cleanHostGoCache = func(context.Context, string) (string, error) { return "", nil }
 	trackFixtureWorkerStarts()

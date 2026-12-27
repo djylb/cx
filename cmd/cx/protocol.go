@@ -442,6 +442,7 @@ type runner struct {
 	compaction  *pendingCompaction
 	cmdOpen     map[string]time.Time // command items in progress
 	follow      *followAdmission
+	admitted    bool // cx admit waived the queue and min_free_bytes for this job
 
 	root, dir            string
 	lastText             string

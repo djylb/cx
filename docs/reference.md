@@ -30,7 +30,7 @@ Review the execution host's `host.json` with `cx host HOST`. Update an individua
 | `slots.agent`, `slots.test` | Positive limits for concurrent agent turns and command jobs, respectively. Each defaults to 10 on Linux, 6 on Windows, and 3 elsewhere. Direct node starts can select a category with `--slot-class`. |
 | `slots.system` | System category limit, default 1. Unspecified custom categories use the platform default. |
 | `load_cmd` | Optional admission check for all categories. It runs under `sh` on Unix or `cmd.exe` on Windows. Exit 0 allows admission. |
-| `min_free_bytes` | Free space required on the state volume. Default is the larger of 20 GB and 5% of the volume. Set 0 to disable the free-space threshold. |
+| `min_free_bytes` | Free space required on the state volume. Default is the larger of 20 GB and 5% of the volume. Set 0 to disable the free-space threshold. `cx admit JOB` starts one queued job below this threshold while at least 5 GB is free. |
 | `cache_max_bytes` | Budget for cx-managed build and package caches. Defaults to the smaller of 50 GB and 10% of the state volume. Set an explicit byte count to override it. |
 | `env_file` | Private UTF-8 environment file for jobs. Use `KEY=VALUE`; blank lines and full-line comments are allowed. `${NAME}` expands to an earlier value in the file or the runner's environment (for example `PATH=C:\tools\bin;${PATH}`); everything else is literal. The last assignment for a key wins, and a job's own `--env` overrides it. |
 | `default_profile`, `profiles` | Default account name for new jobs and the map of named accounts. `run`, `agent`, and `exec` accept `--profile NAME`; continuation and resume keep the recorded profile. Fork inherits it by default. |

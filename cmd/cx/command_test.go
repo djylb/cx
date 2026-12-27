@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -496,6 +497,62 @@ func TestCommandAdmitNowSkipsTheQueue(t *testing.T) {
 		h.cli(0, "close", "--job", "p/"+name)
 		h.cli(1, "wait", "--job", "p/"+name)
 	}
+}
+
+func TestDiskQueueReason(t *testing.T) {
+	const gb = 1_000_000_000
+	floor := admittedDiskFloor
+	admittedDiskFloor = 5 * gb
+	t.Cleanup(func() { admittedDiskFloor = floor })
+	for _, tc := range []struct {
+		free, minimum uint64
+		plain, waived bool // whether the disk lets the job start
+	}{
+		{free: 30 * gb, minimum: 20 * gb, plain: true, waived: true},
+		{free: 11 * gb, minimum: 20 * gb, waived: true},
+		{free: 5 * gb, minimum: 20 * gb, waived: true},
+		{free: 5*gb - 1, minimum: 20 * gb},
+		{free: 2 * gb, minimum: gb, plain: true, waived: true},
+		{free: 0, minimum: 0, plain: true, waived: true},
+	} {
+		d := diskStatus{free: tc.free, minimum: tc.minimum}
+		if d.queueReason(false) == "" != tc.plain || d.queueReason(true) == "" != tc.waived {
+			t.Errorf("free %d, minimum %d: %q, admitted %q", tc.free, tc.minimum, d.queueReason(false), d.queueReason(true))
+		}
+	}
+	if d := (diskStatus{err: errors.New("fixture")}); d.queueReason(true) == "" {
+		t.Error("unknown free space was waived")
+	}
+}
+
+func TestAdmitWaivesTheDiskMinimum(t *testing.T) {
+	h := commands(t)
+	host, err := readHostConfig(h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minimum := uint64(math.MaxUint64)
+	host.MinFreeBytes = &minimum
+	if err := writeJSON(filepath.Join(h.root, hostConfigName), host); err != nil {
+		t.Fatal(err)
+	}
+	// --now alone keeps to the minimum.
+	h.start("low", []string{"--now"}, "silent")
+	low := func(s status) bool { return s.State == "queued" && strings.Contains(s.QueueReason, "min_free_bytes") }
+	if _, err := awaitFixtureStatus(h.ctx, filepath.Join(h.root, "p", "low"), low); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CX_TEST_ADMITTED_FLOOR", "18446744073709551615")
+	if out := h.cli(1, "admit", "--job", "p/low"); !strings.Contains(out, "cannot admit") {
+		t.Fatalf("admit below the floor: %s", out)
+	}
+	t.Setenv("CX_TEST_ADMITTED_FLOOR", "")
+	h.cli(0, "admit", "--job", "p/low")
+	h.running("low")
+	// Below the minimum, the runner reclaims caches after the job; skip that here.
+	setTestHost(t, h.root, nil, "")
+	h.cli(0, "close", "--job", "p/low")
+	h.cli(1, "wait", "--job", "p/low")
 }
 
 func TestAdmitRequiresAQueuedJob(t *testing.T) {

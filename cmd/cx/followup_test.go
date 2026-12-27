@@ -1,7 +1,9 @@
 package main
 
 import (
+	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,4 +42,30 @@ func TestQueuedFollowupOutlivesIdleExit(t *testing.T) {
 	if err := h.idleExit("a", a, clockAfter); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A follow-up turn queued by the disk minimum starts on cx admit too.
+func TestAdmitStartsQueuedFollowup(t *testing.T) {
+	h := newRuns(t, "question")
+	setTestHost(t, h.root, map[string]int{"agent": 1}, "")
+	h.start("a", "--interactive")
+	h.await("a", func(s status) bool { return s.State == "waiting_input" && s.Finished == 1 })
+	host, err := readHostConfig(h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minimum := uint64(math.MaxUint64)
+	host.MinFreeBytes = &minimum
+	if err := writeJSON(filepath.Join(h.root, hostConfigName), host); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ctl("say", "a", "second round"); err != nil {
+		t.Fatal(err)
+	}
+	h.await("a", func(s status) bool { return s.State == "queued" && strings.Contains(s.QueueReason, "min_free_bytes") })
+	if err := h.ctl("admit", "a"); err != nil {
+		t.Fatal(err)
+	}
+	h.await("a", func(s status) bool { return s.LastCompleted == "second" && s.Finished == 2 })
+	setTestHost(t, h.root, nil, "")
 }

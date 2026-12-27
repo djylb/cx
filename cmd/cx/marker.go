@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/djylb/timeshim"
@@ -354,6 +355,16 @@ func publishControlFor(ctx context.Context, dir string, expected *jobIdentity, o
 			if op == "admit" && s.State != "queued" {
 				// A waiver left in the inbox would silently apply to a later admission.
 				return errors.New("job is not queued")
+			}
+			if op == "admit" {
+				root := filepath.Dir(filepath.Dir(dir))
+				host, err := readHostConfig(root)
+				if err != nil {
+					return err
+				}
+				if reason := host.diskStatus(root).queueReason(true); reason != "" {
+					return fmt.Errorf("cannot admit: %s", reason)
+				}
 			}
 			if isTerminal(s.State) {
 				if op == "close" {
