@@ -69,9 +69,12 @@ func (s *rateLimitStatus) windowResets(now int64) (next, blockedUntil *int64) {
 	return next, blockedUntil
 }
 
+// rateLimit reports whether the job is held up by a usage limit now. A turn that failed on
+// one stops counting once the next turn runs.
 func (s status) rateLimit(now int64) rateLimitProjection {
 	next, blockedUntil := s.windowResets(now)
-	view := rateLimitProjection{ResetAt: next, RateLimited: s.CompletedRateLimited || blockedUntil != nil}
+	failed := s.CompletedRateLimited && s.TurnStatus != "inProgress"
+	view := rateLimitProjection{ResetAt: next, RateLimited: failed || blockedUntil != nil}
 	if blockedUntil != nil {
 		view.ResetAt = blockedUntil
 	}

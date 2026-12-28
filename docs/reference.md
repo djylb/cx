@@ -258,7 +258,7 @@ For an idle or ended job, use `cx resume JOB` with one or more of these options.
 | --- | --- |
 | `--model MODEL` | Save and use the given model for this and subsequent turns. OpenCode takes `PROVIDER/MODEL`. Omit to keep the recorded model. |
 | `--effort LEVEL` | Save and use the given reasoning effort or OpenCode variant. Omit to keep the recorded effort. |
-| `--hard` | Set effort to `high`. Use in place of `--effort`. |
+| `--hard` | Set effort to `high`. Use in place of `--effort`. The model stays the same; choose it with `--model`. |
 | `--profile NAME` | Require the job's recorded execution profile. |
 
 ### Model discovery and submission checks

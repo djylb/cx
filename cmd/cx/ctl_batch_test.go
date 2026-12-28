@@ -330,7 +330,7 @@ func TestNativeBatchConcurrentWriterCLI(t *testing.T) {
 	checkBatchOutput(t, out.Bytes(), []string{"p/hold"}, "offline")
 }
 
-func TestConcurrentBatchesShareClaimObservation(t *testing.T) {
+func TestConcurrentBatchesObserveClaims(t *testing.T) {
 	f := newBatchCLIFixture(t)
 	snapWriteTest(t, filepath.Join(f.home, "both-reachable"), "")
 	snapWriteTest(t, filepath.Join(f.home, "retry-rows"), "")
@@ -362,8 +362,9 @@ func TestConcurrentBatchesShareClaimObservation(t *testing.T) {
 			calls[call[0]]++
 		}
 	}
-	if calls["target"] != 2 || calls["offline"] != 1 {
-		t.Fatalf("want one shared listing with one target reconnect, got %v", calls)
+	// A batch that starts too long after the other one lists the nodes again.
+	if listings := calls["offline"]; listings < 1 || listings > 2 || calls["target"] != listings+1 {
+		t.Fatalf("want at most one listing per batch and one target reconnect, got %v", calls)
 	}
 	_, conflict := cliStreams(t, 15, nil, f.cx, "run", "target", f.src, "blocked", f.prompt, "--module", "first/sub")
 	if !strings.Contains(conflict, "target:p/first") {
@@ -374,6 +375,24 @@ func TestConcurrentBatchesShareClaimObservation(t *testing.T) {
 	_, conflict = cliStreams(t, 15, nil, f.cx, "run", "target", f.src, "blocked-fresh", f.prompt, "--module", "first/sub")
 	if !strings.Contains(conflict, "target:p/first") {
 		t.Fatalf("fresh observation missed the registered writer: %s", conflict)
+	}
+}
+
+// The clock stands still, so the second submission always starts while the first listing is
+// fresh. Without hosts there is no connection that would wait on that clock.
+func TestSubmissionsShareClaimObservation(t *testing.T) {
+	newControllerFixture(t)
+	clock := timeshim.NewFake(time.Now())
+	ctx := clockContext(t.Context(), clock)
+	for i, want := range []struct {
+		advance time.Duration
+		reused  bool
+	}{{0, false}, {0, true}, {3 * time.Second, false}} {
+		clock.Advance(want.advance)
+		var scan moduleClaimScan
+		if reused, err := scan.sampleForAdmission(ctx, endpoints{}, "p"); err != nil || reused != want.reused {
+			t.Fatalf("submission %d: reused %v, error %v; want %+v", i, reused, err, want)
+		}
 	}
 }
 

@@ -135,3 +135,25 @@ func TestControllerSayResumesEndedThread(t *testing.T) {
 		t.Fatalf("unexpected resumed state: %+v", final)
 	}
 }
+
+// A running turn clears the mark that the previous, limited turn left, unless a window is
+// still exhausted. An observation of the limited turn keeps it.
+func TestRateLimitClearsWhenNextTurnRuns(t *testing.T) {
+	s := status{CompletedRateLimited: true, TurnStatus: "failed"}
+	if !s.rateLimit(1).RateLimited {
+		t.Fatal("a turn that failed on a limit is not reported")
+	}
+	s.TurnStatus = "inProgress"
+	if s.rateLimit(1).RateLimited {
+		t.Fatal("the running turn still shows the previous limit")
+	}
+	view, err := json.Marshal(waitObservation{status: s}.view(1))
+	if err != nil || !strings.Contains(string(view), `"rate_limited":true`) {
+		t.Fatalf("observation lost the limit: %s (%v)", view, err)
+	}
+	reset := int64(100)
+	s.Primary = &rateLimitWindow{ResetAt: &reset, UsedPercent: 100}
+	if !s.rateLimit(1).RateLimited {
+		t.Fatal("an exhausted window is not reported during a turn")
+	}
+}

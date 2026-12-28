@@ -325,10 +325,13 @@ type waitObservation struct {
 }
 
 func (o waitObservation) view(now int64) any {
+	rate := o.rateLimit(now)
+	// The observation is about its completion, even when a later turn already runs.
+	rate.RateLimited = rate.RateLimited || o.CompletedRateLimited
 	return struct {
 		rateLimitProjection
 		waitObservation
-	}{rateLimitProjection: o.rateLimit(now), waitObservation: o}
+	}{rateLimitProjection: rate, waitObservation: o}
 }
 
 func waitJob(ctx context.Context, dir string, acknowledge bool) (waitObservation, error) {

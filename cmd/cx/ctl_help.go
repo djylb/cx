@@ -327,7 +327,7 @@ var ctlFlagDescriptions = map[string]string{
 	"to":        "keep messages addressed to `TARGET` (parent, PROJECT/JOB or #CHANNEL)",
 	"force":     "bypass duplicate detection", "from-start": "follow from the beginning, resetting any saved cursor",
 	"skip-notices": "do not return for plain job messages (outbox type send); questions, finished turns and failures still return",
-	"full":         "show full output", "hard": "use high reasoning effort",
+	"full":         "show full output", "hard": "use high reasoning effort (keeps the model; choose it with --model)",
 	"host":  "limit to one or more `HOST` values (repeatable, defaults to all configured hosts)",
 	"image": "attach image `FILE` (repeatable; png, jpeg, gif or webp)", "inplace": "run in the original directory on local",
 	"input-json": "use structured input from `JSON|@FILE`", "interactive": "recognize input questions",
