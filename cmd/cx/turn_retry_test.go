@@ -52,8 +52,16 @@ func TestControllerRetryUntouchedFirstFailure(t *testing.T) {
 				s.CompletedRetryable != retryable || strings.Contains(string(raw), `"last_completed_retryable"`) != retryable {
 				t.Fatalf("status = %s (%v)", raw, err)
 			}
-			if tc.activity == "edit" && s.ChangedFiles != 0 {
-				t.Fatalf("patch-only edit appeared in engine status: %s", raw)
+			if tc.activity == "edit" {
+				// The engine reported no diff, so only the sealed patch can count this file.
+				if strings.Contains(string(raw), `"changed_files":0`) {
+					t.Fatalf("status hides the edited file: %s", raw)
+				}
+				cliOutput(t, 0, nil, f.cx, "patch", addr)
+				raw = cliOutput(t, 0, nil, f.cx, "status", addr, "--json")
+				if !strings.Contains(string(raw), `"changed_files":1,"changed_files_source":"sealed_patch"`) {
+					t.Fatalf("status after sealing = %s", raw)
+				}
 			}
 			raw = cliOutput(t, 0, nil, f.cx, "show", addr, "--full")
 			var shown struct{ Report string }

@@ -531,7 +531,7 @@ func control(ctx context.Context, op, dir string, args []string) error {
 			return err
 		}
 		observeCloseSource(&s, dir)
-		view := s.view(statusTime(ctx))
+		view := s.view(dir, statusTime(ctx))
 		view.modelOptions = modelOptions{Model: c.Model, Effort: c.Effort}
 		return json.NewEncoder(os.Stdout).Encode(view)
 	case "wait", "tail":

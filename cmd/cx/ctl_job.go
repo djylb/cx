@@ -176,7 +176,7 @@ func startNodeJob(ctx context.Context, raw string) error {
 		if readErr != nil || string(data) != raw || identity.checkDir(dir) != nil {
 			return e
 		}
-		return json.NewEncoder(os.Stdout).Encode(current.view(statusTime(ctx)))
+		return json.NewEncoder(os.Stdout).Encode(current.view(dir, statusTime(ctx)))
 	}
 	return nil
 }
@@ -284,7 +284,7 @@ func awaitRunner(ctx context.Context, dir, runID, token string, pid int, done <-
 		}
 		if (token != "" && s.LaunchID == token && (s.PID != 0 && (s.PID == pid || pid == 0 || s.Engine == "cmd") || s.final)) ||
 			(token == "" && s.RunID == runID && (s.PID != 0 || s.final)) {
-			return json.NewEncoder(out).Encode(s.view(statusTime(ctx)))
+			return json.NewEncoder(out).Encode(s.view(dir, statusTime(ctx)))
 		}
 		if rejected != "" {
 			data, err := readSharedFile(rejected)
@@ -448,7 +448,7 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 			if e = holdRestartClaims(ctx, dir, identity, binding...); e != nil {
 				return e
 			}
-			return json.NewEncoder(out).Encode(s.view(statusTime(ctx)))
+			return json.NewEncoder(out).Encode(s.view(dir, statusTime(ctx)))
 		}
 	}
 	if len(binding) != 0 && binding[0].ActiveOnly {
@@ -532,7 +532,7 @@ func restartNode(ctx context.Context, req restartRequest, expected *jobIdentity,
 			if e = holdRestartClaims(ctx, dir, identity, binding...); e != nil {
 				return e
 			}
-			return json.NewEncoder(out).Encode(s.view(statusTime(ctx)))
+			return json.NewEncoder(out).Encode(s.view(dir, statusTime(ctx)))
 		}
 		if e = binding[0].check(dir, s); e != nil {
 			return e

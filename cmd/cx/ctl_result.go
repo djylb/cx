@@ -58,6 +58,15 @@ type turnResult struct {
 	Turn         int64                 `json:"turn"`
 }
 
+// changedFiles counts the files in the sealed patch. Results without a snapshot have none.
+func (m turnResult) changedFiles() (int, bool) {
+	count := 0
+	for _, repo := range m.Repositories {
+		count += repo.Files
+	}
+	return count, m.Baseline.Snapshot != "" || len(m.Repositories) > 0
+}
+
 type resultUnavailable string
 
 func (e resultUnavailable) Error() string { return string(e) }

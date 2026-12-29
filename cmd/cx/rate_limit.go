@@ -30,6 +30,10 @@ type rateLimitSnapshot struct {
 }
 
 func (s *rateLimitStatus) update(snapshot rateLimitSnapshot) {
+	if snapshot.Primary == nil && snapshot.Secondary == nil && s.LimitID != "" {
+		// Codex sends an empty snapshot of another meter right before a usage-limit error.
+		return
+	}
 	if snapshot.LimitID != "" && snapshot.LimitID != s.LimitID {
 		if s.LimitID != "" {
 			*s = rateLimitStatus{}

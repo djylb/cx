@@ -343,11 +343,7 @@ func showNode(ctx context.Context, dir, raw string, full bool) error {
 		return e
 	}
 	archive := filepath.Join(work, "result", fmt.Sprintf("turn-%d", n))
-	var manifest struct {
-		TurnID       string `json:"turn_id"`
-		Repositories []struct{ Files int }
-		Baseline     struct{ Snapshot SnapshotID }
-	}
+	var manifest turnResult
 	var sealed bool
 	currentID := currentTurnID(s)
 	if raw != "" || currentID != "" {
@@ -490,11 +486,9 @@ func showNode(ctx context.Context, dir, raw string, full bool) error {
 	}
 	changed = max(changed, len(paths))
 	source := engineFileCountSource
-	if sealed && (manifest.Baseline.Snapshot != "" || len(manifest.Repositories) > 0) {
-		source = "sealed_patch"
-		changed = 0
-		for _, r := range manifest.Repositories {
-			changed += r.Files
+	if sealed {
+		if count, ok := manifest.changedFiles(); ok {
+			changed, source = count, sealedFileCountSource
 		}
 	}
 	decisions := ""

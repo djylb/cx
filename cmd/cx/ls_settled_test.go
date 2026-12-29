@@ -19,6 +19,7 @@ func TestSettledListing(t *testing.T) {
 		{fields{"status": "done", "last_event_time": old, "pending_close_since": old}, false},
 		{fields{"status": "done", "last_event_time": old, "changed_files": json.Number("3")}, false},
 		{fields{"status": "done", "last_event_time": old, "changed_files": json.Number("3"), "applied_turn": map[string]int64{"a": 1}}, true},
+		{fields{"status": "done", "last_event_time": old, "changed_files": nil}, false},
 		{fields{"status": "done", "last_event_time": "garbage"}, false},
 	} {
 		if got := settledListing(c.row, now); got != c.want {

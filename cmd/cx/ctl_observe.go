@@ -272,7 +272,12 @@ func settledListing(row fields, now time.Time) bool {
 		return false
 	}
 	if row["applied_turn"] == nil {
-		switch changed := row["changed_files"].(type) {
+		changed, reported := row["changed_files"]
+		switch changed := changed.(type) {
+		case nil:
+			if reported {
+				return false
+			}
 		case json.Number:
 			if changed != "" && changed != "0" {
 				return false

@@ -157,3 +157,19 @@ func TestRateLimitClearsWhenNextTurnRuns(t *testing.T) {
 		t.Fatal("an exhausted window is not reported during a turn")
 	}
 }
+
+// Codex announces an empty meter right before a usage-limit error. It must not erase the
+// reset time of the exhausted window.
+func TestEmptyMeterKeepsResetTime(t *testing.T) {
+	reset := int64(200)
+	var s status
+	s.update(rateLimitSnapshot{LimitID: "codex", Primary: &rateLimitReading{ResetsAt: &reset, UsedPercent: 100}})
+	s.update(rateLimitSnapshot{LimitID: "premium"})
+	if rate := s.rateLimit(100); !rate.RateLimited || rate.ResetAt == nil || *rate.ResetAt != reset || s.LimitID != "codex" {
+		t.Fatalf("lost the exhausted window: %+v", s.rateLimitStatus)
+	}
+	s.update(rateLimitSnapshot{LimitID: "premium", Primary: &rateLimitReading{UsedPercent: 5}})
+	if s.LimitID != "premium" || s.Primary.UsedPercent != 5 || s.Primary.ResetAt != nil {
+		t.Fatalf("a real reading of another meter was not taken: %+v", s.rateLimitStatus)
+	}
+}

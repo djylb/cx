@@ -364,7 +364,11 @@ type turnSummary struct {
 	ChangedFiles  int            `json:"changed_files"`
 }
 
-const engineFileCountSource = "engine_events"
+const (
+	engineFileCountSource   = "engine_events"
+	sealedFileCountSource   = "sealed_patch"
+	unsealedFileCountSource = "unsealed"
+)
 
 func brief(s string) string {
 	s = strings.Join(strings.Fields(s), " ")

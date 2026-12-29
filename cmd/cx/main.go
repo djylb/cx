@@ -303,7 +303,7 @@ func printStatus(ctx context.Context, dir string) error {
 		return err
 	}
 	observeCloseSource(&s, dir)
-	return json.NewEncoder(os.Stdout).Encode(s.view(statusTime(ctx)))
+	return json.NewEncoder(os.Stdout).Encode(s.view(dir, statusTime(ctx)))
 }
 
 // The caller holds the registry lock. The first status record publishes the job.

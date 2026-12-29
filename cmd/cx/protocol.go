@@ -611,11 +611,45 @@ type statusView struct {
 	rateLimitProjection
 	status
 	modelOptions
+	changedFilesView
+}
+
+func (s status) view(dir string, now int64) statusView {
+	return statusView{rateLimitProjection: s.rateLimit(now), status: s, changedFilesView: s.changedFiles(dir)}
+}
+
+// changedFilesView is the file count of the latest turn and where it comes from. The count is
+// null when only a seal can tell it.
+type changedFilesView struct {
+	ChangedFiles       *int   `json:"changed_files"`
 	ChangedFilesSource string `json:"changed_files_source"`
 }
 
-func (s status) view(now int64) statusView {
-	return statusView{rateLimitProjection: s.rateLimit(now), status: s, ChangedFilesSource: engineFileCountSource}
+// changedFiles prefers the sealed patch. Engine events miss files written by commands, so an
+// idle agent with an unsealed checkout and no reported files has an unknown count.
+func (s status) changedFiles(dir string) changedFilesView {
+	view := changedFilesView{ChangedFiles: &s.ChangedFiles, ChangedFilesSource: engineFileCountSource}
+	if !readyResult(s) {
+		return view
+	}
+	work, err := workDir(dir, s)
+	if err != nil {
+		return view
+	}
+	var sealed turnResult
+	if err = readJSON(filepath.Join(work, "result", fmt.Sprintf("turn-%d", s.Finished), "result.json"), &sealed); err == nil {
+		if count, ok := sealed.changedFiles(); ok {
+			return changedFilesView{ChangedFiles: &count, ChangedFilesSource: sealedFileCountSource}
+		}
+		return view
+	}
+	if s.ChangedFiles != 0 || s.Engine == "cmd" || !os.IsNotExist(err) {
+		return view
+	}
+	if _, err = os.Stat(filepath.Join(work, "work", "tree")); err != nil {
+		return view
+	}
+	return changedFilesView{ChangedFilesSource: unsealedFileCountSource}
 }
 
 func (s status) phase(ctx context.Context, dir string, limited bool) string {

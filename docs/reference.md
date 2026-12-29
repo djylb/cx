@@ -73,7 +73,7 @@ Run `cx refresh JOB [DIR]` from the submitting controller to freeze a new baseli
 
 If a refresh fails before installing the new snapshot, its question identifies the active and requested snapshot IDs. Subsequent turns can inspect or repair the active checkout. Their input, progress log, and report identify both snapshots until a refresh succeeds. Retry `cx refresh JOB [DIR]` before using that job to verify the requested snapshot.
 
-`cx status` and live `cx show` label `changed_files` with `changed_files_source: "engine_events"`. This counts files reported by the engine, so shell edits can leave the number at zero. After a snapshot turn seals, `cx show JOB --turn N` uses `sealed_patch` for its count, including an empty patch. Use `cx patch JOB --turn N` to inspect the changes.
+`changed_files_source` names the origin of `changed_files` in `cx ls --json`, `cx status` and `cx show`. During a turn it is `engine_events`: files reported by the engine, without those written by commands. Once the latest snapshot turn is sealed it is `sealed_patch`, including an empty patch. An idle agent job whose turn is not sealed yet, for example after a usage limit, shows `null` with `unsealed` when the engine reported no files. `cx result` or `cx patch` seals the turn. Use `cx patch JOB --turn N` to inspect the changes.
 
 
 ### Module configuration

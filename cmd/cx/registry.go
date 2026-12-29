@@ -182,7 +182,7 @@ func claimKey(root string, c config, s status) error {
 			}
 		}
 		if current.State != "" && (!current.final || (current.State == "done" && current.CompletedStatus == "completed")) {
-			if outputErr := json.NewEncoder(os.Stdout).Encode(current.view(time.Now().Unix())); outputErr != nil {
+			if outputErr := json.NewEncoder(os.Stdout).Encode(current.view(filepath.Join(root, old.Project, old.Job), time.Now().Unix())); outputErr != nil {
 				return outputErr
 			}
 			return errDuplicate
@@ -461,11 +461,12 @@ func listJobs(ctx context.Context, root, project, session string, briefOnly bool
 		if briefOnly {
 			return false, out.Encode(briefStatus(ctx, filepath.Join(root, s.Project, s.Job), s, now))
 		}
-		observeCloseSource(&s, filepath.Join(root, s.Project, s.Job))
+		dir := filepath.Join(root, s.Project, s.Job)
+		observeCloseSource(&s, dir)
 		return false, out.Encode(struct {
 			RateLimit rateLimitView `json:"rate_limit"`
 			statusView
-		}{RateLimit: s.rateLimitView(now), statusView: s.view(now)})
+		}{RateLimit: s.rateLimitView(now), statusView: s.view(dir, now)})
 	})
 }
 
@@ -477,26 +478,27 @@ func briefStatus(ctx context.Context, dir string, s status, now int64) any {
 		last.TurnID, last.Outcome = "", ""
 	}
 	return struct {
-		CloseSource        *closeSource  `json:"close_source,omitempty"`
-		LastEvent          time.Time     `json:"last_event_time"`
-		RateLimit          rateLimitView `json:"rate_limit"`
-		Project            string        `json:"project"`
-		Job                string        `json:"job"`
-		Session            string        `json:"session"`
-		Profile            string        `json:"profile,omitempty"`
-		State              string        `json:"status"`
-		QueueReason        string        `json:"queue_reason,omitempty"`
-		Phase              string        `json:"phase"`
-		ChangedFilesSource string        `json:"changed_files_source"`
-		Turn               string        `json:"turn_id"`
-		LastCompleted      string        `json:"last_completed_turn_id,omitempty"`
-		CompletedStatus    string        `json:"last_completed_status,omitempty"`
-		turnSummary
+		CloseSource     *closeSource   `json:"close_source,omitempty"`
+		LastEvent       time.Time      `json:"last_event_time"`
+		RateLimit       rateLimitView  `json:"rate_limit"`
+		Project         string         `json:"project"`
+		Job             string         `json:"job"`
+		Session         string         `json:"session"`
+		Profile         string         `json:"profile,omitempty"`
+		State           string         `json:"status"`
+		QueueReason     string         `json:"queue_reason,omitempty"`
+		Phase           string         `json:"phase"`
+		Turn            string         `json:"turn_id"`
+		LastCompleted   string         `json:"last_completed_turn_id,omitempty"`
+		CompletedStatus string         `json:"last_completed_status,omitempty"`
+		FailedCommand   *failedCommand `json:"failed_command"`
+		PlanStep        string         `json:"plan_step"`
+		changedFilesView
 		Finished int64 `json:"completed_turns"`
 	}{
 		Project: s.Project, Job: s.Job, Session: s.Session, Profile: s.Profile, State: s.State, Phase: s.phase(ctx, dir, rate.RateLimited),
 		Turn: s.Turn, Finished: s.Finished, LastEvent: s.LastEvent, LastCompleted: last.TurnID, CompletedStatus: last.Outcome,
-		QueueReason: s.QueueReason, ChangedFilesSource: engineFileCountSource,
-		turnSummary: s.turnSummary, RateLimit: rate, CloseSource: s.CloseSource,
+		QueueReason: s.QueueReason, changedFilesView: s.changedFiles(dir),
+		FailedCommand: s.FailedCommand, PlanStep: s.PlanStep, RateLimit: rate, CloseSource: s.CloseSource,
 	}
 }
