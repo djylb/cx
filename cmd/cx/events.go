@@ -499,6 +499,7 @@ func (r *runner) finishTurn(t turn, live bool) error {
 	}
 	check := !alreadyCompleted && live && (t.Status == "completed" || t.Status == "failed") && hasAcceptance(r.c.Work)
 	r.releaseSlot()
+	r.flushUsage()
 	r.s.Turn = t.ID
 	r.s.TurnStatus = t.Status
 	if t.ID != r.s.LastCompleted {
@@ -611,10 +612,11 @@ func (r *runner) notify(m message) error {
 			r.s.Usage = next
 			if sample {
 				r.usageTurn, r.usageGeneration = e.TurnID, r.s.Generation
+				r.trackUsage()
 			}
 		}
 	case "account/rateLimits/updated":
-		r.s.update(e.RateLimits)
+		r.updateRateLimit(e.RateLimits)
 	case "error":
 		if e.Error != nil {
 			retry := e.Retry != nil && *e.Retry

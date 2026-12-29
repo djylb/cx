@@ -221,7 +221,18 @@ context_warn = 60
 usage_top = 10
 usage_turns = 4
 usage_context = 50
+quota_warn = [80, 95]
 ```
+
+### Account quota
+
+Each host records the usage percentages its engines report and the tokens its jobs use, per account. The log is under `.quota` in the node state directory, survives `cx clean` and keeps the last 12 months.
+
+`cx limits [HOST] --history day` shows the last 30 days, `--history hour` the last 48 hours, in the controller's time zone. Without `HOST` it covers every configured host. Each period lists how far every limit moved, its reset time, and the jobs with the most tokens (`usage_top`). Add `--profile NAME` for one account or `--json` for one object per host and account.
+
+`consumed_percent` belongs to the whole account, including use outside cx or on other hosts. `token_share_percent` is a job's part of the tokens recorded on that host in the period. Engines report no quota per job, so treat the share as an estimate.
+
+When an account reaches a `quota_warn` threshold, a running agent job sends its `parent` a `quota_warning` message. `cx wait --any` returns it as an `outbox` event whose `quota_warning` holds `limit_id`, `window`, `used_percent`, `threshold` and `reset_at`. On each host, a session gets one message per threshold and limit window. If an account passes several thresholds at once, only the highest is reported. New jobs take the thresholds from the controller's `usage.toml`. Use `quota_warn = []` to turn the messages off.
 
 ### Transport history
 

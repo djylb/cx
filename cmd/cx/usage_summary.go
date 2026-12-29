@@ -17,6 +17,8 @@ import (
 const defaultContextWarn = 60
 
 type usageSettings struct {
+	// QuotaWarn is nil unless configured. An empty list turns the advisory off.
+	QuotaWarn   []int   `toml:"quota_warn"`
 	ContextWarn float64 `toml:"context_warn"`
 	Top         int     `toml:"usage_top"`
 	MinTurns    int     `toml:"usage_turns"`
@@ -36,7 +38,7 @@ func loadUsageSettings() (usageSettings, error) {
 	if !validPercent(s.ContextWarn) || !validPercent(s.MinContext) || s.Top < 1 || s.MinTurns < 1 {
 		return s, errors.New("invalid usage settings")
 	}
-	return s, nil
+	return s, checkQuotaWarn(s.QuotaWarn)
 }
 
 func validPercent(v float64) bool { return v >= 0 && v <= 100 }

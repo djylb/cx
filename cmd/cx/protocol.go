@@ -459,6 +459,7 @@ type runner struct {
 	provenanceNote       string
 	provenanceWork       string
 	reads                readTracker
+	quota                quotaTracker
 	pending              string // a turn to start once the current one ended (stall recovery)
 
 	c            config

@@ -41,6 +41,7 @@ type waitCursor struct {
 type waitReport struct {
 	ResetAt         *int64         `json:"reset_at"`
 	Current         *waitJobStatus `json:"current,omitempty"`
+	QuotaWarning    *quotaWarning  `json:"quota_warning,omitempty"`
 	Host            string         `json:"host,omitempty"`
 	Project         string         `json:"project"`
 	Job             string         `json:"job"`
@@ -560,14 +561,15 @@ func selectWaitAny(ctx context.Context, root string, req waitPollRequest, baseli
 	// to another result must retain its original persisted cursor.
 	type observedJob struct {
 		*jobStateObserver
-		mail     *stateTail
-		key      string
-		floor    waitFloor
-		anchor   stateCursor
-		seen     uint64
-		mailType string
-		outbox   uint64
-		started  bool
+		mail         *stateTail
+		key          string
+		floor        waitFloor
+		anchor       stateCursor
+		seen         uint64
+		mailType     string
+		quotaWarning *quotaWarning
+		outbox       uint64
+		started      bool
 	}
 	jobs := make(map[string]*observedJob)
 	defer func() {
@@ -696,7 +698,7 @@ func selectWaitAny(ctx context.Context, root string, req waitPollRequest, baseli
 						return errJobReplaced
 					}
 					if m.Type != contextWarningMail && (!req.SkipNotices || m.Type != "send") {
-						job.outbox, job.mailType = m.Seq, m.Type
+						job.outbox, job.mailType, job.quotaWarning = m.Seq, m.Type, m.QuotaWarning
 					}
 					return nil
 				})
@@ -721,7 +723,7 @@ func selectWaitAny(ctx context.Context, root string, req waitPollRequest, baseli
 				case "terminal":
 					report.describeTerminal(ctx, job.identity, dir, s)
 				case "outbox":
-					report.OutboxType = job.mailType
+					report.OutboxType, report.QuotaWarning = job.mailType, job.quotaWarning
 				}
 				if baseline != nil {
 					if report.Event == "outbox" {

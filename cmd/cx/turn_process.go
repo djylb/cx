@@ -388,6 +388,7 @@ func recordTurnUsage(r *runner, o turnOutcome) error {
 		return err
 	}
 	r.s.Usage = usage
+	r.trackUsage()
 	r.usageTurn, r.usageGeneration = r.s.Turn, r.s.Generation
 	return nil
 }

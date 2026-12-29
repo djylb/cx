@@ -46,7 +46,7 @@ var ctlCommands = map[string]ctlCommand{
 	"integrate":    {"JOB [--turn N (--revision OID | --tree DIGEST) --module NAME ...]", "Record external integration and release selected claims, or print the job’s handoff history.", "turn revision tree module run-id"},
 	"interrupt":    {"JOB", "Stop an active turn or command.", ""},
 	"admit":        {"JOB", "Let a queued job start now, ignoring slots, the queue, the load check and min_free_bytes (at least 5 GB must be free).", ""},
-	"limits":       {"HOST [--profile NAME]\n  cx limits JOB [options]", "Read the Codex account's rate limits.", "profile"},
+	"limits":       {"HOST [--profile NAME]\n  cx limits JOB [options]\n  cx limits [HOST] --history day|hour [--profile NAME] [--json]", "Read the Codex account's rate limits, or the recorded quota history.", "profile history json"},
 	"ls":           {"[JOB]", "List jobs.", "job active finished brief json watch interval host project session all-sessions role module changeset usage usage-top usage-turns usage-context all max-bytes"},
 	"mcp":          {"JOB list|reload|login|resource|call", "Call an engine MCP operation.", ""},
 	"mirror":       {"[DIR | --project PROJECT]", "Publish a source baseline.", "project"},
@@ -170,7 +170,7 @@ func printCtlHelp(w io.Writer, op string) {
 		_, _ = fmt.Fprintln(w, "\nApply a fixed range with --since-turn N --turn M. For a single turn use --turn M --incremental.")
 		_, _ = fmt.Fprintln(w, "  --keep-path accepts the local version for this range and records the choice. The next default apply starts after M.")
 	case "limits":
-		_, _ = fmt.Fprintln(w, "\nHOST queries the configured host's default_profile or the named profile, before any job is submitted. JSON includes the actual profile and the account response in result. JOB queries the running job's account and accepts --op-id and --params. A bare configured host name selects the host. Use PROJECT/TAG for a job with the same tag. For job token totals use cx ls --usage.")
+		_, _ = fmt.Fprintln(w, "\nHOST queries the configured host's default_profile or the named profile, before any job is submitted. JSON includes the actual profile and the account response in result. JOB queries the running job's account and accepts --op-id and --params. A bare configured host name selects the host. Use PROJECT/TAG for a job with the same tag. For job token totals use cx ls --usage.\n\n--history shows how each account's usage percentage moved per day (last 30 days) or hour (last 48 hours) and which jobs used the most tokens in that time. Without HOST it covers every configured host.")
 	case "models":
 		_, _ = fmt.Fprintln(w, "\nNo job is needed. Uses the host's default_profile unless --profile is supplied. The default sandbox is workspace-write; read-only/workspace-write use isolated configuration, danger-full-access uses global configuration. Unknown model lists, efforts and defaults are null in JSON (unknown in text). Login is reported separately; unsupported means the engine has no model discovery API.")
 	case "chat", "project":
@@ -293,6 +293,7 @@ func printCtlHelp(w io.Writer, op string) {
 var ctlFlagDescriptions = map[string]string{
 	"message":         "include delivery evidence for a say receipt in a single-job wait",
 	"context-warn":    "advise at context percentage `N` (default 60, 0 disables)",
+	"history":         "group recorded quota readings by `PERIOD`: day or hour",
 	"usage":           "rank token usage by project, job and role",
 	"usage-top":       "show the top `N` entries per usage group (default 10)",
 	"usage-turns":     "flag jobs with at least `N` completed turns (default 4)",

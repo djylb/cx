@@ -32,6 +32,7 @@ type agentMail struct {
 	Acceptance     string          `json:"acceptance,omitempty"`
 	Turn           int64           `json:"turn,omitempty"`
 	ContextWarning *contextWarning `json:"context_warning,omitempty"`
+	QuotaWarning   *quotaWarning   `json:"quota_warning,omitempty"`
 	Deadline       *time.Time      `json:"deadline,omitempty"`
 	Time           time.Time       `json:"time"`
 	Type           string          `json:"type"`

@@ -330,6 +330,8 @@ Use `cx ls --usage` to see token use by project, job and role. The view flags jo
 
 When a turn reaches the context advisory threshold, `cx outbox JOB` and `cx result JOB` offer three choices. Continue, compact in place with `cx compact JOB` and continue the same job (recommended), or ask for a handoff summary and start a new job only when the task changes. Set `--context-warn N` on a new job to change the threshold. Use 0 to disable the advisory. See the [usage reference](reference.md#context-and-token-usage) for controller defaults. A successful `cx compact JOB` receipt reports `accepted`. You can send `cx say JOB TEXT` immediately. cx keeps the message in the inbox until the compaction turn ends. Follow `cx tail JOB` for the `compact/completed` event and its outcome.
 
+`cx wait --any` returns an `outbox` event with `outbox_type` `quota_warning` when the account passes 80% and 95% of a limit. Finish or hand off the important jobs first, hold back new ones, or switch models or hosts. `cx limits --history day` (or `hour`) shows how the quota moved and which jobs used the most tokens. See the [quota reference](reference.md#account-quota).
+
 Use `cx doctor HOST --json` to see the controller’s recent disconnects and reconnects alongside the current node status.
 
 ## Run many jobs at once

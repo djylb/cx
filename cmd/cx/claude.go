@@ -363,7 +363,7 @@ func (t *claudeTurns) event(r *runner, e claudeEvent) error {
 		t.result = &e
 	case "rate_limit_event":
 		if e.RateLimitInfo != nil {
-			r.s.update(e.RateLimitInfo.snapshot())
+			r.updateRateLimit(e.RateLimitInfo.snapshot())
 		}
 	}
 	return nil

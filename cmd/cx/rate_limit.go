@@ -18,8 +18,11 @@ type rateLimitStatus struct {
 }
 
 type rateLimitReading struct {
-	ResetsAt    *int64
-	UsedPercent int
+	ResetsAt *int64
+	// Window names the limit when the engine does.
+	Window             string
+	UsedPercent        int
+	WindowDurationMins int
 }
 
 // A rate limit snapshot is sparse. Null windows do not

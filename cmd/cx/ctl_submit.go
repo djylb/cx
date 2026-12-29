@@ -407,6 +407,9 @@ func ctlSubmitJob(ctx context.Context, hs endpoints, op string, o ctlOptions, re
 			}
 		}
 		req.Options = append(req.Options, "--context-warn", fmt.Sprint(settings.ContextWarn))
+		if settings.QuotaWarn != nil {
+			req.Options = append(req.Options, "--quota-warn", strings.Trim(strings.ReplaceAll(fmt.Sprint(settings.QuotaWarn), " ", ","), "[]"))
+		}
 		c := config{Effort: o.effort, Model: o.model, Network: network, Sandbox: o.sandbox, Own: o.own, JobTools: !o.noTools && eng.caps().JobTools}
 		if engineErr = c.checkEngineOptions(eng, options{input: o.input, images: o.images}, o.approval != ""); engineErr != nil {
 			return engineErr

@@ -27,6 +27,7 @@ type ctlOptions struct {
 	revision, tree, runID                                                                     string
 	lookup                                                                                    string
 	cacheReclaim, cacheToken                                                                  string
+	quotaHistory                                                                              string
 	contextWarn, usageTop, usageTurns, usageContext                                           string
 	modules, accept, keepPaths                                                                []string
 	moduleOverride, changeset, acceptTimeout                                                  string
@@ -73,7 +74,7 @@ func ctlFlags(op string, o *ctlOptions) *flag.FlagSet {
 	stringsByName := map[string]*string{
 		"cache-reclaim": &o.cacheReclaim, "cache-token": &o.cacheToken,
 		"revision": &o.revision, "tree": &o.tree, "run-id": &o.runID,
-		"context-warn": &o.contextWarn, "usage-top": &o.usageTop, "usage-turns": &o.usageTurns, "usage-context": &o.usageContext,
+		"history": &o.quotaHistory, "context-warn": &o.contextWarn, "usage-top": &o.usageTop, "usage-turns": &o.usageTurns, "usage-context": &o.usageContext,
 		"module-override": &o.moduleOverride, "changeset": &o.changeset, "accept-timeout": &o.acceptTimeout,
 		"type": &o.kind, "mention": &o.mention, "repo": &o.repo,
 		"engine": &o.engine, "model": &o.model, "effort": &o.effort,

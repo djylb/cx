@@ -40,9 +40,16 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 			return ctlUsage(op, errors.New("outbox needs JOB or --any [--project P]"))
 		}
 	default:
+		if op == "limits" && wantsQuotaHistory(args) {
+			hs, e := loadEndpoints()
+			if e != nil {
+				return e
+			}
+			return ctlQuotaHistory(ctx, hs, args)
+		}
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 			if op == "limits" {
-				return ctlUsage(op, errors.New("limits requires a HOST or JOB"))
+				return ctlUsage(op, errors.New("limits requires a HOST, a JOB or --history"))
 			}
 			return ctlUsage(op, fmt.Errorf("%s requires a job", op))
 		}

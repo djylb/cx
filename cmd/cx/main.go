@@ -50,6 +50,7 @@ const dangerFullAccess = "danger-full-access"
 type config struct {
 	RequiredCapability                  commandRequirement `json:"required_capability,omitempty"`
 	ContextWarn                         *float64           `json:"context_warn,omitempty"`
+	QuotaWarn                           []int              `json:"quota_warn,omitzero"`
 	Work                                *moduleWork        `json:"work,omitempty"`
 	Preamble                            string             `json:"preamble,omitempty"`
 	secret                              *secretFilter
@@ -447,6 +448,9 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 	if op == "account-limits" {
 		return accountLimitsCLI(ctx, fs, &root, args[1:])
 	}
+	if op == "quota-history" {
+		return quotaHistoryCLI(fs, &root, args[1:])
+	}
 	if op == "facts" || op == "notes" {
 		return hostInfoCLI(ctx, op, fs, &root, args[1:])
 	}
@@ -580,6 +584,10 @@ func runNodeWithRegistration(ctx context.Context, args []string, directSubmit bo
 			if parseErr == nil {
 				c.ContextWarn = &threshold
 			}
+			return parseErr
+		})
+		fs.Func("quota-warn", "comma-separated account usage percentages for an advisory (empty disables)", func(value string) (parseErr error) {
+			c.QuotaWarn, parseErr = parseQuotaWarn(value)
 			return parseErr
 		})
 		fs.StringVar(&moduleWorkFile, "module-work-file", "", "submitted job metadata file")
