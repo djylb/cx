@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,6 +39,9 @@ func ctlForward(ctx context.Context, op string, args []string) error {
 		}
 		if o.any && len(o.pos) != 0 || !o.any && (len(o.pos) != 1 || o.project != "") {
 			return ctlUsage(op, errors.New("outbox needs JOB or --any [--project P]"))
+		}
+		if !o.any && (o.active || len(o.hosts) != 0) {
+			return ctlUsage(op, errors.New("--active and --host require --any"))
 		}
 	default:
 		if op == "limits" && wantsQuotaHistory(args) {
@@ -490,37 +494,7 @@ func ctlOutbox(ctx context.Context, hs endpoints, o ctlOptions) error {
 		return e
 	}
 	if o.any && len(o.pos) == 0 {
-		var failed bool
-		var board []outboxRow
-		for _, name := range hs.names() {
-			h, e := hs.get(name)
-			if e == nil {
-				var r reply
-				r, e = h.call(ctx, 30*time.Second, "outbox-all", name, o.project, o.since)
-				if e == nil && r.code == 0 && (o.to != "" || o.latest) {
-					board, e = appendOutboxRows(board, r.data, o.to)
-				} else if e == nil {
-					e = r.output()
-				}
-			}
-			if e != nil {
-				diagnosticf("%v %v\n", name, e)
-				failed = true
-			}
-		}
-		if o.latest {
-			board = latestPerJob(board)
-		}
-		enc := json.NewEncoder(os.Stdout)
-		for _, row := range board {
-			if e := enc.Encode(row.raw); e != nil {
-				return e
-			}
-		}
-		if failed {
-			return ctlExit(1)
-		}
-		return nil
+		return ctlOutboxAll(ctx, hs, o)
 	}
 	name, id, e := resolveJob(ctx, o.pos[0])
 	if e != nil {
@@ -540,9 +514,61 @@ func ctlOutbox(ctx context.Context, hs endpoints, o ctlOptions) error {
 	return emitRows(r.data, "source_job", o.pos[0])
 }
 
+// ctlOutboxAll reads every selected host at once and prints in host order.
+func ctlOutboxAll(ctx context.Context, hs endpoints, o ctlOptions) error {
+	names := o.hosts
+	if len(names) == 0 {
+		names = hs.names()
+	}
+	names, err := hs.selectedNames(names)
+	if err != nil {
+		return ctlUsage("outbox", err)
+	}
+	replies := make([]hostReply, len(names))
+	var calls sync.WaitGroup
+	for i, name := range names {
+		calls.Go(func() {
+			args := []string{"outbox-all", name, o.project, o.since}
+			if o.active {
+				args = append(args, "active")
+			}
+			replies[i].r, replies[i].e = hs[name].call(ctx, 30*time.Second, args...)
+		})
+	}
+	calls.Wait()
+	var failed bool
+	var board []outboxRow
+	for i, name := range names {
+		r, e := replies[i].r, replies[i].e
+		if e == nil && r.code == 0 && (o.to != "" || o.latest) {
+			board, e = appendOutboxRows(board, r.data, o.to)
+		} else if e == nil {
+			e = r.output()
+		}
+		if e != nil {
+			diagnosticf("%v %v\n", name, e)
+			failed = true
+		}
+	}
+	if o.latest {
+		board = latestPerJob(board)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	for _, row := range board {
+		if e := enc.Encode(row.raw); e != nil {
+			return e
+		}
+	}
+	if failed {
+		return ctlExit(1)
+	}
+	return nil
+}
+
 func nodeOutboxAll(ctx context.Context, a []string) error {
-	if len(a) != 3 {
-		return errors.New("outbox-all HOST PROJECT SINCE")
+	active := len(a) == 4 && a[3] == "active"
+	if len(a) != 3 && !active {
+		return errors.New("outbox-all HOST PROJECT SINCE [active]")
 	}
 	root, e := stateRoot()
 	if e != nil {
@@ -552,28 +578,38 @@ func nodeOutboxAll(ctx context.Context, a []string) error {
 	if e != nil {
 		return e
 	}
-	return scanJobs(ctx, root, a[1], "", func(s status) (bool, error) {
+	// Jobs are read concurrently; only the ordered visit writes the output.
+	return mapSelectedJobs(ctx, root, a[1], "", nil, nil, func(s status) ([]byte, bool, error) {
+		if active && s.final {
+			return nil, false, nil
+		}
 		id := s.Job
 		if s.Project != "" {
 			id = s.Project + "/" + id
 		}
-		dir, e := jobDir(root, id)
-		if e != nil {
-			return false, e
+		dir, err := jobDir(root, id)
+		if err != nil {
+			return nil, false, err
 		}
 		identity, _, _, err := captureJobIdentity(dir)
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
 		if replayErr := replayTurnEvents(ctx, dir, s, identity, false); replayErr != nil {
 			diagnosticf("cx: supplement outbox for %s: %v\n", id, replayErr)
 		}
-		return false, readMail(dir, since, func(m agentMail) error {
-			return json.NewEncoder(os.Stdout).Encode(struct {
+		var lines bytes.Buffer
+		enc := json.NewEncoder(&lines)
+		err = readMail(dir, since, func(m agentMail) error {
+			return enc.Encode(struct {
 				Source string `json:"source_job"`
 				agentMail
 			}{Source: a[0] + ":" + id, agentMail: m})
 		})
+		return lines.Bytes(), lines.Len() > 0, err
+	}, func(lines []byte) (bool, error) {
+		_, err := os.Stdout.Write(lines)
+		return false, err
 	})
 }
 

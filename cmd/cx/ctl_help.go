@@ -52,7 +52,7 @@ var ctlCommands = map[string]ctlCommand{
 	"mirror":       {"[DIR | --project PROJECT]", "Publish a source baseline.", "project"},
 	"models":       {"HOST [--engine ENGINE] [--profile NAME] [--sandbox MODE] [--json]", "List models and reasoning efforts reported by an execution host's engines.", "engine profile sandbox json"},
 	"node":         {"COMMAND [ARGS ...]", "Run an execution-node command.", ""},
-	"outbox":       {"JOB [--since N]\n  cx outbox --any [--project PROJECT] [--since N] [--to TARGET] [--latest]", "Read job messages after a sequence.", "any project since to latest"},
+	"outbox":       {"JOB [--since N]\n  cx outbox --any [--active] [--host HOST] [--project PROJECT] [--since N] [--to TARGET] [--latest]", "Read job messages after a sequence.", "any active host project since to latest"},
 	"overview":     {"", "Summarize jobs and project channels.", "json project session all max-bytes"},
 	"patch":        {"JOB", "Show collected patch statistics or contents.", "turn since-turn incremental refresh full repo max-bytes"},
 	"plan":         {"JOB", "Read recorded plan events.", ""},
@@ -404,6 +404,9 @@ func ctlFlagHelp(op, key string) string {
 			return "query one `ENGINE`: " + strings.Join(engineNames(), " or ") + " (defaults to all)"
 		}
 	case "active":
+		if op == "outbox" {
+			return "with --any, read only jobs that have not ended"
+		}
 		return "list running, queued, submitting and waiting jobs (all hosts and sessions by default)"
 	case "from-start":
 		if op == "wait" {
