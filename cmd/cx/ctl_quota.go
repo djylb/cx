@@ -273,17 +273,17 @@ func (r quotaReport) write(out io.Writer) error {
 	for _, period := range r.Periods {
 		b.WriteString("  " + period.Start.Format(layout) + "\n")
 		for _, use := range period.Limits {
-			fmt.Fprintf(&b, "    %s: %d%% -> %d%%, consumed %d%%", use.label(), use.From, use.Used, use.Consumed)
+			_, _ = fmt.Fprintf(&b, "    %s: %d%% -> %d%%, consumed %d%%", use.label(), use.From, use.Used, use.Consumed)
 			if use.ResetAt != nil {
 				b.WriteString(", resets " + time.Unix(*use.ResetAt, 0).In(period.Start.Location()).Format("2006-01-02 15:04"))
 			}
 			b.WriteString("\n")
 		}
 		for _, job := range period.Jobs {
-			fmt.Fprintf(&b, "    %5.1f%% of tokens  %s  (total %d, cached %d, fresh %d, output %d)\n", job.Share, job.Job, job.Total, job.Cached, job.Fresh, job.Output)
+			_, _ = fmt.Fprintf(&b, "    %5.1f%% of tokens  %s  (total %d, cached %d, fresh %d, output %d)\n", job.Share, job.Job, job.Total, job.Cached, job.Fresh, job.Output)
 		}
 		if period.Omitted > 0 {
-			fmt.Fprintf(&b, "    and %d more jobs\n", period.Omitted)
+			_, _ = fmt.Fprintf(&b, "    and %d more jobs\n", period.Omitted)
 		}
 	}
 	_, err := io.WriteString(out, b.String())

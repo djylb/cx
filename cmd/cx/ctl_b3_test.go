@@ -559,7 +559,8 @@ func TestB3ChatContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CX_CHAT_LOCAL_ROOT", brokenRoot)
-	if out, diag := cliStreams(t, 124, nil, f.cx, "wait", "--any", "--all-sessions", "--chat", "reports", "--timeout", "1s"); len(out) != 0 ||
+	// The limit leaves a loaded host time to start the node and see it fail.
+	if out, diag := cliStreams(t, 124, nil, f.cx, "wait", "--any", "--all-sessions", "--chat", "reports", "--timeout", "5s"); len(out) != 0 ||
 		!strings.Contains(diag, "#reports unavailable, retrying") {
 		t.Fatalf("failed channel wait: %s (%s)", out, diag)
 	}

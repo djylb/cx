@@ -48,7 +48,7 @@ func (q *quotaTokens) add(o quotaTokens) {
 	q.Output += o.Output
 }
 
-func (q quotaTokens) minus(o quotaTokens) quotaTokens {
+func (q *quotaTokens) minus(o quotaTokens) quotaTokens {
 	return quotaTokens{q.Total - o.Total, q.Cached - o.Cached, q.Fresh - o.Fresh, q.Output - o.Output}
 }
 
@@ -111,8 +111,9 @@ type quotaTracker struct {
 func defaultQuotaWarn() []int { return []int{80, 95} }
 
 func parseQuotaWarn(value string) ([]int, error) {
-	out := []int{}
-	for part := range strings.SplitSeq(value, ",") {
+	parts := strings.Split(value, ",")
+	out := make([]int, 0, len(parts)) // Empty turns the advisory off; nil would mean the default.
+	for _, part := range parts {
 		if part = strings.TrimSpace(part); part == "" {
 			continue
 		}

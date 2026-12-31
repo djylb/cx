@@ -31,7 +31,7 @@ func quotaReadingOf(percent int, reset int64) rateLimitSnapshot {
 
 func quotaNotices(t *testing.T, r *runner) []int {
 	t.Helper()
-	out := []int{}
+	var out []int
 	err := readMail(r.dir, 0, func(m agentMail) error {
 		if m.Type == quotaWarningMail {
 			out = append(out, m.QuotaWarning.Threshold)

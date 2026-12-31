@@ -59,7 +59,7 @@ type turnResult struct {
 }
 
 // changedFiles counts the files in the sealed patch. Results without a snapshot have none.
-func (m turnResult) changedFiles() (int, bool) {
+func (m *turnResult) changedFiles() (int, bool) {
 	count := 0
 	for _, repo := range m.Repositories {
 		count += repo.Files
