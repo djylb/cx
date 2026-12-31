@@ -77,7 +77,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		"snap_publish.go": {"snapPrerequisites": 2, "snapArchive": 2, "writeSnapshotArchive": 1,
 			"receivePacket": 1, "sendPacket": 1},
 		"statelog_unix.go":  {"openJobFile": 1},
-		"tracking_linux.go": {"procStat": 1, "scanProcesses": 2, "signalMember": 1},
+		"tracking_linux.go": {"procStat": 1, "scanProcess": 3, "signalMember": 1},
 		"ctl_transport.go":  {"loadEndpoints": 1},  // The user's hosts.toml.
 		"worker_unit.go":    {"hostingService": 1}, // /proc/self/cgroup.
 	}
@@ -88,7 +88,7 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	boundary := map[string]bool{"openJobFile": true, "planRefresh": true, "installPlans": true, // refresh edits only the private checkout
 		"atomicWrite": true, "atomicWriteHint": true, "writeJSON": true,
 		"platformFacts": true, "cpuTimes": true, "osVersion": true, "fingerprint": true, "fileHash": true,
-		"hostingService": true, "procStat": true, "scanProcesses": true, "signalMember": true,
+		"hostingService": true, "procStat": true, "scanProcess": true, "signalMember": true,
 		"preinstallDoctor": true, "installNode": true, "receiveTask": true, "cacheNode": true,
 		"submitScript": true, "rememberRoute": true, "loadEndpoints": true,
 		"controller": true, "nodeCLI": true, "transportCommand": true, "retire": true,

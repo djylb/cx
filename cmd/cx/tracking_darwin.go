@@ -47,6 +47,28 @@ func darwinArgs(raw []byte, run string) (string, bool, bool) {
 	}
 	return strings.Join(argv, " "), marked(rest, run), len(bytes.Trim(rest, "\x00")) != 0
 }
+
+// execing reports whether the arguments of one of this user's processes are missing
+// because exec is replacing its program. EIO appears only then. EINVAL can also be
+// permanent, so it counts only for a process that has just started.
+func execing(k *unix.KinfoProc, err error) bool {
+	if int(k.Eproc.Ucred.Uid) != os.Getuid() {
+		return false
+	}
+	return errors.Is(err, unix.EIO) || errors.Is(err, unix.EINVAL) && time.Since(time.Unix(0, k.Proc.P_starttime.Nano())) < 5*time.Second
+}
+
+func scanProcess(k *unix.KinfoProc, run string) process {
+	p := process{PID: int(k.Proc.P_pid), PPID: int(k.Eproc.Ppid), Start: birth(k), Command: unix.ByteSliceToString(k.Proc.P_comm[:])}
+	raw, err := unix.SysctlRaw("kern.procargs2", p.PID)
+	cmd, member, ok := darwinArgs(raw, run)
+	p.Marked, p.Unreadable, p.execing = member, err != nil || !ok, execing(k, err)
+	if cmd != "" {
+		p.Command = cmd
+	}
+	return p
+}
+
 func scanProcesses(run string, v *inventory) map[int]process {
 	m := map[int]process{}
 	rows, err := unix.SysctlKinfoProcSlice("kern.proc.all")
@@ -79,23 +101,15 @@ func scanProcesses(run string, v *inventory) map[int]process {
 		}
 	}
 	for _, k := range rows {
-		pid := int(k.Proc.P_pid)
-		if pid <= 1 || k.Proc.P_stat == 5 {
+		if k.Proc.P_pid <= 1 || k.Proc.P_stat == 5 {
 			continue
 		}
-		p := process{PID: pid, PPID: int(k.Eproc.Ppid), Start: birth(&k), Command: unix.ByteSliceToString(k.Proc.P_comm[:])}
-		raw, err := unix.SysctlRaw("kern.procargs2", pid)
-		cmd, member, ok := darwinArgs(raw, run)
-		if err != nil || !ok {
-			p.Unreadable = true
+		p := scanProcess(&k, run)
+		if p.Unreadable {
 			v.Unreadable++
 		}
-		if cmd != "" {
-			p.Command = cmd
-		}
-		p.Marked = member
-		if !member || sameProcess(p.Start, processStart(pid)) {
-			m[pid] = p
+		if !p.Marked || sameProcess(p.Start, processStart(p.PID)) {
+			m[p.PID] = p
 		}
 	}
 	return m

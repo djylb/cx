@@ -23,6 +23,7 @@ type process struct {
 	Unreadable bool   `json:"metadata_unreadable,omitempty"`
 	Marked     bool   `json:"run_marked"`
 	jobObject  bool
+	execing    bool          // exec is replacing the program, so the run marker cannot be read yet
 	cpu        time.Duration // user plus system CPU time; zero where the platform does not report it
 }
 type inventory struct {
@@ -30,6 +31,7 @@ type inventory struct {
 	Warning    string    `json:"warning,omitempty"`
 	Processes  []process `json:"processes"`
 	Unreadable int       `json:"unreadable"`
+	execing    int
 }
 
 func (c *config) mark(cmd *exec.Cmd, dir string) {
@@ -69,6 +71,9 @@ func (r *runner) inventory() inventory {
 	for _, p := range all {
 		if p.PID == root && sameProcess(r.s.RunnerStart, p.Start) {
 			continue
+		}
+		if p.execing {
+			v.execing++
 		}
 		// Every link belongs to the same snapshot. Guard against cycles and
 		// parent PID reuse while the platform process table was being read.
@@ -211,8 +216,13 @@ func (r *runner) reapMarked(immediate bool, note func(string) error) error {
 	// Escalation is driven by when each signal was sent, never by how often
 	// the loop runs: a slow inventory scan must not skip the forced signal.
 	const termGrace, killGrace = 10 * time.Second, 10 * time.Second
+	// A process hides its environment for a moment while exec replaces its
+	// program. Look again before concluding that it does not belong to the run.
+	const execGrace = 5 * time.Second
+	begun := time.Now()
 	sent := map[processIdentity]time.Time{}
 	killed := map[processIdentity]time.Time{}
+	unsent := map[processIdentity]bool{} // the last signal failed and is due again
 	deadline := time.Now().Add(30 * time.Second)
 	if err := reclaimTrackedJob(r.c.RunID); err != nil {
 		logErr = errors.Join(logErr, err, note(err.Error()))
@@ -239,21 +249,27 @@ func (r *runner) reapMarked(immediate bool, note func(string) error) error {
 				if now.Sub(killedAt) > killGrace {
 					return errors.Join(logErr, fmt.Errorf("pid %d still present during reap; retry", p.PID))
 				}
-				continue
+				if !unsent[key] {
+					continue
+				}
 			}
 			termAt, already := sent[key]
 			force := immediate || runtime.GOOS == "windows" || now.After(deadline) || (already && now.Sub(termAt) >= termGrace)
-			if already && !force {
+			if already && !force && !unsent[key] {
 				continue
 			}
 			if !already {
 				sent[key] = now
 			}
-			if force {
+			if _, ok := killed[key]; force && !ok {
 				killed[key] = now
 			}
 			err := signalMember(p, force, r.c.RunID)
-			logErr = errors.Join(logErr, note(fmt.Sprintf("pid=%d force=%t result=%v", p.PID, force, err)))
+			retry := unsent[key]
+			unsent[key] = err != nil && !errors.Is(err, os.ErrProcessDone)
+			if !retry || !unsent[key] {
+				logErr = errors.Join(logErr, note(fmt.Sprintf("pid=%d force=%t result=%v", p.PID, force, err)))
+			}
 		}
 		for key, at := range sent {
 			if killedAt, ok := killed[key]; ok {
@@ -263,7 +279,7 @@ func (r *runner) reapMarked(immediate bool, note func(string) error) error {
 				active++
 			}
 		}
-		if active == 0 {
+		if active == 0 && (view.execing == 0 || time.Since(begun) > execGrace) {
 			return errors.Join(logErr, note(fmt.Sprintf("finished signalled=%d unreadable=%d %s", len(sent), view.Unreadable, view.Warning)))
 		}
 		time.Sleep(100 * time.Millisecond)

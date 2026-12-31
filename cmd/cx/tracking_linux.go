@@ -35,6 +35,31 @@ func procStat(pid int) (p process) {
 	return
 }
 func processStart(pid int) uint64 { return procStat(pid).Start }
+
+// kthreadd is the parent of every kernel thread. Those never have an environment or arguments.
+const kthreadd = 2
+
+func scanProcess(pid int, run string) process {
+	p := procStat(pid)
+	if p.Start == 0 {
+		return p
+	}
+	prefix := "/proc/" + strconv.Itoa(pid) + "/"
+	env, err := os.ReadFile(prefix + "environ")
+	p.Unreadable = err != nil && !os.IsNotExist(err)
+	b, _ := os.ReadFile(prefix + "cmdline")
+	if err == nil && len(env) == 0 {
+		if len(b) != 0 {
+			env, _ = os.ReadFile(prefix + "environ") // exec may have finished in between
+		} else {
+			p.execing = pid != kthreadd && p.PPID != kthreadd
+		}
+	}
+	p.Marked = marked(env, run)
+	p.Command = strings.ReplaceAll(strings.TrimRight(string(b), "\x00"), "\x00", " ")
+	return p
+}
+
 func scanProcesses(run string, v *inventory) map[int]process {
 	m := map[int]process{}
 	d, err := os.ReadDir("/proc")
@@ -48,19 +73,13 @@ func scanProcesses(run string, v *inventory) map[int]process {
 		if err != nil {
 			continue
 		}
-		p := procStat(pid)
+		p := scanProcess(pid, run)
 		if p.Start == 0 {
 			continue
 		}
-		prefix := "/proc/" + e.Name() + "/"
-		env, err := os.ReadFile(prefix + "environ")
-		if err != nil && !os.IsNotExist(err) {
-			p.Unreadable = true
+		if p.Unreadable {
 			v.Unreadable++
 		}
-		p.Marked = marked(env, run)
-		b, _ := os.ReadFile(prefix + "cmdline")
-		p.Command = strings.ReplaceAll(strings.TrimRight(string(b), "\x00"), "\x00", " ")
 		if sameProcess(p.Start, processStart(pid)) {
 			m[pid] = p
 		}
