@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,8 @@ func TestScanRecognizesProcessDuringExec(t *testing.T) {
 	}
 	const run = "reexec"
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), "CXRUN_RUN="+run, reexecEnv+"="+strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
+	// A long environment takes several reads, and exec can cut them short.
+	cmd.Env = append(os.Environ(), "CX_TEST_PADDING="+strings.Repeat("x", 16<<10), "CXRUN_RUN="+run, reexecEnv+"="+strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

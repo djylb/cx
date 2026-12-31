@@ -45,14 +45,20 @@ func scanProcess(pid int, run string) process {
 		return p
 	}
 	prefix := "/proc/" + strconv.Itoa(pid) + "/"
-	env, err := os.ReadFile(prefix + "environ")
-	p.Unreadable = err != nil && !os.IsNotExist(err)
-	b, _ := os.ReadFile(prefix + "cmdline")
-	if err == nil && len(env) == 0 {
-		if len(b) != 0 {
-			env, _ = os.ReadFile(prefix + "environ") // exec may have finished in between
-		} else {
+	var env, b []byte
+	for range 3 {
+		var err error
+		env, err = os.ReadFile(prefix + "environ")
+		p.Unreadable = err != nil && !os.IsNotExist(err)
+		b, _ = os.ReadFile(prefix + "cmdline")
+		if err != nil || len(env) != 0 && env[len(env)-1] == 0 {
+			break
+		}
+		// Exec empties the environment or cuts a read of it short. It hides the
+		// arguments too; if they are back, read the environment again.
+		if len(b) == 0 {
 			p.execing = pid != kthreadd && p.PPID != kthreadd
+			break
 		}
 	}
 	p.Marked = marked(env, run)
