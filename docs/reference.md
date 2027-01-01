@@ -240,6 +240,8 @@ When an account reaches a `quota_warn` threshold, a running agent job sends its 
 
 The controller records host disconnects and reconnects in `transport/HOST.log` under the controller cache (`$CX_HOME`, or the user cache directory's `cx` folder). Each UTC record includes the host and reason. A reconnect records the elapsed outage in milliseconds. Each file is capped at 256 KiB and the controller keeps one previous file. `cx doctor HOST` shows the last ten records in `recent_transport`, including when the node is unreachable.
 
+After three connections in a row fail, `cx wait`, `cx ls`, `cx hosts` and `cx web` share a retry interval for that host across all cx processes of the controller. It starts at 5 seconds and doubles up to one minute, and one process tries at a time. An error then names the time of the next attempt. Submissions, job controls, `cx doctor HOST` and listings that name the host, such as `cx ls --host HOST`, always try it, and any answer ends the interval. The record is `transport/HOST.retry`.
+
 ## Engine capabilities
 
 | Capability | Codex (`codex`, default) | Claude Code (`claude`) | OpenCode (`opencode`) | Antigravity (`agy`) |

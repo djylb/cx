@@ -60,6 +60,8 @@ func ctlHosts(ctx context.Context, args []string) error {
 	names := hs.names()
 	if len(o.pos) == 1 {
 		names = o.pos
+	} else {
+		ctx = withSharedRetry(ctx)
 	}
 	for _, name := range names {
 		if _, err = hs.get(name); err != nil {

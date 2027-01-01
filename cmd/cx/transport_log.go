@@ -183,6 +183,9 @@ func (p *transportProcess) noteTransport(ready bool, err error) {
 		return
 	}
 	reason, observed := transportFailure(p.remote, ready, err)
+	if retryErr := p.noteRetry(ready, reason, err); retryErr != nil {
+		diagnosticf("cx: %s retry record: %v\n", p.host, retryErr)
+	}
 	if !observed || reason == "" && !ready {
 		return
 	}

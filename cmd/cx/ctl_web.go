@@ -142,6 +142,7 @@ func queryWebState(ctx context.Context, exe string) webState {
 
 func queryWebRows(ctx context.Context, exe string, args ...string) ([]fields, []string) {
 	cmd := exec.CommandContext(ctx, exe, args...)
+	endOnCancel(cmd)
 	cmd.WaitDelay = 5 * time.Second
 	var out, diag bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &diag

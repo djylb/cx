@@ -78,7 +78,7 @@ func waitRPC(ctx context.Context, h endpoint, limit, budget time.Duration, op st
 	if op == "wait-poll" && h.observationRelay != nil {
 		opts.observation = "cx wait: " + h.name
 	}
-	r, err := h.invokeWithOptions(attempt, limit+2*time.Second, opts, op, string(b))
+	r, err := h.invokeWithOptions(withSharedRetry(attempt), limit+2*time.Second, opts, op, string(b))
 	if err != nil {
 		return reply{}, waitUnavailable{fmt.Errorf("%s: %w", op, err)}
 	}

@@ -380,6 +380,10 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 		// A local project is only a default for channel tips.
 		chatProject, _ = defaultProject(ctx)
 	}
+	listCtx := ctx
+	if len(o.hosts) == 0 && len(o.pos) == 0 {
+		listCtx = withSharedRetry(ctx)
+	}
 	prev := map[string]string{}
 	reportedCacheWarning := map[string]bool{}
 	header := true
@@ -429,7 +433,7 @@ func displayHosts(ctx context.Context, hs endpoints, op string, o ctlOptions) er
 				callCtx, cancel := ctx, context.CancelFunc(func() {})
 				if op == "ls" || op == "overview" {
 					// A slow host falls back to its cached snapshot instead of holding up every other host.
-					callCtx, cancel = context.WithTimeout(ctx, hostListingDeadline)
+					callCtx, cancel = context.WithTimeout(listCtx, hostListingDeadline)
 				}
 				var r reply
 				if listingSession != "" {

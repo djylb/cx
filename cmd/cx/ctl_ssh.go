@@ -322,7 +322,8 @@ func sshRouteFailure(err error, diag string) (interrupted, identityRejected bool
 // silence clock. Only those clocks can produce errWireSilence.
 func runWithActivity(ctx context.Context, cmd *transportProcess, cancel context.CancelFunc, connect, idle time.Duration, out, diag io.Writer, onReady func(), connectUntilReady bool) (ready bool, err error) {
 	activity := make(chan struct{}, 1)
-	var active, final atomic.Bool
+	final := &cmd.answered
+	var active atomic.Bool
 	// Only the controller can distinguish a silent relay from an acknowledged node.
 	// Preserve the error chain used for exit codes, retry and transport history.
 	defer func() {
@@ -337,8 +338,8 @@ func runWithActivity(ctx context.Context, cmd *transportProcess, cancel context.
 		}
 		err = fmt.Errorf("%s: %w", phase, err)
 	}()
-	cmd.Stdout = &progressWriter{dst: out, activity: activity, active: &active, final: &final}
-	cmd.Stderr = &progressWriter{dst: diag, activity: activity, active: &active, final: &final, stderr: true}
+	cmd.Stdout = &progressWriter{dst: out, activity: activity, active: &active, final: final}
+	cmd.Stderr = &progressWriter{dst: diag, activity: activity, active: &active, final: final, stderr: true}
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = time.Second
 	}
@@ -403,6 +404,9 @@ type transportProcess struct {
 	ctx               context.Context
 	master            sshMaster
 	session           *os.File
+	started           time.Time
+	proxies           []process
+	unanswered        *time.Timer
 	watchRequest      []byte
 	watchInput        *os.File
 	connect, idle     time.Duration
@@ -410,6 +414,7 @@ type transportProcess struct {
 	longSession       bool
 	remote            bool
 	connectUntilReady bool
+	answered          atomic.Bool
 }
 
 func (p *transportProcess) releaseSession() {
@@ -446,6 +451,8 @@ func (p *transportProcess) startTransport() (err error) {
 	if err = p.ctx.Err(); err != nil {
 		return err
 	}
+	p.watchCancel()
+	p.started = timeshim.Or(contextClock(p.ctx)).Now()
 	if p.watchRequest != nil {
 		rd, wr, e := os.Pipe()
 		if e != nil {
@@ -468,6 +475,12 @@ func (p *transportProcess) waitTransport() error {
 	if p.watchInput != nil {
 		defer closeBestEffort(p.watchInput)
 	}
+	defer func() {
+		if p.unanswered != nil {
+			p.unanswered.Stop()
+		}
+		p.endProxies()
+	}()
 	return p.Wait()
 }
 

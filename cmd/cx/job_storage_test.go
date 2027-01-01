@@ -44,13 +44,14 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 		// Context output is published as one immutable directory per baseline.
 		"runner_modules.go": {"prepareModuleContexts": 1},
 		// Controller transport history rotates complete private log files.
-		"transport_log.go": {"recordTransportSample": 1},
-		"ctl_route.go":     {"rememberRoute": 1},
-		"ctl_transfer.go":  {"receiveTask": 1},
-		"snap_publish.go":  {"snapPrerequisites": 1, "snapArchive": 1, "recordPublishedGroups": 1},
-		"wait_any.go":      {"updateWaitCursor": 1, "registerWaitObserver": 1}, // Controller cursor and observer record.
-		"ctl_refresh.go":   {"ctlRefresh": 2},                                  // Controller-local pending refresh request.
-		"node_refresh.go":  {"refreshCheckout": 1, "commitRefresh": 1},         // Private checkout baseline marker and input.
+		"transport_log.go":   {"recordTransportSample": 1},
+		"transport_retry.go": {"updateTransportRetry": 1}, // Controller-private retry record, replaced under its own lock.
+		"ctl_route.go":       {"rememberRoute": 1},
+		"ctl_transfer.go":    {"receiveTask": 1},
+		"snap_publish.go":    {"snapPrerequisites": 1, "snapArchive": 1, "recordPublishedGroups": 1},
+		"wait_any.go":        {"updateWaitCursor": 1, "registerWaitObserver": 1}, // Controller cursor and observer record.
+		"ctl_refresh.go":     {"ctlRefresh": 2},                                  // Controller-local pending refresh request.
+		"node_refresh.go":    {"refreshCheckout": 1, "commitRefresh": 1},         // Private checkout baseline marker and input.
 	}
 	// Module contexts and turn metadata use exclusive staging files and
 	// immutable links. Read histories derive from turn references. Frozen

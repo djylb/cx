@@ -687,6 +687,9 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 	}
 	const maxAttempts = 4
 	var outage time.Time
+	if err := h.awaitSharedRetry(parent, true); err != nil {
+		return reply{}, err
+	}
 	for i := 0; ; i++ {
 		started := time.Now()
 		attempt, stop := context.WithCancel(ctx)
@@ -750,7 +753,7 @@ func (h endpoint) invokeWithOptions(parent context.Context, per time.Duration, o
 				continue
 			}
 		}
-		if !opts.replay || i+1 >= maxAttempts || ctx.Err() != nil || h.SSH == "" {
+		if !opts.replay || i+1 >= maxAttempts || ctx.Err() != nil || h.SSH == "" || h.awaitSharedRetry(parent, false) != nil {
 			if !opts.diagnose {
 				return reply{}, fmt.Errorf("%w: %s%v %s", ctlExit(9), h.unreachable(err, diag.String(), i+1), err, cleanDiag(diag.Bytes()))
 			}
