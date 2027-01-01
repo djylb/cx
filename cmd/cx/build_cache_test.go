@@ -219,6 +219,59 @@ func TestCacheEvictsOnlyRegisteredTreesOnStateMount(t *testing.T) {
 	}
 }
 
+// A volume can get another device number each time it is attached.
+func reattachedKey(key string) string {
+	_, file, _ := strings.Cut(key, ":")
+	return "fffff:" + file
+}
+
+func TestCacheRegistrationSurvivesDeviceChange(t *testing.T) {
+	root := t.TempDir()
+	prepareCacheFixture(t, root, "p", "reattached")
+	prepareCacheFixture(t, root, "p", "replaced")
+	partition := filepath.Join(goBuildPartitions, "reattached")
+	for _, dir := range []string{packageCachePath(root), filepath.Join(root, "cache", goBuildPartitions)} {
+		if err := ensureCacheDir(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := prepareCacheEntry(root, partition); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := shareCache(goBuildLease(root, "reattached"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBestEffort(lease)
+	for rel, suffix := range map[string]string{
+		filepath.Join("cargo-target", "p", "reattached"): "",
+		filepath.Join("cargo-target", "p", "replaced"):   "0",
+		partition: "",
+	} {
+		var id cacheIdentity
+		if err := readJSON(cacheRecord(root, rel), &id); err != nil {
+			t.Fatal(err)
+		}
+		makeCacheFixture(t, filepath.Join(root, "cache", rel), 1000)
+		id.Directory = reattachedKey(id.Directory) + suffix
+		if err := writeJSON(cacheRecord(root, rel), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := trimCaches(t.Context(), root, 0, func() diskStatus { return diskStatus{} }); err != nil {
+		t.Fatal(err)
+	}
+	for path, kept := range map[string]bool{
+		filepath.Join(cargoCachePath(root), "p", "reattached"): false,
+		filepath.Join(cargoCachePath(root), "p", "replaced"):   true,
+		filepath.Join(root, "cache", partition):                false,
+	} {
+		if _, err := os.Stat(path); (err == nil) != kept {
+			t.Errorf("%s kept = %v, want %v", path, err == nil, kept)
+		}
+	}
+}
+
 func TestCacheDeletionLeavesPublicationUnlocked(t *testing.T) {
 	root := t.TempDir()
 	prepareCacheFixture(t, root, "p", "repo")

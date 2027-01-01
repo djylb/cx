@@ -594,9 +594,10 @@ func selectWaitAny(ctx context.Context, root string, req waitPollRequest, baseli
 				return false, false, err
 			}
 			before := baseline[id]
-			if before.DirKey != key {
-				before = waitCursor{DirKey: key}
+			if !sameDirectoryKey(before.DirKey, key) {
+				before = waitCursor{}
 			}
+			before.DirKey = key
 			job := jobs[dir]
 			if job != nil && key != job.key {
 				closeBestEffort(job.jobStateObserver)

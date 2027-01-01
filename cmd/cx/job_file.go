@@ -66,6 +66,16 @@ func captureJobIdentityWithStatus(dir string, read func(string) (status, stateCu
 	return id, s, cursor, id.checkDir(dir)
 }
 
+// sameDirectoryKey compares directory keys, one of which may come from a stored
+// cursor or registration. The device number before the colon can change whenever
+// the volume is attached again, so only the file number counts. Callers pair it
+// with a path and a run ID or nonce.
+func sameDirectoryKey(a, b string) bool {
+	_, fileA, okA := strings.Cut(a, ":")
+	_, fileB, okB := strings.Cut(b, ":")
+	return a == b || okA && okB && fileA == fileB
+}
+
 func (id jobIdentity) checkDir(dir string) error {
 	key, err := jobDirectoryKey(dir)
 	if os.IsNotExist(err) {
@@ -74,7 +84,7 @@ func (id jobIdentity) checkDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	if id.key != key {
+	if !sameDirectoryKey(id.key, key) {
 		return errJobReplaced
 	}
 	return nil

@@ -1288,7 +1288,7 @@ func loadCacheCandidate(cache *os.Root, root, path, lease string, inventory bool
 		if err != nil {
 			return cacheCandidate{}, err
 		}
-		if !inventory && key != registered.Directory {
+		if !inventory && !sameDirectoryKey(registered.Directory, key) {
 			return cacheCandidate{}, nil
 		}
 		row.identity = key
@@ -1306,7 +1306,7 @@ func loadCacheCandidate(cache *os.Root, root, path, lease string, inventory bool
 			}
 			if string(marker) != registered.Nonce {
 				row.unmanaged = "nonce_mismatch"
-			} else if key != registered.Directory {
+			} else if !sameDirectoryKey(registered.Directory, key) {
 				row.unmanaged = "identity_mismatch"
 			}
 		}

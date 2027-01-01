@@ -160,9 +160,10 @@ func scanWaitAll(ctx context.Context, root string, req waitPollRequest, cursor m
 		row.describeTerminal(ctx, identity, dir, s)
 		rows = append(rows, row)
 		next := cursor[id]
-		if next.DirKey != identity.key {
-			next = waitCursor{DirKey: identity.key}
+		if !sameDirectoryKey(next.DirKey, identity.key) {
+			next = waitCursor{}
 		}
+		next.DirKey = identity.key
 		// Agent turn and outbox events remain available to a later --any.
 		if s.Engine == "cmd" {
 			next.Finished, next.StateCursor = s.Finished, at.String()

@@ -248,7 +248,7 @@ func testWaitAnyWithdrawalAndCompletion(t *testing.T, saved bool) {
 		if keyErr != nil {
 			t.Fatal(keyErr)
 		}
-		baseline["j"] = waitCursor{DirKey: dirKey, RunID: s.RunID, Finished: 1, StateCursor: start.String()}
+		baseline["j"] = waitCursor{DirKey: reattachedKey(dirKey), RunID: s.RunID, Finished: 1, StateCursor: start.String()}
 	}
 	before := baseline["j"].Finished
 	type answer struct {

@@ -50,7 +50,7 @@ func (pos *tailPosition) openObservation(dir string) (*jobStateObserver, error) 
 		return nil, err
 	}
 	key := observer.identity.key
-	if pos.RunID != "" && (pos.RunID != observer.s.RunID || pos.DirectoryID != key) {
+	if pos.RunID != "" && (pos.RunID != observer.s.RunID || !sameDirectoryKey(pos.DirectoryID, key)) {
 		// Replace the old anchor on the already pinned observer. The status
 		// and log positions must all start on the same directory identity.
 		tail, err := openStateTail(dir, observer.cursor)

@@ -186,7 +186,7 @@ func jobWaitPoll(h endpoint, name, file string, req waitPollRequest) func(contex
 		if err != nil {
 			return waitDelivery{}, err
 		}
-		if last.DirKey == position.DirKey && last.EventID == position.EventID {
+		if sameDirectoryKey(last.DirKey, position.DirKey) && last.EventID == position.EventID {
 			_, _, err = updateWaitCursor(ctx, file, before, cursor, nil)
 			return waitDelivery{}, err
 		}
