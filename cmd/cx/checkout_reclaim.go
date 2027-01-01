@@ -49,22 +49,33 @@ func reclaimCommandCheckouts(ctx context.Context, root string) error {
 	if age := started.Sub(stamp.Finished); age >= 0 && age < checkoutReclaimInterval {
 		return nil
 	}
-	ended, err := endedCommandCheckouts(ctx, root, started.Add(-commandCheckoutAge))
-	if err != nil {
+	finished, err := releaseEndedCommands(ctx, root, started)
+	if !finished {
 		return err
+	}
+	return errors.Join(err, writeJSON(stampPath, checkoutReclaimStamp{clock.Now()}))
+}
+
+// releaseEndedCommands reports whether it got through every checkout that was due at started.
+func releaseEndedCommands(ctx context.Context, root string, started time.Time) (bool, error) {
+	clock := timeshim.Or(contextClock(ctx))
+	before := started.Add(-commandCheckoutAge)
+	ended, err := endedCommandCheckouts(ctx, root, before)
+	if err != nil {
+		return false, err
 	}
 	var failures int
 	var first error
 	for len(ended) > 0 {
 		if err = ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		if clock.Now().Sub(started) > checkoutReclaimBudget {
-			return first
+			return false, first
 		}
 		batch := ended[:min(len(ended), checkoutReclaimBatch)]
 		ended = ended[len(batch):]
-		n, batchErr := releaseCommandCheckouts(ctx, root, batch, started.Add(-commandCheckoutAge))
+		n, batchErr := releaseCommandCheckouts(ctx, root, batch, before)
 		if failures += n; first == nil {
 			first = batchErr
 		}
@@ -72,7 +83,7 @@ func reclaimCommandCheckouts(ctx context.Context, root string) error {
 	if first != nil {
 		first = fmt.Errorf("release checkouts of ended command jobs (%d failed): %w", failures, first)
 	}
-	return errors.Join(first, writeJSON(stampPath, checkoutReclaimStamp{clock.Now()}))
+	return true, first
 }
 
 // expiredCommand reports whether a command job ended before the given time.

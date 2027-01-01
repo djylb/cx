@@ -38,11 +38,14 @@ func TestReclaimCommandCheckouts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Maintenance of the fixture's own jobs runs on the real clock, so this
+	// bypasses the schedule that it shares with them.
 	reclaim := func(after time.Duration) {
 		t.Helper()
-		ctx := context.WithValue(t.Context(), clockKey{}, timeshim.NewFake(time.Now().Add(after)))
-		if reclaimErr := reclaimCommandCheckouts(ctx, root); reclaimErr != nil {
-			t.Fatal(reclaimErr)
+		now := time.Now().Add(after)
+		ctx := context.WithValue(t.Context(), clockKey{}, timeshim.NewFake(now))
+		if finished, reclaimErr := releaseEndedCommands(ctx, root, now); reclaimErr != nil || !finished {
+			t.Fatal(finished, reclaimErr)
 		}
 	}
 	expect := func(job string, kept bool) {
@@ -66,9 +69,30 @@ func TestReclaimCommandCheckouts(t *testing.T) {
 	if err = busy.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reclaim(commandCheckoutAge + time.Hour + checkoutReclaimInterval/2)
-	expect("busy", true) // The next pass is not due yet.
-	reclaim(commandCheckoutAge + 3*checkoutReclaimInterval)
+	reclaim(commandCheckoutAge + time.Hour)
 	expect("busy", false)
 	expect("borrowed", true)
+}
+
+func TestReclaimCommandCheckoutsInterval(t *testing.T) {
+	root := t.TempDir()
+	start := time.Now()
+	path, err := cacheLockPath(root, ".checkouts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ after, stamped time.Duration }{
+		{0, 0},
+		{checkoutReclaimInterval / 2, 0},
+		{checkoutReclaimInterval, checkoutReclaimInterval},
+	} {
+		ctx := context.WithValue(t.Context(), clockKey{}, timeshim.NewFake(start.Add(step.after)))
+		if err = reclaimCommandCheckouts(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+		var stamp checkoutReclaimStamp
+		if err = readJSON(path+".json", &stamp); err != nil || !stamp.Finished.Equal(start.Add(step.stamped)) {
+			t.Fatalf("after %s: last pass at %s, %v", step.after, stamp.Finished.Sub(start), err)
+		}
+	}
 }
