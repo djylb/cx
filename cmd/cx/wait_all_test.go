@@ -70,7 +70,10 @@ func TestWaitAllSettlesIdleAgentTurns(t *testing.T) {
 	waitFixture(t, root, "p/agent", status{Project: "p", Job: "agent", RunID: "agent", Engine: "opencode", Session: "fixture",
 		State: "waiting", Finished: 1, Turn: "t1", LastCompleted: "t1", TurnStatus: "completed", CompletedStatus: "completed"})
 	// --job alone implies --all.
-	data := cliOutput(t, 0, nil, f.cx, "wait", "--timeout", "10s", "--job", "local:p/cmd", "--job", "local:p/agent")
+	data, diag := cliStreams(t, 0, nil, f.cx, "wait", "--timeout", "10s", "--job", "local:p/cmd", "--job", "local:p/agent")
+	if !strings.Contains(diag, "waiting until all 2 jobs settle") {
+		t.Fatalf("diagnostic: %s", diag)
+	}
 	var rows []waitReport
 	if err := json.Unmarshal(data, &rows); err != nil || len(rows) != 2 {
 		t.Fatalf("invalid batch: %s (%v)", data, err)

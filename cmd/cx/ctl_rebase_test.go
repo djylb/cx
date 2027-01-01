@@ -44,7 +44,7 @@ printf '%s\n' '{"type":"result","session_id":"fixture","result":"STATUS: DONE"}'
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = writeJSON(origin, submissionOrigin{Snapshot: original, Source: source, JobOptions: []string{"--engine", "claude", "--network", "--idle-exit", "1s"}}); err != nil {
+	if err = writeJSON(origin, submissionOrigin{Snapshot: original, Source: source, JobOptions: []string{"--engine", "claude", "--network", "--quota-warn", "80,95", "--idle-exit", "1s"}}); err != nil {
 		t.Fatal(err)
 	}
 	if out := cliOutput(t, 0, nil, f.cx, "rebase", "local:"+id, "first request", "--host", "local", "--profile", "first-account"); !strings.Contains(string(out), "queued") {
@@ -226,7 +226,7 @@ printf '%s\n' '{"type":"result","session_id":"fixture","result":"STATUS: DONE"}'
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = writeJSON(origin, submissionOrigin{Snapshot: original, Source: source, JobOptions: []string{"--engine", "claude", "--network", "--idle-exit", "1s"}}); err != nil {
+	if err = writeJSON(origin, submissionOrigin{Snapshot: original, Source: source, JobOptions: []string{"--engine", "claude", "--network", "--quota-warn", "80,95", "--idle-exit", "1s"}}); err != nil {
 		t.Fatal(err)
 	}
 	cliOutput(t, 8, nil, f.cx, "rebase", host+":"+id, "repair")

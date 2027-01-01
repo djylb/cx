@@ -15,8 +15,9 @@ func TestJobStorageDoesNotReplaceFiles(t *testing.T) {
 	// snapshot storage, and publication/cleanup of whole directories.
 	allowed := map[string]map[string]int{
 		// These records are private cache maintenance metadata outside all job directories.
-		"build_cache.go": {"prepareCaches": 2, "newGoBuildPartition": 1, "prepareCacheEntry": 1, "scanCaches": 1, "startScopedCommand": 1},
-		"main.go":        {"atomicWrite": 1, "atomicWriteHint": 1, "atomicWriteSync": 1, "writeJSON": 1, "detachCleanJob": 1, "runNodeWithRegistration": 1},
+		"build_cache.go":      {"prepareCaches": 2, "newGoBuildPartition": 1, "prepareCacheEntry": 1, "scanCaches": 1, "startScopedCommand": 1},
+		"checkout_reclaim.go": {"reclaimCommandCheckouts": 1},
+		"main.go":             {"atomicWrite": 1, "atomicWriteHint": 1, "atomicWriteSync": 1, "writeJSON": 1, "detachCleanJob": 1, "runNodeWithRegistration": 1},
 		// A launch-scoped command rejection marker, created once per launch ID.
 		"ctl_runner_mux.go": {"runMuxWorker": 1},
 		"ctl_apply.go":      {"installPlans": 2, "applyTurn": 1, "writeApplyLog": 1},

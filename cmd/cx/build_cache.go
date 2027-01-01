@@ -1088,8 +1088,9 @@ func cacheCategory(path string) string {
 }
 
 func maintainCaches(ctx context.Context, root string, host *hostConfig, afterRun bool) error {
-	return coordinateCacheScan(ctx, root, host.cacheMaxBytes(host.diskStatus(root).total), afterRun,
+	err := coordinateCacheScan(ctx, root, host.cacheMaxBytes(host.diskStatus(root).total), afterRun,
 		func() diskStatus { return host.diskStatus(root) }, trimCaches)
+	return errors.Join(err, reclaimCommandCheckouts(ctx, root))
 }
 
 func coordinateCacheScan(ctx context.Context, root string, limit uint64, afterRun bool, probe func() diskStatus,

@@ -474,6 +474,13 @@ func controller(ctx context.Context, a []string) error {
 	if op == "wait" && !o.any && !o.waitAll && len(o.jobsByHost) > 0 && len(o.pos) == 0 &&
 		len(o.hosts) == 0 && len(o.projects) == 0 && len(o.channels) == 0 && !o.allSessions && !o.explicitSession && !o.fromStart {
 		o.waitAll = true // --job alone asks for those jobs to settle.
+		jobs := 0
+		for _, ids := range o.jobsByHost {
+			jobs += len(ids)
+		}
+		if jobs > 1 {
+			diagnosticf("cx wait: waiting until all %d jobs settle; add --any to return at the first event\n", jobs)
+		}
 	}
 	if op == "wait" && !o.any && !o.waitAll && (o.allSessions || o.explicitSession || len(o.hosts) > 0 || len(o.projects) > 0 || len(o.jobsByHost) > 0 || o.cursor != "" || len(o.channels) > 0 || o.fromStart || o.skipNotices) {
 		return ctlUsage(op, errors.New("wait filters require --any or --all; use cx wait --any --cursor X --job HOST:PROJECT/A --job HOST:PROJECT/B"))

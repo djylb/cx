@@ -14,14 +14,28 @@ import (
 // The lock lives outside the directories removed by clean so it also
 // serializes the next submission for the same job ID.
 func jobOperationLock(ctx context.Context, root, id string) (*os.File, error) {
+	path, err := jobOperationLockPath(root, id)
+	if err != nil {
+		return nil, err
+	}
+	return lockUntil(ctx, path)
+}
+
+// tryJobOperationLock returns nil if another operation holds the lock.
+func tryJobOperationLock(root, id string) (*os.File, error) {
+	path, err := jobOperationLockPath(root, id)
+	if err != nil {
+		return nil, err
+	}
+	return lockPath(path, os.O_CREATE)
+}
+
+func jobOperationLockPath(root, id string) (string, error) {
 	p, e := jobDir(filepath.Join(root, ".job-locks"), id)
 	if e != nil {
-		return nil, e
+		return "", e
 	}
-	if e = os.MkdirAll(filepath.Dir(p), 0700); e != nil {
-		return nil, e
-	}
-	return lockUntil(ctx, p+".lock")
+	return p + ".lock", os.MkdirAll(filepath.Dir(p), 0700)
 }
 
 type workspaceBinding struct {
@@ -155,13 +169,23 @@ func cleanNodeJob(ctx context.Context, id string) error {
 }
 
 func workspaceUser(ctx context.Context, root, work, id string) (string, error) {
-	var err error
-	work, err = filepath.EvalSymlinks(work)
-	if err != nil {
-		return "", err
+	users, err := workspaceUsers(ctx, root, id, work)
+	return users[work], err
+}
+
+// workspaceUsers maps each workspace that an active job other than id uses to
+// one such job. Checking several workspaces takes one scan of the registry.
+func workspaceUsers(ctx context.Context, root, id string, works ...string) (map[string]string, error) {
+	resolved := make(map[string]string, len(works))
+	for _, work := range works {
+		path, err := filepath.EvalSymlinks(work)
+		if err != nil {
+			return nil, err
+		}
+		resolved[work] = path
 	}
-	var user string
-	err = walkJobDirs(ctx, root, nil, func(dir, _, _ string) (bool, bool, error) {
+	users := make(map[string]string)
+	err := walkJobDirs(ctx, root, nil, func(dir, _, _ string) (bool, bool, error) {
 		s, _, statusErr := loadJobStatus(dir)
 		if errors.Is(statusErr, os.ErrNotExist) {
 			return false, false, nil
@@ -180,17 +204,18 @@ func workspaceUser(ctx context.Context, root, work, id string) (string, error) {
 		if configErr := readJobConfig(dir, &c); configErr != nil {
 			return true, false, configErr
 		}
-		if !snapWithin(work, c.Dir) {
-			cwd, resolveErr := filepath.EvalSymlinks(c.Dir)
-			if os.IsNotExist(resolveErr) {
-				return true, false, nil
+		cwd, resolveErr := filepath.EvalSymlinks(c.Dir)
+		if resolveErr != nil && !os.IsNotExist(resolveErr) {
+			return true, false, resolveErr
+		}
+		var used []string
+		for work, path := range resolved {
+			if users[work] == "" && (snapWithin(path, c.Dir) || resolveErr == nil && snapWithin(path, cwd)) {
+				used = append(used, work)
 			}
-			if resolveErr != nil {
-				return true, false, resolveErr
-			}
-			if !snapWithin(work, cwd) {
-				return true, false, nil
-			}
+		}
+		if len(used) == 0 {
+			return true, false, nil
 		}
 		// The workspace operation lock prevents a coordinated restart.
 		// This probe cannot acquire the registry while close holds owner.lock.
@@ -207,10 +232,12 @@ func workspaceUser(ctx context.Context, root, work, id string) (string, error) {
 				return true, false, handoffErr
 			}
 		}
-		user = other
-		return true, true, nil
+		for _, work := range used {
+			users[work] = other
+		}
+		return true, len(users) == len(resolved), nil
 	})
-	return user, err
+	return users, err
 }
 
 // Only paths allocated by startNodeJob are eligible for close-time removal.
@@ -231,35 +258,42 @@ func (r *runner) reclaimTerminal(ctx context.Context) error {
 	return errors.Join(r.reclaim(), r.s.Mux.close(ctx))
 }
 
-func (r *runner) releaseClosedWorkspace() (string, error) {
-	ctx := r.ctx
+// sealPrivateWorkspace stores the last result outside the private checkout, so
+// that the checkout can go. The path is empty if the job has no such checkout.
+func (r *runner) sealPrivateWorkspace() (string, error) {
 	work, err := workDir(r.dir, r.s)
 	if err != nil {
 		return "", err
 	}
-	id := privateWorkspaceID(r.root, work)
-	if id == "" {
+	if privateWorkspaceID(r.root, work) == "" {
 		return "", nil
 	}
-
 	if _, err = os.Stat(filepath.Join(work, "input", "manifest.json")); os.IsNotExist(err) {
 		return "", nil // Explicit source, whose directory belongs to the caller.
 	} else if err != nil {
 		return "", err
 	}
 	if readyResult(r.s) {
-		if _, err = sealTurn(ctx, r.dir, r.s, r.s.Finished); err != nil {
+		if _, err = sealTurn(r.ctx, r.dir, r.s, r.s.Finished); err != nil {
 			return "", err
 		}
 	}
-	user, err := workspaceUser(ctx, r.root, work, "")
+	return work, nil
+}
+
+func (r *runner) releaseClosedWorkspace() (string, error) {
+	work, err := r.sealPrivateWorkspace()
+	if err != nil || work == "" {
+		return "", err
+	}
+	user, err := workspaceUser(r.ctx, r.root, work, "")
 	if err != nil {
 		return "", err
 	}
 	if user != "" {
 		return "shared", nil
 	}
-	if err := releaseSnapshotWorktrees(ctx, work); err != nil {
+	if err := releaseSnapshotWorktrees(r.ctx, work); err != nil {
 		return "", err
 	}
 	return "released", nil

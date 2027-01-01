@@ -179,7 +179,12 @@ func submitRebase(ctx context.Context, host, sourceHost, dest, result, id string
 	if err = errors.Join(err, prompt.Close()); err != nil {
 		return err
 	}
+	// The job options are node flags. Drop those that run does not take: it
+	// sets the quota advisory again from the controller's settings.
 	options := slices.DeleteFunc(slices.Clone(origin.JobOptions), func(v string) bool { return v == "--job-tools" })
+	if i := slices.Index(options, "--quota-warn"); i >= 0 {
+		options = slices.Delete(options, i, min(i+2, len(options)))
+	}
 	args := append([]string{host, origin.Source, req.Child, prompt.Name()}, options...)
 	opts, err := parseCtl("run", append(args, origin.ModuleOptions...))
 	if err != nil {

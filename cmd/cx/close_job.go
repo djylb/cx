@@ -588,42 +588,14 @@ func (o closeOperation) tryCleanup(ctx context.Context, i closeIntent, final sta
 		return false, closeLockError(ctx, err)
 	}
 	defer unlock()
-	registry, err := registryLock(ctx, o.root)
-	if err != nil {
+	r, release, err := lockTerminalJob(ctx, o.root, o.dir, c.Dir, func(s status, cursor stateCursor) error {
+		confirmation := closeConfirmation{i.identity(), s, final}
+		return confirmation.check(o.dir, s, cursor)
+	})
+	if err != nil || r == nil {
 		return false, closeLockError(ctx, err)
 	}
-	defer closeBestEffort(registry)
-	s, cursor, err := loadJobStatus(o.dir)
-	if err != nil {
-		return false, err
-	}
-	confirmation := closeConfirmation{i.identity(), s, final}
-	if err = confirmation.check(o.dir, s, cursor); err != nil {
-		return false, err
-	}
-	owner, err := openJobOwner(ctx, o.dir, jobFileLockExisting)
-	if err != nil || owner == nil {
-		return false, closeLockError(ctx, err)
-	}
-	defer closeBestEffort(owner)
-	s, cursor, err = loadJobStatus(o.dir)
-	if err != nil {
-		return false, err
-	}
-	if err = confirmation.check(o.dir, s, cursor); err != nil {
-		return false, err
-	}
-	var current config
-	if err = readJobConfig(o.dir, &current); err != nil {
-		return false, err
-	}
-	if current.RunID != s.RunID || current.Dir != c.Dir {
-		return false, errJobReplaced
-	}
-	if err = registry.Close(); err != nil {
-		return false, err
-	}
-	r := runner{root: o.root, dir: o.dir, c: current, s: s, ctx: ctx}
+	defer release()
 	if !shared {
 		if err = o.publish("cleanup.json", struct{}{}); err != nil {
 			return false, err
@@ -644,6 +616,48 @@ func (o closeOperation) tryCleanup(ctx context.Context, i closeIntent, final sta
 		return true, nil
 	}
 	return true, o.publish("receipt.json", closeReceipt{Cleanup: "complete", Checkout: checkout})
+}
+
+// lockTerminalJob takes ownership of an ended job that passes check, for a
+// caller that holds its workspace lock. The runner is nil if the job is busy.
+func lockTerminalJob(ctx context.Context, root, dir, cwd string, check func(status, stateCursor) error) (*runner, func(), error) {
+	registry, err := registryLock(ctx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer closeBestEffort(registry)
+	s, cursor, err := loadJobStatus(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = check(s, cursor); err != nil {
+		return nil, nil, err
+	}
+	owner, err := openJobOwner(ctx, dir, jobFileLockExisting)
+	if err != nil || owner == nil {
+		return nil, nil, err
+	}
+	locked := false
+	defer func() {
+		if !locked {
+			closeBestEffort(owner)
+		}
+	}()
+	if s, cursor, err = loadJobStatus(dir); err != nil {
+		return nil, nil, err
+	}
+	if err = check(s, cursor); err != nil {
+		return nil, nil, err
+	}
+	var current config
+	if err = readJobConfig(dir, &current); err != nil {
+		return nil, nil, err
+	}
+	if current.RunID != s.RunID || current.Dir != cwd {
+		return nil, nil, errJobReplaced
+	}
+	locked = true
+	return &runner{root: root, dir: dir, c: current, s: s, ctx: ctx}, func() { closeBestEffort(owner) }, nil
 }
 
 func closeLockError(ctx context.Context, err error) error {
