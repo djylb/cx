@@ -539,6 +539,13 @@ func ctlWaitAny(ctx context.Context, hs endpoints, o ctlOptions) error {
 		}
 		return waitForEvents(ctx, sources, os.Stdout, diagnosticf, path+".lock")
 	}
+	if len(o.jobsByHost) == 0 { // awaitRegistration covers named jobs.
+		source, sourceErr := o.submissionSource(hs, names, dir)
+		if sourceErr != nil {
+			return sourceErr
+		}
+		sources = append(sources, source)
+	}
 	return waitForAny(ctx, sources, os.Stdout, diagnosticf)
 }
 

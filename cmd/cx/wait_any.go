@@ -48,6 +48,7 @@ type waitReport struct {
 	State           string         `json:"status"`
 	QueueReason     string         `json:"queue_reason,omitempty"`
 	Outcome         string         `json:"outcome"`
+	Reason          string         `json:"reason,omitempty"`
 	Event           string         `json:"event"`
 	EventID         string         `json:"event_id"`
 	Next            string         `json:"next"`

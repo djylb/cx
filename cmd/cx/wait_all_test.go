@@ -119,6 +119,49 @@ func TestWaitReportsFailedSubmission(t *testing.T) {
 	}
 }
 
+func TestWaitAnyReportsFailedSubmissionOnce(t *testing.T) {
+	f := newControllerFixture(t)
+	save := func(job, session, state, reason string) {
+		t.Helper()
+		dir, err := submissionDir("local", "p/"+job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = writeJSON(filepath.Join(dir, "submission.json"), submissionProgress{State: state, Project: "p", Job: job,
+			Host: "local", Session: session, Reason: reason}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(want int, timeout string) waitReport {
+		t.Helper()
+		out := cliOutput(t, want, nil, f.cx, "wait", "--any", "--session", "fixture", "--timeout", timeout)
+		var row waitReport
+		if want != 124 {
+			if err := json.Unmarshal(out, &row); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}
+		return row
+	}
+	save("old", "fixture", "submit_failed", "before the cursor")
+	wait(124, "7s")
+	save("other", "elsewhere", "submit_failed", "another session")
+	save("broken", "fixture", "submit_failed", "psmux: fixture")
+	first := wait(8, "20s")
+	if first.Job != "broken" || first.Host != "local" || first.Event != "submission" || first.State != "submit_failed" ||
+		first.Reason != "psmux: fixture" || first.StatusCommand != "cx status local:p/broken" {
+		t.Fatalf("event: %+v", first)
+	}
+	wait(124, "7s")
+	save("broken", "fixture", "submit_unverified", "second attempt")
+	if second := wait(8, "20s"); second.Job != "broken" || second.State != "submit_unverified" || second.EventID == first.EventID {
+		t.Fatalf("second attempt: %+v", second)
+	}
+}
+
 func TestWaitAllRunsBesideAnotherWaiter(t *testing.T) {
 	f := newControllerFixture(t)
 	root := os.Getenv("CXRUN_STATE")
